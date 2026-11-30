@@ -125,9 +125,13 @@ set(PY_INCLUDES "${PY_INCLUDE}" "${PY_PLATINCLUDE}")
 # superproject's common/ folder, one level above this tree.
 get_filename_component(PYCALLOCS_COMMON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../common" ABSOLUTE)
 
-# Output both artifacts into dist/ (the layout other tools expect).
-set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/dist")
-set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/dist")
+# Output both artifacts into dist/ (the layout other tools expect). A second
+# build tree, say against another Python (-DPYTHON=...), would overwrite them
+# there: give it its own -DLINKPY_DIST_DIR.
+set(LINKPY_DIST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/dist" CACHE PATH
+    "Where the linkpy tools, libraries and test programs are written")
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${LINKPY_DIST_DIR}")
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${LINKPY_DIST_DIR}")
 
 # --- pystubgen executable ---------------------------------------------------
 add_executable(pystubgen cpython/pystubgen.cpp common/linkmap.cpp)
