@@ -18,6 +18,26 @@ set_tests_properties(cross_linkstub_pch PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/py_calls_lua_divide"
     ENVIRONMENT "${_py_calls_lua_divide_env}")
 
+# py_backtrace: a debugger stopped in the native callee of a Python host sees
+# the Python frames that made the call, then the native frames below Python.
+# Only with a hosting Python that exports the native-call transition (the
+# bytecode-keyed-unwinding CPython: docs/bytecode-unwind-poc) and with gdb.
+execute_process(
+    COMMAND "${PYTHON}" -c "import ctypes; ctypes.pythonapi._Py_CallNativeFromPython"
+    RESULT_VARIABLE _transition_rc OUTPUT_QUIET ERROR_QUIET)
+find_program(LINKPY_GDB gdb)
+if(_transition_rc EQUAL 0 AND LINKPY_GDB)
+    add_test(NAME cross_py_backtrace
+        COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_py_backtrace.sh"
+                "${LINKPY_GDB}" "${PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/py_backtrace/app.py")
+    set_tests_properties(cross_py_backtrace PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/py_calls_lua_divide"
+        ENVIRONMENT "${_py_calls_lua_divide_env}")
+else()
+    message(STATUS "linkpy: cross_py_backtrace skipped "
+                   "(${PYTHON} has no _Py_CallNativeFromPython, or no gdb)")
+endif()
+
 # Benchmark, not a behaviour test: prints `bench <workload>: <us> us/call` for
 # the by-value route of tests/linker/bench/cross_bench.py and passes on exit
 # code (the loop checks every warm-up result).

@@ -259,6 +259,43 @@ ownership, typed allocation from the header, lifetime coordination, threading,
 symbol hygiene, CI) are collected in
 `docs/CROSS_LANGUAGE_OPEN_QUESTIONS.md`.
 
+## Python callers in a debugger's backtrace
+
+Stopped in native code that a Python host reached through a linkpy binding, a
+debugger normally shows the interpreter's C frames (`cfunction_call`,
+`_PyEval_EvalFrameDefault`, ...) and nothing of the Python functions that made
+the call. Under a CPython that provides the *native-call transition* it shows
+the Python frames instead, by name and line, then the native frames that
+started Python:
+
+```text
+#0  divide (a=..., b=...) at linkstub.cpp:49
+ ...
+#4  _PyUnwind_TransitionShim ()
+#5  inner () at app.py:13
+#6  outer () at app.py:17
+#7  <module> () at app.py:20
+#8  _PyEval_EvalFrameDefault (...) at ceval.c:1516
+```
+
+The generated host bindings (`linkpy_wrap_<mod>_<fn>`) make their call through
+`linkpy::py::call_native` (`common/pycpputils.hpp`), which looks up the
+interpreter's `_Py_CallNativeFromPython` once with `dlsym`. Only the
+`bytecode-keyed-unwinding` branch of `contrib/cpython` exports it; under any
+other Python the lookup finds nothing and the binding calls directly, as
+before. Nothing changes at run time either way: the transition's `.eh_frame`
+is truthful, so exceptions and `backtrace()` behave as usual, and only its
+`.debug_frame`, which debuggers read, names the Python caller. That CPython
+also gives the debugger the function names and line numbers, so neither the
+program nor gdb needs any setup. The mechanism, its limits and how to build
+that CPython are in `docs/bytecode-unwind-poc/README.md`.
+
+The `python_call_native_*` tests cover the call path with and without a
+transition. `cross_py_backtrace` drives gdb through a Python-host call and is
+only registered when `-DPYTHON` names an interpreter with the entry point.
+Such a build should get its own output directory (`-DLINKPY_DIST_DIR=...`), or
+it overwrites the tools in `dist/` that the default build tree uses.
+
 ## Strings and byte buffers inside by-value structs
 
 Two more member kinds cross inside a by-value struct, on top of scalars and
