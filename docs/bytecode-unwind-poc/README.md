@@ -46,7 +46,7 @@ of 2026-11-30.
 ./run.sh call_native_cpython deep.py 400      # deep recursion
 ./synthetic/run.sh        # the mechanism alone, no CPython needed
 
-./gdb-build.sh            # optional: gdb 17.1 with gdb-patches/, in contrib/gdb
+./gdb-build.sh            # optional: the patched gdb 17.1, the contrib/gdb submodule
 GDB="../../contrib/gdb/build-pycallocs/gdb/gdb --data-directory=../../contrib/gdb/build-pycallocs/gdb/data-directory" \
     ./run.sh call_native_cpython deep.py 20000
 ```
@@ -189,8 +189,9 @@ of the Python one; `cross_lua_backtrace` checks the result
 
 Stock gdb is enough for everything above. Three small changes to gdb 17.1
 remove its limits: the `pycallocs-python-frames` branch of
-<https://github.com/difcsi/binutils-gdb>, also kept as patches in
-`gdb-patches/`. `./gdb-build.sh` fetches and builds it:
+<https://github.com/difcsi/binutils-gdb>, which is the `contrib/gdb`
+submodule (shallow), also kept as patches in `gdb-patches/`.
+`./gdb-build.sh` checks it out and builds it:
 
 | Patch | Effect |
 | --- | --- |

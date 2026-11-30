@@ -15,3 +15,8 @@
 	path = contrib/alaska
 	url = git@github.com:difcsi/alaska.git
 	branch = main-rc
+[submodule "contrib/gdb"]
+	path = contrib/gdb
+	url = git@github.com:difcsi/binutils-gdb.git
+	branch = pycallocs-python-frames
+	shallow = true
