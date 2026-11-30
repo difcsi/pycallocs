@@ -133,8 +133,8 @@ The entry point is not specific to linkpy. Called through ctypes
 ## Lua
 
 The Lua VM gets the same treatment in one new file, `lunwind.c`: the
-`bytecode-keyed-unwinding` branch of `contrib/lua`, one commit on top of its
-`liballocs` branch (`lua-unwind.patch` is the same commit; the build is the
+`bytecode-keyed-unwinding` branch of `contrib/lua`, two commits on top of its
+`liballocs` branch (`lua-unwind.patch` is the same two; the build is the
 default, pristine one). `lua/lua-build.sh` builds it without touching the
 submodule, `lua/run.sh` shows a trace:
 
@@ -162,14 +162,15 @@ What differs from CPython:
 | Frames stepped over | entry frames (`owner`) | the `CallInfo`s of C functions (`CIST_C`), such as `pcall`'s |
 | What lives in the arena | whole code objects | a function's instruction array, moved there when it is finished |
 | A frame's PC | `instr_ptr` + shadow + 1 | `savedpc` + shadow (it already points past the call) |
-| End of the chain | the entry frame with no previous frame | the thread's `base_ci` |
+| End of the chain | the entry frame with no previous frame | a thread's `base_ci`; if another thread was running when this one was entered (a coroutine's resumer), the walk carries on at that thread's frames |
 | Context to resume in C | saved by whoever enters the outermost interpreter loop | saved where a thread is entered from C: a call at the base level, and `resume` |
 | Entry point | `_Py_CallNativeFromPython(thunk, env)` | `lua_callnative(L, thunk, env)` |
 | Function names | `co_qualname` | the name a function was declared with, which the parser now keeps (`Proto.uname`); otherwise `function <file:line>` or `main chunk`, as in Lua's tracebacks |
 
-A coroutine's trace ends natively in its `resume`, so the Lua functions of
-the thread that resumed it show as interpreter frames. Functions loaded from
-a precompiled chunk have lines but no declared names. `testes/all.lua` passes.
+Below a coroutine's functions come those of the thread that resumed it
+(`body`, then `driver`, then `main chunk`, for a coroutine started in
+`driver`). Functions loaded from a precompiled chunk have lines but no
+declared names. `testes/all.lua` passes.
 
 linkpy's Lua-host bindings call through `linkpy::lua::call_native`, the twin
 of the Python one; `cross_lua_backtrace` checks the result
@@ -250,6 +251,32 @@ with it). The build must not be a shared `libpython`, whose TLS block is not
 at a fixed offset from fs_base. Code created and then called without leaving
 the loop is unnamed until the next entry into it.
 
+The same for Lua: `evalframes.py` recognises the patched `lua` and does this
+to `luaV_execute`, and `lua/luaframes.sh` shows the result, here from
+`os.time()`:
+
+```text
+#0  os_time (L=...) at loslib.c:348
+#1  precallC (...) at ldo.c:663
+#2  luaD_precall (...) at ldo.c:736
+#3  luaV_execute (L=..., ci=...) at lvm.c:1765
+#4  inner () at anywhere.lua:9
+#5  outer () at anywhere.lua:14
+#6  main chunk () at anywhere.lua:19
+#7  ccall (...) at ldo.c:783
+ ...
+#12 main (...) at lua.c:788
+```
+
+It holds through `pcall`, in a `table.sort` comparator, inside a coroutine
+(before and after a yield, with the resumer's functions below), with the loop
+as frame 0, and 20,000 frames deep (0.6 s). Lua has no counterpart of
+CPython's thread state for a rule to start from, so the VM now keeps one:
+`luaW_running`, a thread-local naming the `lua_State` whose loop is the
+innermost one running, set on entry to the loop and put back by whoever may
+have run another thread's. The same limits apply (patched gdb, `lua` not
+built as a shared library).
+
 ## Other tools
 
 Only a debugger that prefers `.debug_frame` gets the Python view; that is the
@@ -311,9 +338,9 @@ point of the split.
 | `gencfi.py`, `constants.sh`, `offsets.c` | Frame rules as byte strings for those stand-alone shims, and the layout constants they need. CPython itself uses neither. |
 | `demo.py`, `deep.py`, `loop.py` | Test programs. |
 | `exc.cpp`, `exc_ehframe.cpp`, `exc_split.cpp` | C++ exception behaviour with each transition style (build lines below). |
-| `evalframes.py`, `pyframes.sh`, `anywhere.py` | The interpreter loop as a transition: the post-link tool, a driver, and a program that calls C in several ordinary ways. |
+| `evalframes.py`, `pyframes.sh`, `anywhere.py` | The interpreter loop as a transition: the post-link tool (for CPython and Lua), a driver, and a program that calls C in several ordinary ways. |
 | `synthetic/` | The mechanism with fake frames and fake bytecode. |
-| `lua-unwind.patch`, `lua/` | The Lua VM change, and its build script, test module and demos. |
+| `lua-unwind.patch`, `lua/` | The Lua VM change, and its build script, test module and demos; `luaframes.sh` and `anywhere.lua` are the Lua twins of the two above. |
 
 ## The exception tests
 
@@ -330,6 +357,6 @@ still catches, but an exception that has to cross the transition frame aborts.
 
 ## Not done
 
-- The same for Lua's `luaV_execute`, and for a shared `libpython`.
+- The interpreter loop as a transition when the interpreter is a shared
+  library (`libpython`, `liblua`).
 - perf, libunwind, lldb.
-- Lua: showing the resuming thread's Lua frames below a coroutine.

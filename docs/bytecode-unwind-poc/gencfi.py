@@ -41,7 +41,8 @@ Usage: gencfi.py key=value ...
 """
 import sys
 
-OP = dict(deref=0x06, const1u=0x08, const1s=0x09, consts=0x11, dup=0x12, drop=0x13,
+OP = dict(deref=0x06, const1u=0x08, const1s=0x09, constu=0x10, consts=0x11,
+          dup=0x12, drop=0x13, **{'and': 0x1a},
           swap=0x16, plus=0x22, plus_uconst=0x23, bra=0x28, ne=0x2e, skip=0x2f,
           lit0=0x30, bregx=0x92, deref_size=0x94, form_tls_address=0x9b)
 DW_CFA_val_expression = 0x16
@@ -76,7 +77,7 @@ def encode(ins):
         return [OP[op]] + uleb(ins[1]) + sleb(ins[2])
     if op.startswith('breg'):
         return [0x70 + int(op[4:])] + sleb(ins[1])
-    if op == 'plus_uconst':
+    if op in ('plus_uconst', 'constu'):
         return [OP[op]] + uleb(ins[1])
     if op == 'consts':
         return [OP[op]] + sleb(ins[1])

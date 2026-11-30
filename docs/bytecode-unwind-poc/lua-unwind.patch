@@ -1,7 +1,7 @@
 From da30e8c3c17f1e929f32014d1a4912f91ae1fcc0 Mon Sep 17 00:00:00 2001
 From: difcsi <zoltan.m@tuta.io>
 Date: Mon, 30 Nov 2026 17:13:23 +0000
-Subject: [PATCH] PoC: Lua frames in a debugger's backtrace (bytecode-keyed
+Subject: [PATCH 1/2] PoC: Lua frames in a debugger's backtrace (bytecode-keyed
  unwinding)
 
 A debugger stopped in native code that Lua called shows the interpreter's
@@ -1320,6 +1320,311 @@ index a02b25b9..1ae8c693 100644
 + llimits.h ltm.h lzio.h lmem.h lunwind.h
 +
  # (end of Makefile)
+-- 
+2.53.0
+
+
+From 8e63f729b1d9c79b8f11750c79e40a63723521f7 Mon Sep 17 00:00:00 2001
+From: difcsi <zoltan.m@tuta.io>
+Date: Mon, 30 Nov 2026 17:53:42 +0000
+Subject: [PATCH 2/2] PoC: the running thread, and a thread's frames linked to
+ its resumer's
+
+Two additions to the Lua side of bytecode-keyed unwinding. Together they
+let the interpreter loop itself be made a transition into the Lua frames
+(evalframes.py in the pycallocs repository, docs/bytecode-unwind-poc),
+and the second improves coroutine traces in any debugger.
+
+luaW_running, a thread-local: the lua_State whose interpreter loop is
+the innermost one live on this OS thread's C stack. luaV_execute sets it
+on entry; ccall and luaD_rawrunprotected put back what was there, so it
+is right again after a call returns, a coroutine yields or an error
+unwinds. Frame rules that describe luaV_execute have nothing else to find
+the current Lua frame by: CPython has a thread state for that, Lua had
+none.
+
+unwindfrom, in lua_State: the thread that was running when this one was
+entered from C, recorded where the resume context is captured (a call at
+the base level, and resume). The frame rules follow it: at a thread's
+base_ci the walk carries on at that thread's ci, and only the bottom
+thread hands back its saved context. So below a coroutine's functions a
+trace now shows the functions of the thread that resumed it, where it
+used to end natively in resume. It also means no interpreter loop is
+left on the C stack below the point where unwinding resumes natively,
+which the loop-as-transition rules need in order not to go round again.
+
+luaV_execute also registers names on entry (one comparison when nothing
+is new), so Lua frames have names in a debugger without lua_callnative
+having run. LUAW_from and LUAW_ci join the absolute symbols for tools.
+
+testes/all.lua passes.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ ldo.c     | 14 +++++++++++---
+ lstate.c  |  1 +
+ lstate.h  |  1 +
+ lunwind.c | 47 +++++++++++++++++++++++++++++++++--------------
+ lunwind.h | 29 ++++++++++++++++++++++++++++-
+ lvm.c     |  2 ++
+ 6 files changed, 76 insertions(+), 18 deletions(-)
+
+diff --git a/ldo.c b/ldo.c
+index 01212ba5..3de79e1c 100644
+--- a/ldo.c
++++ b/ldo.c
+@@ -163,11 +163,13 @@ l_noret luaD_throwbaselevel (lua_State *L, TStatus errcode) {
+ 
+ TStatus luaD_rawrunprotected (lua_State *L, Pfunc f, void *ud) {
+   l_uint32 oldnCcalls = L->nCcalls;
++  lua_State *running = luaW_running;
+   lua_longjmp lj;
+   lj.status = LUA_OK;
+   lj.previous = L->errorJmp;  /* chain new error handler */
+   L->errorJmp = &lj;
+   LUAI_TRY(L, &lj, f, ud);  /* call 'f' catching errors */
++  luaW_running = running;  /* whatever loop ran in there is over */
+   L->errorJmp = lj.previous;  /* restore old error handler */
+   L->nCcalls = oldnCcalls;
+   return lj.status;
+@@ -771,17 +773,21 @@ CallInfo *luaD_precall (lua_State *L, StkId func, int nresults) {
+ */
+ l_sinline void ccall (lua_State *L, StkId func, int nResults, l_uint32 inc) {
+   CallInfo *ci;
++  lua_State *running = luaW_running;
+   L->nCcalls += inc;
+   if (l_unlikely(getCcalls(L) >= LUAI_MAXCCALLS)) {
+     checkstackp(L, 0, func);  /* free any use of EXTRA_STACK */
+     luaE_checkcstack(L);
+   }
+-  if (L->ci == &L->base_ci)  /* entering the thread from its C host? */
+-    luaW_capture(&L->unwind);  /* an unwinder carries on from here */
++  if (L->ci == &L->base_ci) {  /* entering the thread from its C host? */
++    luaW_capture(&L->unwind);  /* an unwinder carries on from here... */
++    L->unwindfrom = (running != L) ? running : NULL;  /* ...or there */
++  }
+   if ((ci = luaD_precall(L, func, nResults)) != NULL) {  /* Lua function? */
+     ci->callstatus |= CIST_FRESH;  /* mark that it is a "fresh" execute */
+     luaV_execute(L, ci);  /* call it */
+   }
++  luaW_running = running;
+   L->nCcalls -= inc;
+ }
+ 
+@@ -934,7 +940,9 @@ static void resume (lua_State *L, void *ud) {
+   int n = *(cast(int*, ud));  /* number of arguments */
+   StkId firstArg = L->top.p - n;  /* first argument */
+   CallInfo *ci = L->ci;
+-  luaW_capture(&L->unwind);  /* below a coroutine's frames: its resume */
++  luaW_capture(&L->unwind);  /* below a coroutine's frames: its resume... */
++  L->unwindfrom = (luaW_running != L) ? luaW_running : NULL;  /* ...or
++                                               the frames of its resumer */
+   if (L->status == LUA_OK)  /* starting a coroutine? */
+     ccall(L, firstArg - 1, LUA_MULTRET, 0);  /* just call its body */
+   else {  /* resuming from previous yield */
+diff --git a/lstate.c b/lstate.c
+index 0527d42c..434b1c62 100644
+--- a/lstate.c
++++ b/lstate.c
+@@ -232,6 +232,7 @@ static void f_luaopen (lua_State *L, void *ud) {
+ ** any memory (to avoid errors)
+ */
+ static void preinit_thread (lua_State *L, global_State *g) {
++  L->unwindfrom = NULL;
+   G(L) = g;
+   L->stack.p = NULL;
+   L->ci = NULL;
+diff --git a/lstate.h b/lstate.h
+index 9b5e3745..4e1b3efc 100644
+--- a/lstate.h
++++ b/lstate.h
+@@ -299,6 +299,7 @@ struct lua_State {
+   struct lua_longjmp *errorJmp;  /* current error recover point */
+   CallInfo base_ci;  /* CallInfo for first level (C host) */
+   luaW_Context unwind;  /* where C carries on below this thread's frames */
++  struct lua_State *unwindfrom;  /* thread running below this one, or NULL */
+   volatile lua_Hook hook;
+   ptrdiff_t errfunc;  /* current error handling function (stack index) */
+   l_uint32 nCcalls;  /* number of nested non-yieldable or C calls */
+diff --git a/lunwind.c b/lunwind.c
+index 750dad65..27096048 100644
+--- a/lunwind.c
++++ b/lunwind.c
+@@ -179,13 +179,18 @@ __attribute__((used)) static void unwindconstants (void) {
+     ".set LUAW_ctx_r13, %c10\n"
+     ".set LUAW_ctx_r14, %c11\n"
+     ".set LUAW_ctx_r15, %c12\n"
++    ".set LUAW_from, %c13\n"
++    ".set LUAW_ci, %c14\n"
+     : : "i"(offsetof(CallInfo, previous)),
+         "i"(offsetof(CallInfo, callstatus)),
+         "i"(CIST_C),
+         "i"(offsetof(CallInfo, u.l.savedpc)),
+         "i"(ARENA_SIZE),
+         "i"(CTX(pc)), "i"(CTX(rsp)), "i"(CTX(rbp)), "i"(CTX(rbx)),
+-        "i"(CTX(r12)), "i"(CTX(r13)), "i"(CTX(r14)), "i"(CTX(r15)));
++        "i"(CTX(r12)), "i"(CTX(r13)), "i"(CTX(r14)), "i"(CTX(r15)),
++        "i"(cast_int(offsetof(lua_State, unwindfrom)) -
++            cast_int(offsetof(lua_State, base_ci))),
++        "i"(offsetof(lua_State, ci)));
+ }
+ 
+ /*
+@@ -205,12 +210,14 @@ __attribute__((used)) static void unwindconstants (void) {
+ **        cubic in the depth of the stack).
+ **
+ ** The caller of a frame is its 'previous', stepping over the CallInfos
+-** of C functions.  The chain ends at the thread's 'base_ci'.  There the
+-** rules hand back the context saved when the thread was entered
+-** (luaW_Context, at a fixed offset from base_ci in the lua_State): a PC
+-** in the C function that entered it, and the registers that function's
+-** frame information is expressed in.  From there on the compiler's
+-** frame information applies.
++** of C functions.  A thread's chain ends at its 'base_ci'.  If the
++** thread was entered while another was running (a coroutine by its
++** resumer, as a rule), that one's frames come next: the walk carries on
++** at its 'ci'.  Otherwise the rules hand back the context saved when the
++** thread was entered (luaW_Context, at a fixed offset from base_ci in
++** the lua_State): a PC in the C function that entered it, and the
++** registers that function's frame information is expressed in.  From
++** there on the compiler's frame information applies.
+ **
+ ** Each rule is a DW_CFA_val_expression, evaluated with the frame's CFA
+ ** already on the DWARF stack; luaw_rule assembles one from three parts,
+@@ -231,9 +238,10 @@ __asm__(
+ "1:\n"
+ "    .endm\n"
+ 
+-/* With Q on the stack: follow 'previous' over C frames.  Falls out at
++/* With Q on the stack: follow 'previous' over C frames, and from one
++   thread's base_ci to the 'ci' of the thread below it.  Falls out at
+    .Llua<id> with a Lua frame or NULL on top; jumps to .Lnative<id> with
+-   base_ci on top when a C frame has no previous frame. */
++   the last base_ci on top when there is no thread below. */
+ "    .macro luaw_walk id\n"
+ ".Lloop\\id:\n"
+ "    .byte 0x12\n"                              /* dup */
+@@ -254,7 +262,18 @@ __asm__(
+ "    .byte 0x12\n"                              /* dup */
+ "    luaw_bra .Lmore\\id\n"
+ "    .byte 0x13\n"                              /* drop              base_ci */
++"    .byte 0x12\n"                              /* dup */
++"    .byte 0x11\n    .sleb128 LUAW_from\n"     /* consts unwindfrom - base_ci */
++"    .byte 0x22, 0x06\n"                        /* plus; deref       base_ci from */
++"    .byte 0x12\n"                              /* dup */
++"    luaw_bra .Lbelow\\id\n"
++"    .byte 0x13\n"                              /* drop              base_ci */
+ "    luaw_skip .Lnative\\id\n"
++".Lbelow\\id:\n"
++"    .byte 0x16, 0x13\n"                        /* swap; drop        from */
++"    .byte 0x23\n    .uleb128 LUAW_ci\n"
++"    .byte 0x06\n"                              /* deref             from->ci */
++"    luaw_skip .Lloop\\id\n"
+ ".Lmore\\id:\n"
+ "    .byte 0x16, 0x13\n"                        /* swap; drop        Qprev */
+ "    luaw_skip .Lloop\\id\n"
+@@ -439,12 +458,12 @@ __asm__(
+ "    .popsection\n"
+ );
+ 
+-static void registernames (void);
++__thread lua_State *luaW_running = NULL;
+ 
+ 
+ LUA_API void lua_callnative (lua_State *L, void (*thunk) (void *),
+                              void *env) {
+-  registernames();
++  luaW_registernames();
+   luaW_transitionshim(thunk, env, L->ci);
+ }
+ 
+@@ -817,7 +836,7 @@ static void buf_funcname (Buf *b, const Proto *p) {
+ ** What the debugger has been told, as consecutive stretches of the
+ ** arena, each described by one registered image (or by none, when
+ ** nothing in it was alive).  A batch is as large as the arena grew
+-** between two calls of registernames.
++** between two calls of luaW_registernames.
+ */
+ typedef struct NameBatch {
+   size_t start, end;  /* arena offsets */
+@@ -834,7 +853,7 @@ static size_t namesupto;  /* arena bytes described so far */
+ /*
+ ** The slot at this arena offset holds new code.  If the debugger was
+ ** told a name for what used to be there, that description is withdrawn
+-** and remade at the next registernames.
++** and remade at the next luaW_registernames.
+ */
+ static void slotreused (size_t offset) {
+   size_t lo = 0, hi = nbatches;
+@@ -935,7 +954,7 @@ static void unregisterentry (jit_code_entry *entry) {
+ ** not been told about yet, and correct what it was told about slots
+ ** that have changed hands.
+ */
+-static void registernames (void) {
++void luaW_registernames (void) {
+   size_t used = arenaused;
+   if (used == namesupto && !anystale)
+     return;
+diff --git a/lunwind.h b/lunwind.h
+index a97fe5ae..fb6d6191 100644
+--- a/lunwind.h
++++ b/lunwind.h
+@@ -14,7 +14,10 @@
+ **   lparser.c, lundump.c, lfunc.c
+ **               a function's finished code moves into the arena
+ **   ldo.c       the outermost entry into a thread saves the context
+-**               needed to carry on unwinding in C (luaW_Context)
++**               needed to carry on unwinding in C (luaW_Context); and
++**               ldo.c and lvm.c keep track of which thread is running
++**               ('luaW_running') and of who entered it ('unwindfrom'),
++**               which links the frames of coroutines to their resumers'
+ **
+ ** The same scheme, for CPython, is in the pycallocs repository
+ ** (docs/bytecode-unwind-poc).
+@@ -51,6 +54,30 @@ typedef struct luaW_Context {
+     : : "r"(ctx) : "rax", "memory")
+ 
+ 
++/*
++** The thread whose interpreter loop is the innermost one live on this OS
++** thread's C stack, or NULL.  'luaV_execute' sets it on entry; whoever
++** may have run another thread's loop puts back what was there ('ccall',
++** 'luaD_rawrunprotected').  When a thread is entered from C, the value
++** it finds here is recorded in its 'unwindfrom': the thread, if any,
++** whose Lua frames lie below its own on the C stack.
++**
++** It is for frame rules that describe 'luaV_execute' itself as a
++** transition into the Lua frames: they have nothing to go on but the
++** thread (evalframes.py in the pycallocs repository,
++** docs/bytecode-unwind-poc).
++*/
++LUAI_DDEC(__thread lua_State *luaW_running;)
++
++
++/*
++** Give the debugger a name and a line table for every function it has
++** not been told about yet.  Called on entry to the interpreter loop and
++** by 'lua_callnative'.
++*/
++LUAI_FUNC void luaW_registernames (void);
++
++
+ /*
+ ** Move the finished code of 'f' into the arena.  'owned' tells whether
+ ** the array it has now was allocated for it (and is to be freed) or
+diff --git a/lvm.c b/lvm.c
+index 021edfb7..0a50abfc 100644
+--- a/lvm.c
++++ b/lvm.c
+@@ -1238,6 +1238,8 @@ void luaV_execute (lua_State *L, CallInfo *ci) {
+ #if LUA_USE_JUMPTABLE
+ #include "ljumptab.h"
+ #endif
++  luaW_running = L;  /* this loop is now the innermost one */
++  luaW_registernames();  /* what it is about to run should have a name */
+  startfunc:
+   trap = L->hookmask;
+  returning:  /* trap already set */
 -- 
 2.53.0
 
