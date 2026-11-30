@@ -42,3 +42,19 @@ else()
     message(STATUS "linkpy: Lua by-reference (ptr_arg) test disabled; "
                    "-DLINKPY_BYREF_TESTS=ON (with liballocs paths) to enable")
 endif()
+
+# call_native: the call a Lua-host binding makes into native code goes through
+# the hosting Lua's native-call transition when it exports one
+# (lua_callnative), and is direct otherwise; result and exceptions reach the
+# caller the same either way. The program stands in for the host: one build
+# exports a counting transition, the other none. (The Python-host twin is
+# python_call_native_*.)
+foreach(_variant with_transition direct)
+    set(_t lua_call_native_${_variant})
+    add_executable(${_t} call_native/main.cpp)
+    target_include_directories(${_t} PRIVATE "${LINKPY_ROOT}/lua" ${LUA_INCLUDE_DIRS})
+    target_link_libraries(${_t} PRIVATE ${CMAKE_DL_LIBS})
+    set_target_properties(${_t} PROPERTIES ENABLE_EXPORTS ON)   # dlsym finds the stand-in
+    add_test(NAME ${_t} COMMAND ${_t})
+endforeach()
+target_compile_definitions(lua_call_native_direct PRIVATE NO_TRANSITION)

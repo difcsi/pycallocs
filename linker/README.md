@@ -296,6 +296,15 @@ only registered when `-DPYTHON` names an interpreter with the entry point.
 Such a build should get its own output directory (`-DLINKPY_DIST_DIR=...`), or
 it overwrites the tools in `dist/` that the default build tree uses.
 
+A Lua host gets the same: the generated bindings call through
+`linkpy::lua::call_native` (`lua/luacpputils.hpp`), which looks up
+`lua_callnative` in the hosting interpreter, and a Lua built with
+`docs/bytecode-unwind-poc/lua-unwind.patch` then shows `inner ()`, `outer ()`
+and `main chunk ()` at their `app.lua` lines. The tests are
+`lua_call_native_*` and `cross_lua_backtrace`, the latter registered when
+`-DLINKPY_UNWIND_LUA_INTERP` (by default the `contrib/lua` build) has the
+entry point.
+
 ## Strings and byte buffers inside by-value structs
 
 Two more member kinds cross inside a by-value struct, on top of scalars and

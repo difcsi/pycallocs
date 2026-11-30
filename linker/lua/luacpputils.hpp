@@ -23,6 +23,10 @@ extern "C" {
 #include <type_traits>
 #include <string>
 #include <stdexcept>
+#include <exception>
+#include <optional>
+#include <utility>
+#include <dlfcn.h>
 
 // Everything lives in linkpy::lua so a cross-language linkstub TU can include
 // this header together with pycpputils.hpp (linkpy::py) without the
@@ -251,6 +255,80 @@ template <typename T, typename... Args>
 T run_function(const CallSite &site, int argc, Args... args)
 {
     return run_function<T>(std::string(site.module), std::string(site.function), argc, args...);
+}
+
+// ---- calls from a Lua host into native code ---------------------------------
+//
+// A hosting Lua may export
+//
+//     void lua_callnative(lua_State *L, void (*thunk)(void *), void *env);
+//
+// which calls thunk(env) through a frame whose debugger-facing unwind
+// information names the calling *Lua* function as its caller, so that a
+// backtrace taken in the native callee shows the Lua functions that made the
+// call rather than the interpreter's C frames (bytecode-keyed unwinding:
+// docs/bytecode-unwind-poc; the Lua side is the bytecode-keyed-unwinding branch of
+// contrib/lua). A host binding makes its call through call_native(), which
+// uses that entry point when the Lua has it and calls directly when it has
+// not; the stock Lua has not. This mirrors linkpy::py::call_native.
+
+using native_transition_fn = void (*)(lua_State *, void (*)(void *), void *);
+
+// The hosting Lua's entry point, or nullptr. Looked up once: a binding only
+// ever runs inside the interpreter that loaded it.
+inline native_transition_fn native_transition()
+{
+    static const native_transition_fn fn = reinterpret_cast<native_transition_fn>(
+        dlsym(RTLD_DEFAULT, "lua_callnative"));
+    return fn;
+}
+
+// Calls f() from the C function L is running and returns what it returns. An
+// exception f throws is carried back to the caller as an exception_ptr rather
+// than thrown through the transition: the frames in between belong to the
+// interpreter, which a C++ exception should not be made to cross.
+template <typename F>
+auto call_native(lua_State *L, F &&f) -> std::invoke_result_t<F &>
+{
+    using R = std::invoke_result_t<F &>;
+    const native_transition_fn transition = native_transition();
+    if (transition == nullptr)
+        return f();
+
+    std::exception_ptr error;
+    if constexpr (std::is_void_v<R>)
+    {
+        struct Call
+        {
+            std::remove_reference_t<F> *f;
+            std::exception_ptr *error;
+        } call{&f, &error};
+        transition(L, [](void *env) noexcept {
+            Call *c = static_cast<Call *>(env);
+            try { (*c->f)(); }
+            catch (...) { *c->error = std::current_exception(); }
+        }, &call);
+        if (error)
+            std::rethrow_exception(error);
+    }
+    else
+    {
+        std::optional<R> result;
+        struct Call
+        {
+            std::remove_reference_t<F> *f;
+            std::optional<R> *result;
+            std::exception_ptr *error;
+        } call{&f, &result, &error};
+        transition(L, [](void *env) noexcept {
+            Call *c = static_cast<Call *>(env);
+            try { c->result->emplace((*c->f)()); }
+            catch (...) { *c->error = std::current_exception(); }
+        }, &call);
+        if (error)
+            std::rethrow_exception(error);
+        return std::move(*result);
+    }
 }
 
 } // namespace linkpy::lua

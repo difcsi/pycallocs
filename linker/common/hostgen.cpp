@@ -261,14 +261,19 @@ void gen_host_lua(std::ostream &out, const std::vector<FunLinkEntry> &linkmap)
                 }
             }
 
+            // The call goes through call_native: under a Lua that provides
+            // the native-call transition, a debugger stopped in the callee
+            // then sees this Lua caller, not the interpreter's C frames;
+            // under any other Lua it is a plain call. (As for a Python host.)
             if (f->return_type == "void")
                 out << std::format(
-                    "                {0}({1});\n"
+                    "                linkpy::lua::call_native(linkpy_L, [&] {{ {0}({1}); }});\n"
                     "                return 0;\n",
                     f->name, call_args);
             else
                 out << std::format(
-                    "                {0} linkpy_ret = {1}({2});\n"
+                    "                {0} linkpy_ret = linkpy::lua::call_native(linkpy_L, "
+                    "[&] {{ return {1}({2}); }});\n"
                     "                linkpy::lua::push_value<{0}>(linkpy_L, linkpy_ret);\n"
                     "                return 1;\n",
                     f->return_type, f->name, call_args);

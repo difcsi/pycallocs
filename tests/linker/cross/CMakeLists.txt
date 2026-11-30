@@ -38,6 +38,41 @@ else()
                    "(${PYTHON} has no _Py_CallNativeFromPython, or no gdb)")
 endif()
 
+# lua_backtrace: the same for a Lua host. Needs a Lua interpreter that exports
+# lua_callnative (the bytecode-keyed-unwinding branch of contrib/lua):
+# LINKPY_UNWIND_LUA_INTERP,
+# by default the contrib/lua build when it has the entry point. Its headers
+# are taken from beside it.
+set(LINKPY_UNWIND_LUA_INTERP "" CACHE FILEPATH
+    "Lua interpreter with the native-call transition (lua_callnative), for cross_lua_backtrace")
+set(_unwind_lua "${LINKPY_UNWIND_LUA_INTERP}")
+if(NOT _unwind_lua)
+    set(_unwind_lua "${LINKPY_POLYLUA_INTERP}")
+endif()
+set(_lua_transition_rc 1)
+if(EXISTS "${_unwind_lua}")
+    execute_process(
+        COMMAND sh -c "nm -D --defined-only \"$1\" | grep -q ' lua_callnative$'" sh "${_unwind_lua}"
+        RESULT_VARIABLE _lua_transition_rc OUTPUT_QUIET ERROR_QUIET)
+endif()
+if(_lua_transition_rc EQUAL 0 AND LINKPY_GDB)
+    get_filename_component(_unwind_lua_dir "${_unwind_lua}" DIRECTORY)
+    add_linkpy_cross_test(lua_backtrace_run HOST lua CALLEE python
+        FIXTURE lua_calls_py_divide
+        LUA_INTERP "${_unwind_lua}"
+        LUA_HOST_CFLAGS "-I${_unwind_lua_dir}")
+    get_test_property(cross_lua_backtrace_run ENVIRONMENT _lua_backtrace_env)
+    add_test(NAME cross_lua_backtrace
+        COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_lua_backtrace.sh"
+                "${LINKPY_GDB}" "${_unwind_lua}" "${CMAKE_CURRENT_SOURCE_DIR}/lua_backtrace/app.lua")
+    set_tests_properties(cross_lua_backtrace PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/lua_backtrace_run"
+        ENVIRONMENT "${_lua_backtrace_env}")
+else()
+    message(STATUS "linkpy: cross_lua_backtrace skipped "
+                   "(no Lua interpreter with lua_callnative, or no gdb)")
+endif()
+
 # Benchmark, not a behaviour test: prints `bench <workload>: <us> us/call` for
 # the by-value route of tests/linker/bench/cross_bench.py and passes on exit
 # code (the loop checks every warm-up result).
