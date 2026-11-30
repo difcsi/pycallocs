@@ -1,7 +1,7 @@
 From 9ea91fd6687175db1e6cb5c235929e67a96446b7 Mon Sep 17 00:00:00 2001
 From: difcsi <zoltan.m@tuta.io>
 Date: Mon, 30 Nov 2026 15:59:38 +0000
-Subject: [PATCH 1/5] PoC: allocate code objects in an FDE-covered arena
+Subject: [PATCH 1/6] PoC: allocate code objects in an FDE-covered arena
 
 Proof of concept for bytecode-keyed unwinding (Stephen Kell's proposal):
 make Python frames visible to a DWARF unwinder by using code positions as
@@ -133,7 +133,7 @@ index 3aea2038fd..7bb5bdaa83 100644
 From c4c8093eea2f098b6f32120e080846e32a800d91 Mon Sep 17 00:00:00 2001
 From: difcsi <zoltan.m@tuta.io>
 Date: Mon, 30 Nov 2026 16:17:47 +0000
-Subject: [PATCH 2/5] PoC: _Py_CallNativeFromPython, the native-call transition
+Subject: [PATCH 2/6] PoC: _Py_CallNativeFromPython, the native-call transition
 
 Second half of the bytecode-keyed unwinding proof of concept: the frame
 through which Python calls native code, described twice.
@@ -288,7 +288,7 @@ index 7bb5bdaa83..7e03b401b1 100644
 From 7cdb50f2b57c090dee2cf67893fb4dd9e0ed0389 Mon Sep 17 00:00:00 2001
 From: difcsi <zoltan.m@tuta.io>
 Date: Mon, 30 Nov 2026 16:38:42 +0000
-Subject: [PATCH 3/5] PoC: names for the debugger, and no build-specific
+Subject: [PATCH 3/6] PoC: names for the debugger, and no build-specific
  constants
 
 Third part of the bytecode-keyed unwinding proof of concept. A backtrace
@@ -1366,7 +1366,7 @@ index 0000000000..6961605227
 From 258c258b4af4f7f1a4a50f846d453d5c4a583ee4 Mon Sep 17 00:00:00 2001
 From: difcsi <zoltan.m@tuta.io>
 Date: Mon, 30 Nov 2026 16:59:30 +0000
-Subject: [PATCH 4/5] PoC: mark the Python frame rules as virtual frames ("zV")
+Subject: [PATCH 4/6] PoC: mark the Python frame rules as virtual frames ("zV")
 
 The frame information for the Python PC space now hangs off a CIE of its
 own, whose augmentation string is "zV": V for virtual, frames that are
@@ -1434,7 +1434,7 @@ index 6961605227..0ea665cae4 100644
 From 11644f4a3b1a9f96fb50eeeb81e78e8092db4202 Mon Sep 17 00:00:00 2001
 From: difcsi <zoltan.m@tuta.io>
 Date: Mon, 30 Nov 2026 16:59:31 +0000
-Subject: [PATCH 5/5] PoC: reuse the slots of dead code objects
+Subject: [PATCH 5/6] PoC: reuse the slots of dead code objects
 
 The code-object arena only grew: a dead object's memory was never used
 again. Its slot now goes on a free list and is taken by the next code
@@ -1770,6 +1770,289 @@ index 0ea665cae4..56d914ca91 100644
 +    }
      PyErr_SetRaisedException(exc);
  }
+-- 
+2.53.0
+
+
+From 20dff10205d35b41c3bcf0fd19857af8a6297d87 Mon Sep 17 00:00:00 2001
+From: difcsi <zoltan.m@tuta.io>
+Date: Mon, 30 Nov 2026 17:37:22 +0000
+Subject: [PATCH 6/6] PoC: the loop's caller saves the resume context; names at
+ loop entry
+
+Two changes that let the interpreter loop itself be made a transition
+into the Python frames (evalframes.py in the pycallocs repository,
+docs/bytecode-unwind-poc), and that tidy the ordinary case on the way.
+
+The context a debugger resumes from once the Python frame chain is
+exhausted used to be the outermost loop's own: a PC inside
+_PyEval_EvalFrameDefault. It is now its caller's, captured in
+_PyEval_EvalFrame (pycore_ceval.h) when no Python frame is current and
+kept by the loop beside its entry frame as before. A trace therefore
+continues in _PyEval_Vector, or whoever entered the interpreter, and the
+loop's frame is never where unwinding resumes. That matters when the
+loop's frame information is replaced by rules that lead into the Python
+frames: resuming inside the loop would go round again.
+
+_PyCode_RegisterNames() is also called on entry to the loop (one
+comparison when there is nothing new), so that Python frames have names
+in a debugger without any native-call transition having run.
+
+For tools that write frame rules of their own, the offset of
+PyThreadState.current_frame joins the PYUNW_* absolute symbols.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ Include/internal/pycore_ceval.h          |  9 +++++
+ Include/internal/pycore_unwind.h         | 44 +++++++-------------
+ Include/internal/pycore_unwind_context.h | 51 ++++++++++++++++++++++++
+ Makefile.pre.in                          |  1 +
+ Python/ceval.c                           | 14 +++++--
+ Python/frame_unwind.c                    | 13 +++++-
+ 6 files changed, 97 insertions(+), 35 deletions(-)
+ create mode 100644 Include/internal/pycore_unwind_context.h
+
+diff --git a/Include/internal/pycore_ceval.h b/Include/internal/pycore_ceval.h
+index 6bf33bddd5..5aca522632 100644
+--- a/Include/internal/pycore_ceval.h
++++ b/Include/internal/pycore_ceval.h
+@@ -15,6 +15,7 @@ extern "C" {
+ #include "pycore_pystate.h"       // _PyThreadState_GET()
+ #include "pycore_stats.h"         // EVAL_CALL_STAT_INC()
+ #include "pycore_typedefs.h"      // _PyInterpreterFrame
++#include "pycore_unwind_context.h"  // _Py_UNWIND_CAPTURE()
+ 
+ 
+ /* Forward declarations */
+@@ -115,6 +116,14 @@ static inline PyObject*
+ _PyEval_EvalFrame(PyThreadState *tstate, _PyInterpreterFrame *frame, int throwflag)
+ {
+     EVAL_CALL_STAT_INC(EVAL_CALL_TOTAL);
++    if (tstate->current_frame == NULL) {
++        /* PoC: about to enter the outermost interpreter loop of this thread.
++           A debugger carries on from here once the Python frames run out
++           (pycore_unwind_context.h). */
++        _PyUnwindContext ctx;
++        _Py_UNWIND_CAPTURE(&ctx);
++        _PyUnwind_SetEntryContext(&ctx);
++    }
+     if (tstate->interp->eval_frame == NULL) {
+         return _PyEval_EvalFrameDefault(tstate, frame, throwflag);
+     }
+diff --git a/Include/internal/pycore_unwind.h b/Include/internal/pycore_unwind.h
+index f88798de7c..c8586e92ea 100644
+--- a/Include/internal/pycore_unwind.h
++++ b/Include/internal/pycore_unwind.h
+@@ -15,14 +15,17 @@ extern "C" {
+  *
+  *   Objects/codeobject.c  code objects live in an arena; a "shadow" range of
+  *                         the same size gives every bytecode address a PC
+- *   Python/ceval.c        the outermost interpreter loop of a thread saves
+- *                         the context needed to resume unwinding in its own
+- *                         C frame (_PyUnwindContext, below)
++ *   pycore_ceval.h, Python/ceval.c
++ *                         whoever enters the outermost interpreter loop of a
++ *                         thread saves the context needed to resume
++ *                         unwinding in C (_PyUnwindContext), and the loop
++ *                         keeps it beside its entry frame
+  *   Python/frame_unwind.c the frame rules, the native-call transition, and
+  *                         the names and line numbers given to the debugger
+  */
+ 
+ #include "pycore_interpframe_structs.h"   // _PyInterpreterFrame
++#include "pycore_unwind_context.h"        // _PyUnwindContext
+ #include "pycore_stackref.h"              // _PyStackRef
+ 
+ /* ---- the code-object arena ------------------------------------------------ */
+@@ -50,40 +53,20 @@ extern void _PyCode_ArenaSlotReused(size_t offset);
+ 
+ /* ---- the interpreter loop's entry frame ----------------------------------- */
+ 
+-/* What a debugger needs to carry on unwinding in the C frame of the
+- * interpreter loop once the Python frame chain is exhausted: a PC inside the
+- * loop and the registers its own frame information is expressed in.  Saved
+- * like a jmp_buf, so nothing depends on how the compiler laid that frame
+- * out.  Callee-saved registers the loop has not saved itself still hold its
+- * caller's values at that point, which is what its frame information says. */
+-typedef struct {
+-    void *pc, *rsp, *rbp, *rbx, *r12, *r13, *r14, *r15;
+-} _PyUnwindContext;
+-
+-#define _Py_UNWIND_CAPTURE(ctx)                                         \
+-    __asm__ volatile(                                                   \
+-        "leaq 1f(%%rip), %%rax\n"                                       \
+-        "movq %%rax, 0(%0)\n"                                           \
+-        "1:\n"                                                          \
+-        "movq %%rsp, 8(%0)\n"                                           \
+-        "movq %%rbp, 16(%0)\n"                                          \
+-        "movq %%rbx, 24(%0)\n"                                          \
+-        "movq %%r12, 32(%0)\n"                                          \
+-        "movq %%r13, 40(%0)\n"                                          \
+-        "movq %%r14, 48(%0)\n"                                          \
+-        "movq %%r15, 56(%0)\n"                                          \
+-        : : "r"(ctx) : "rax", "memory")
+-
+ /* The entry frame of one run of the interpreter loop.  `unwind` sits right
+  * before `frame` so the frame rules reach it at a fixed negative offset from
+  * the _PyInterpreterFrame * they find at the end of the chain.  It is filled
+- * in only by the outermost loop (the one entered with no current frame). */
++ * in only by the outermost loop (the one entered with no current frame),
++ * with the context its caller handed over (pycore_unwind_context.h). */
+ typedef struct {
+     _PyUnwindContext unwind;
+     _PyInterpreterFrame frame;
+     _PyStackRef stack[1];
+ } _PyEntryFrame;
+ 
++/* The context most recently handed over on this thread. */
++extern _Py_thread_local _PyUnwindContext _PyUnwind_EntryContext;
++
+ /* ---- for foreign-function layers ------------------------------------------ */
+ 
+ /* Calls thunk(env).  While that call is in progress a debugger unwinding out
+@@ -93,8 +76,9 @@ typedef struct {
+ PyAPI_FUNC(void) _Py_CallNativeFromPython(void (*thunk)(void *), void *env);
+ 
+ /* Gives the debugger a name and a line table for every code object it has
+- * not been told about yet.  _Py_CallNativeFromPython does this itself; a
+- * transition implemented elsewhere calls it before entering native code. */
++ * not been told about yet.  The interpreter loop does this on entry and
++ * _Py_CallNativeFromPython on the way out; a transition implemented
++ * elsewhere calls it before entering native code. */
+ PyAPI_FUNC(void) _PyCode_RegisterNames(void);
+ 
+ #ifdef __cplusplus
+diff --git a/Include/internal/pycore_unwind_context.h b/Include/internal/pycore_unwind_context.h
+new file mode 100644
+index 0000000000..273c9cb794
+--- /dev/null
++++ b/Include/internal/pycore_unwind_context.h
+@@ -0,0 +1,51 @@
++#ifndef Py_INTERNAL_UNWIND_CONTEXT_H
++#define Py_INTERNAL_UNWIND_CONTEXT_H
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#ifndef Py_BUILD_CORE
++#  error "this header requires Py_BUILD_CORE define"
++#endif
++
++/* PoC: bytecode-keyed unwinding (see pycore_unwind.h).  This part has no
++ * dependencies, for the benefit of pycore_ceval.h. */
++
++/* What a debugger needs to carry on unwinding in C once the Python frame
++ * chain is exhausted: a PC in the function that entered the interpreter
++ * and the registers its frame information is expressed in.  Saved like a
++ * jmp_buf, so nothing depends on how the compiler laid that frame out.
++ * Callee-saved registers that function has not saved itself still hold its
++ * caller's values at that point, which is what its frame information says. */
++typedef struct {
++    void *pc, *rsp, *rbp, *rbx, *r12, *r13, *r14, *r15;
++} _PyUnwindContext;
++
++#define _Py_UNWIND_CAPTURE(ctx)                                         \
++    __asm__ volatile(                                                   \
++        "leaq 1f(%%rip), %%rax\n"                                       \
++        "movq %%rax, 0(%0)\n"                                           \
++        "1:\n"                                                          \
++        "movq %%rsp, 8(%0)\n"                                           \
++        "movq %%rbp, 16(%0)\n"                                          \
++        "movq %%rbx, 24(%0)\n"                                          \
++        "movq %%r12, 32(%0)\n"                                          \
++        "movq %%r13, 40(%0)\n"                                          \
++        "movq %%r14, 48(%0)\n"                                          \
++        "movq %%r15, 56(%0)\n"                                          \
++        : : "r"(ctx) : "rax", "memory")
++
++/* The function about to enter the interpreter loop with no Python frame
++ * current hands over its context; the loop keeps it beside its entry frame
++ * (_PyEntryFrame), where the frame rules find it.  It is the caller's
++ * context and not the loop's own, so that the loop's frame is never the
++ * place unwinding resumes: its frame information may itself be replaced by
++ * a transition into the Python frames (docs/bytecode-unwind-poc in the
++ * pycallocs repository, evalframes.py), and resuming there would go round
++ * again. */
++PyAPI_FUNC(void) _PyUnwind_SetEntryContext(const _PyUnwindContext *ctx);
++
++#ifdef __cplusplus
++}
++#endif
++#endif /* !Py_INTERNAL_UNWIND_CONTEXT_H */
+diff --git a/Makefile.pre.in b/Makefile.pre.in
+index c32a6caf59..e0da5ddba4 100644
+--- a/Makefile.pre.in
++++ b/Makefile.pre.in
+@@ -1441,6 +1441,7 @@ PYTHON_HEADERS= \
+ 		$(srcdir)/Include/internal/pycore_unicodeobject_generated.h \
+ 		$(srcdir)/Include/internal/pycore_unionobject.h \
+ 		$(srcdir)/Include/internal/pycore_unwind.h \
++		$(srcdir)/Include/internal/pycore_unwind_context.h \
+ 		$(srcdir)/Include/internal/pycore_uniqueid.h \
+ 		$(srcdir)/Include/internal/pycore_uop.h \
+ 		$(srcdir)/Include/internal/pycore_uop_ids.h \
+diff --git a/Python/ceval.c b/Python/ceval.c
+index 3dac1216a0..b92e6a7ff5 100644
+--- a/Python/ceval.c
++++ b/Python/ceval.c
+@@ -1511,10 +1511,16 @@ _PyEval_EvalFrameDefault(PyThreadState *tstate, _PyInterpreterFrame *frame, int
+     entry.frame.lltrace = 0;
+ #endif
+     if (tstate->current_frame == NULL) {
+-        /* PoC: the outermost loop of this thread is where a debugger carries
+-           on natively once the Python frames run out (pycore_unwind.h). */
+-        _Py_UNWIND_CAPTURE(&entry.unwind);
+-    }
++        /* PoC: the outermost loop of this thread.  Keep what its caller
++           saved, where the frame rules find it once the Python frames run
++           out (pycore_unwind.h). */
++        entry.unwind = _PyUnwind_EntryContext;
++    }
++    /* PoC: code that is about to run should have a name in the debugger.
++       (One comparison when there is nothing new.)  Code created and then
++       called without leaving this loop is not seen here; it gets its name
++       at the next entry or native-call transition. */
++    _PyCode_RegisterNames();
+     /* Push frame */
+     entry.frame.previous = tstate->current_frame;
+     frame->previous = &entry.frame;
+diff --git a/Python/frame_unwind.c b/Python/frame_unwind.c
+index 56d914ca91..b09808e7ad 100644
+--- a/Python/frame_unwind.c
++++ b/Python/frame_unwind.c
+@@ -45,13 +45,16 @@ unwind_constants(void)
+         ".set PYUNW_ctx_r13, %c10\n"
+         ".set PYUNW_ctx_r14, %c11\n"
+         ".set PYUNW_ctx_r15, %c12\n"
++        ".set PYUNW_current_frame, %c13\n"
+         : : "i"(offsetof(_PyInterpreterFrame, previous)),
+             "i"(offsetof(_PyInterpreterFrame, instr_ptr)),
+             "i"(offsetof(_PyInterpreterFrame, owner)),
+             "i"(FRAME_OWNED_BY_INTERPRETER),
+             "i"(_PyCode_ARENA_SIZE),
+             "i"(CTX(pc)), "i"(CTX(rsp)), "i"(CTX(rbp)), "i"(CTX(rbx)),
+-            "i"(CTX(r12)), "i"(CTX(r13)), "i"(CTX(r14)), "i"(CTX(r15)));
++            "i"(CTX(r12)), "i"(CTX(r13)), "i"(CTX(r14)), "i"(CTX(r15)),
++            /* not used below; for tools that write rules of their own */
++            "i"(offsetof(PyThreadState, current_frame)));
+ }
+ 
+ /* How a Python frame is described to the unwinder (x86-64 DWARF register
+@@ -295,6 +298,14 @@ __asm__(
+ "    .popsection\n"
+ );
+ 
++_Py_thread_local _PyUnwindContext _PyUnwind_EntryContext;
++
++void
++_PyUnwind_SetEntryContext(const _PyUnwindContext *ctx)
++{
++    _PyUnwind_EntryContext = *ctx;
++}
++
+ void
+ _Py_CallNativeFromPython(void (*thunk)(void *), void *env)
+ {
 -- 
 2.53.0
 

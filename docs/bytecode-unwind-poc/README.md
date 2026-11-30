@@ -10,7 +10,7 @@ With the patched CPython on the `bytecode-keyed-unwinding` branch of
 function called from Python, with no gdb scripts and no help from the program:
 
 ```text
-#0  c_function () at pyshim.c:35
+#0  c_function () at pyshim.c:39
 #1  _PyUnwind_TransitionShim ()
 #2  pyfoo () at demo.py:8
 #3  pyfoo () at demo.py:7
@@ -20,12 +20,15 @@ function called from Python, with no gdb scripts and no help from the program:
 #7  K.__init__ () at demo.py:23
 #8  main () at demo.py:27
 #9  <module> () at demo.py:30
-#10 _PyEval_EvalFrameDefault (...) at ceval.c:1516
-#11 _PyEval_EvalFrame (...) at pycore_ceval.h:119
+#10 _PyEval_EvalFrame (...) at pycore_ceval.h:124
+#11 _PyEval_Vector (...) at ceval.c:2450
  ...
-#22 Py_RunMain () at main.c:772
-#27 _start ()
+#21 Py_RunMain () at main.c:772
+#26 _start ()
 ```
+
+With the patched gdb the Python frames appear below *any* native code the
+interpreter runs, not only below such a call ([below](#python-frames-below-any-native-code)).
 
 The same scheme works for Lua 5.5 ([below](#lua)).
 
@@ -65,18 +68,20 @@ the place to start reading.
    the `_PyInterpreterFrame *`; the caller is `previous`, stepping over entry
    frames; the CFA is `rsp + 1`. They are written in assembler, with structure
    offsets supplied by the compiler, so there are no numbers to keep in step.
-3. **The chain ends in a saved context.** The outermost interpreter loop of a
-   thread saves, like a `jmp_buf`, a PC inside itself and the registers its
-   own frame information is expressed in. At the end of the Python frames the
-   rules hand that back, and the compiler's frame information takes over from
-   the loop's own frame (frame 10 above).
+3. **The chain ends in a saved context.** Whoever enters the outermost
+   interpreter loop of a thread saves, like a `jmp_buf`, a PC inside itself
+   and the registers its own frame information is expressed in, and the loop
+   keeps that beside its entry frame. At the end of the Python frames the
+   rules hand it back, and the compiler's frame information takes over from
+   there (frame 10 above).
 4. **A transition frame diverts the unwinder.**
    `_Py_CallNativeFromPython(thunk, env)` calls through a small shim with a
    truthful `.eh_frame` and a `.debug_frame` whose return-address rule yields
    the calling Python frame's PC. gdb prefers `.debug_frame`; C++ exceptions
    and `backtrace()` use `.eh_frame` and are unaffected.
-5. **Names and lines** are written by CPython itself: on the way into a
-   transition it describes every code object created since the last one (a
+5. **Names and lines** are written by CPython itself: on entry to the
+   interpreter loop and on the way into a transition it describes every code
+   object created since the last time (a
    function entry and line-table rows each, keyed on shadow addresses) in a
    small ELF image and hands it to the debugger through the GDB JIT
    interface. That costs about 0.5 ms for the code objects of a bare
@@ -115,7 +120,7 @@ point. What it sees:
 #5  inner () at app.py:13
 #6  outer () at app.py:17
 #7  <module> () at app.py:20
-#8  _PyEval_EvalFrameDefault (...) at ceval.c:1516
+#8  _PyEval_EvalFrame (...) at pycore_ceval.h:124
 ```
 
 Only the Python-host tests are meaningful in such a tree: an in-tree CPython
@@ -158,7 +163,7 @@ What differs from CPython:
 | What lives in the arena | whole code objects | a function's instruction array, moved there when it is finished |
 | A frame's PC | `instr_ptr` + shadow + 1 | `savedpc` + shadow (it already points past the call) |
 | End of the chain | the entry frame with no previous frame | the thread's `base_ci` |
-| Context to resume in C | saved by the outermost interpreter loop | saved where a thread is entered from C: a call at the base level, and `resume` |
+| Context to resume in C | saved by whoever enters the outermost interpreter loop | saved where a thread is entered from C: a call at the base level, and `resume` |
 | Entry point | `_Py_CallNativeFromPython(thunk, env)` | `lua_callnative(L, thunk, env)` |
 | Function names | `co_qualname` | the name a function was declared with, which the parser now keeps (`Proto.uname`); otherwise `function <file:line>` or `main chunk`, as in Lua's tracebacks |
 
@@ -191,6 +196,54 @@ builds them):
 | `'V'` CIE augmentation: frames not laid out on the stack | The inner-frame check is skipped next to such frames. CPython marks its Python frame rules `"zV"`; stock gdb skips the unknown letter. 20,000 Python frames unwind to `_start`, where stock gdb gives up between 400 and 700. |
 | Remember the values of `DW_CFA_val_expression` rules | Linear instead of quadratic: 700 frames in 0.23 s (stock: 5.7 s), 20,000 in 0.9 s. |
 | DWARF registers 58 and 59 are fs_base and gs_base | A transition can find the current Python frame through the thread state with nothing stashed: `call_native_tls` and `call_native_inline` work. |
+
+## Python frames below any native code
+
+Everything above shows Python callers only below native code that was reached
+through `_Py_CallNativeFromPython`. With the fs_base patch that restriction
+goes: `evalframes.py` writes a copy of the interpreter, `python-pyframes`, in
+which the debugger-facing frame information of `_PyEval_EvalFrameDefault`
+itself leads into the Python frames. `./pyframes.sh` does that and shows a
+trace from an ordinary builtin, with no linkpy and no transition call:
+
+```text
+#0  os_getpid (...) at posixmodule.c.h:5271
+#1  _PyObject_VectorcallTstate (...)
+#2  PyObject_Vectorcall (...) at call.c:327
+#3  _PyEval_EvalFrameDefault (...) at generated_cases.c.h:1573
+#4  inner () at anywhere.py:18
+#5  outer () at anywhere.py:28
+#6  <module> () at anywhere.py:66
+#7  _PyEval_EvalFrame (...) at pycore_ceval.h:124
+#8  _PyEval_Vector (...) at ceval.c:2450
+ ...
+#23 _start ()
+```
+
+The same holds below an extension module (`zlib`), a ctypes call through
+libffi, a `time.sleep` with the GIL released, nested interpreter loops, a
+worker thread, and when stopped inside the loop itself (it is then frame 0,
+with its own locals still readable). 20,000 recursive frames take 4 s.
+
+How: a debugger prefers an entry in `.debug_frame` over the compiler's in
+`.eh_frame` with the same start address. The tool copies the compiler's entry
+for the loop, instruction for instruction, so the loop's CFA and locals stay
+right, and puts two rules in front. The return address becomes the current
+Python frame's PC, and `r12` that frame. "Current" is found through the thread
+state, and that through fs_base: `_Py_tss_tstate`, or `_Py_tss_gilstate` while
+the GIL is released. A thread with neither, or with no Python frame, gets the
+loop's real return address, that is, unwinds natively as before. Every
+constant is read from the binary.
+
+It needed one change in CPython: the saved context used to be the outermost
+loop's own, and resuming inside the loop would now lead straight back into the
+Python frames. It is the loop's caller's instead.
+
+Limits: stock gdb cannot read fs_base in a frame rule and stops at the loop's
+frame, which is why this is a separate binary (the original keeps working
+with it). The build must not be a shared `libpython`, whose TLS block is not
+at a fixed offset from fs_base. Code created and then called without leaving
+the loop is unnamed until the next entry into it.
 
 ## Other tools
 
@@ -232,8 +285,8 @@ point of the split.
   work, 700 do not. The Python frames still print.
   (The patched gdb has neither limit. For Lua the stock limits are looser:
   600 frames take 4 s and still reach `main`.)
-- The innermost frame must be native and must have been reached through a
-  transition.
+- On stock gdb, Python frames show only below native code that was reached
+  through a transition. The patched gdb and `evalframes.py` lift this.
 - The arena never shrinks. The slot of a dead code object is reused, but only
   by a code object of exactly the same size.
 - x86-64 ELF and gcc only (clang was tried for the stand-alone shims, not for
@@ -244,7 +297,7 @@ point of the split.
 
 | File | Purpose |
 | --- | --- |
-| `cpython-code-arena.patch` | The CPython changes, five commits (also the `bytecode-keyed-unwinding` branch of `contrib/cpython`). |
+| `cpython-code-arena.patch` | The CPython changes, six commits (also the `bytecode-keyed-unwinding` branch of `contrib/cpython`). |
 | `cpython-build.sh`, `run.sh` | Build that CPython; build the test extension and show a trace. |
 | `gdb-patches/`, `gdb-build.sh` | Three patches to gdb 17.1 and the script that builds it with them. |
 | `pyshim.c` | Test extension: the transition styles that were tried. |
@@ -253,6 +306,7 @@ point of the split.
 | `gencfi.py`, `constants.sh`, `offsets.c` | Frame rules as byte strings for those stand-alone shims, and the layout constants they need. CPython itself uses neither. |
 | `demo.py`, `deep.py`, `loop.py` | Test programs. |
 | `exc.cpp`, `exc_ehframe.cpp`, `exc_split.cpp` | C++ exception behaviour with each transition style (build lines below). |
+| `evalframes.py`, `pyframes.sh`, `anywhere.py` | The interpreter loop as a transition: the post-link tool, a driver, and a program that calls C in several ordinary ways. |
 | `synthetic/` | The mechanism with fake frames and fake bytecode. |
 | `lua-unwind.patch`, `lua/` | The Lua VM change, and its build script, test module and demos. |
 
@@ -271,8 +325,6 @@ still catches, but an exception that has to cross the transition frame aborts.
 
 ## Not done
 
-- Attaching the transition to the interpreter's own calls into C, which the
-  fs_base patch makes possible and which would lift "the innermost frame must
-  have been reached through a transition".
+- The same for Lua's `luaV_execute`, and for a shared `libpython`.
 - perf, libunwind, lldb.
 - Lua: showing the resuming thread's Lua frames below a coroutine.

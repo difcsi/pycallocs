@@ -275,7 +275,7 @@ started Python:
 #5  inner () at app.py:13
 #6  outer () at app.py:17
 #7  <module> () at app.py:20
-#8  _PyEval_EvalFrameDefault (...) at ceval.c:1516
+#8  _PyEval_EvalFrame (...) at pycore_ceval.h:124
 ```
 
 The generated host bindings (`linkpy_wrap_<mod>_<fn>`) make their call through
