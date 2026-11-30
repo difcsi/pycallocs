@@ -47,6 +47,12 @@ void push_module_function(lua_State *L, const std::string &module,
 bool function_exists(lua_State *L, const std::string &module,
                      const std::string &function);
 
+// Where module.function is defined: the file it was loaded from (its chunk
+// name without the '@') and the line its definition starts on. False, leaving
+// file and line alone, when it does not resolve or was not loaded from a file.
+bool function_source(lua_State *L, const std::string &module,
+                     const std::string &function, std::string &file, int &line);
+
 // Bridge for by-reference (pointer) arguments: push a luaproxy proxy wrapping
 // the raw C address, via require("luaproxy").proxy_from_address(addr) -- the
 // Lua dual of pycpputils' proxy_from_c_ptr. Throws std::runtime_error when

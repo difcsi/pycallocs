@@ -16,6 +16,14 @@ struct FunLinkEntry
     // does not ride along in to_string()'s interchange format.
     std::string lang;
 
+    // Where the callee is defined: the absolute path of its .py/.lua file and
+    // the line its definition starts on, filled by the auditor's verify step
+    // when the interpreter knows them (empty / 0 otherwise). The linkstub's
+    // DEBUG build points its run_function call there with #line. In-memory
+    // only, like lang.
+    std::string source_file;
+    int source_line = 0;
+
     bool is_loaded;
     FunLinkEntry(const std::string &module, const std::string &name, const std::string &return_type,
                  const std::vector<std::pair<std::string, std::string>> &params)

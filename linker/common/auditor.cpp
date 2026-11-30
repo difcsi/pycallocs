@@ -10,6 +10,8 @@
 #include <fstream>
 #include <format>
 #include <iterator>
+#include <sstream>
+#include <climits>
 // One auditor source, two artifacts: audit.so embeds CPython (default), and
 // audit_lua.so (built with -DLINKPY_LANG_LUA) embeds Lua. The codegen below is
 // language-neutral -- only the embedded interpreter used by init/verify/finalize
@@ -141,7 +143,26 @@ static const std::string &linkstub_workdir()
     return g_workdir;
 }
 
-void gen_code(std::ostream &out, const FunLinkEntry &fun)
+// `s` as a C string literal, quotes included.
+static std::string c_string_literal(const std::string &s)
+{
+    std::string lit = "\"";
+    for (char c : s)
+    {
+        if (c == '"' || c == '\\')
+            lit += '\\';
+        lit += c;
+    }
+    return lit + '"';
+}
+
+// Emit one trampoline. `first_line` is the line of the output file it starts
+// on and `stub_file` the name the linkstub is compiled under: a DEBUG build of
+// the linkstub attributes the run_function call to the callee's definition
+// (FunLinkEntry::source_file/source_line) with #line, then hands the lines
+// after it back to the linkstub.
+void gen_code(std::ostream &out, const FunLinkEntry &fun, std::size_t first_line,
+              const std::string &stub_file)
 {
     const std::size_t paramc = fun.params.size();
 
@@ -160,19 +181,68 @@ void gen_code(std::ostream &out, const FunLinkEntry &fun)
         std::format_to(it, ", {}", fun.params_args());
     call += ')';
 
-    out << std::format(R"(extern "C" {} {}({})
+    std::string text = std::format(R"(extern "C" {} {}({})
 {{
 #ifdef DEBUG
     printf("Hello from {}!\n");
 #endif
     static {}::CallSite site{{"{}", "{}"}};
-    {};
-}}
-
 )",
-                       fun.return_type, fun.name, fun.params_decl(), fun.name,
-                       CALLEE_NS, fun.module_name, fun.name, call);
+                                   fun.return_type, fun.name, fun.params_decl(), fun.name,
+                                   CALLEE_NS, fun.module_name, fun.name);
+    if (!fun.source_file.empty() && fun.source_line > 0)
+    {
+        // The call is written twice so the #line directly precedes it: a
+        // directive numbers the line after it. The second #line numbers the
+        // #else line with its own line number in this file.
+        std::format_to(std::back_inserter(text), "#ifdef DEBUG\n#line {} {}\n    {};\n",
+                       fun.source_line, c_string_literal(fun.source_file), call);
+        const std::size_t else_line = first_line + std::ranges::count(text, '\n') + 1;
+        std::format_to(std::back_inserter(text), "#line {} {}\n#else\n    {};\n#endif\n",
+                       else_line, c_string_literal(stub_file), call);
+    }
+    else
+        std::format_to(std::back_inserter(text), "    {};\n", call);
+    text += "}\n\n";
+    out << text;
 }
+
+// Record where fun's callee is defined, when that is a file on disk: the path
+// absolute (the linkstub is compiled in its own directory), not a pseudo-file
+// such as "<string>".
+static void set_source_location(FunLinkEntry &fun, const std::string &file, int line)
+{
+    std::error_code ec;
+    if (line <= 0 || !std::filesystem::is_regular_file(file, ec))
+        return;
+    std::filesystem::path abs = std::filesystem::absolute(file, ec);
+    if (ec)
+        return;
+    fun.source_file = abs.lexically_normal().string();
+    fun.source_line = line;
+}
+
+#ifndef LINKPY_LANG_LUA
+// The file and first line of a Python function's definition, from its code
+// object; nothing for a callable without one (a builtin, a callable object).
+static void python_source_location(PyObject *func, FunLinkEntry &fun)
+{
+    PyObject *code = PyObject_GetAttrString(func, "__code__");
+    PyObject *filename = code != NULL ? PyObject_GetAttrString(code, "co_filename") : NULL;
+    PyObject *firstline = code != NULL ? PyObject_GetAttrString(code, "co_firstlineno") : NULL;
+    if (filename != NULL && firstline != NULL && PyUnicode_Check(filename) && PyLong_Check(firstline))
+    {
+        const char *file = PyUnicode_AsUTF8(filename);
+        const long line = PyLong_AsLong(firstline);
+        if (file != NULL && line > 0 && line <= INT_MAX)
+            set_source_location(fun, file, static_cast<int>(line));
+    }
+    PyErr_Clear();
+    Py_XDECREF(firstline);
+    Py_XDECREF(filename);
+    Py_XDECREF(code);
+}
+#endif
 
 void verify_function(FunLinkEntry &fun)
 {
@@ -182,7 +252,14 @@ void verify_function(FunLinkEntry &fun)
     // JIT-compiled linkstub, in a separate VM.
 #ifdef LINKPY_LANG_LUA
     if (linkpy::lua::function_exists(linkpy::lua::lua_state(), fun.module_name, fun.name))
+    {
         fun.is_loaded = true;
+        std::string file;
+        int line = 0;
+        if (linkpy::lua::function_source(linkpy::lua::lua_state(), fun.module_name, fun.name,
+                                         file, line))
+            set_source_location(fun, file, line);
+    }
 #ifdef ABORT_ON_PY_NOT_FOUND
     else
         abort();
@@ -207,6 +284,7 @@ void verify_function(FunLinkEntry &fun)
         return;
     }
     fun.is_loaded = true;
+    python_source_location(pFunc, fun);
 #endif
 }
 
@@ -375,7 +453,8 @@ void process_lmap(const std::string &path, const std::string &templatepath, cons
     write_linkstub_injected(templatepath, outpath, linkmap, structs);
 #else
     std::ifstream in(templatepath);
-    std::ofstream out(outpath);
+    // Built in memory, so each trampoline knows the line it starts on.
+    std::ostringstream out;
     // The stub library's directory is on the embedded interpreter's module
     // search path (like `src`): an installed language module keeps its
     // scripting half next to its init library, with no PYTHONPATH to set.
@@ -414,9 +493,12 @@ void process_lmap(const std::string &path, const std::string &templatepath, cons
         out << "};\n\n";
     }
 
+    // The name the build command compiles the linkstub under (it runs in the
+    // work directory), for the #line directives that hand lines back to it.
+    const std::string stub_file = std::filesystem::path(outpath).filename().string();
     for (const auto &entry : linkmap)
     {
-        gen_code(out, entry);
+        gen_code(out, entry, 1 + std::ranges::count(out.view(), '\n'), stub_file);
     }
 
     // Host-language wrappers + registration come last: they call the extern
@@ -426,7 +508,7 @@ void process_lmap(const std::string &path, const std::string &templatepath, cons
     else if (host == HostLang::Lua)
         gen_host_lua(out, linkmap);
 
-    out.close();
+    std::ofstream(outpath) << out.view();
 #endif
 }
 

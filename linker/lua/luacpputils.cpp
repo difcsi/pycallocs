@@ -110,6 +110,32 @@ bool function_exists(lua_State *L, const std::string &module,
     return ok;
 }
 
+bool function_source(lua_State *L, const std::string &module,
+                     const std::string &function, std::string &file, int &line)
+{
+    const int base = lua_gettop(L);
+    bool ok = false;
+    try
+    {
+        push_module_function(L, module, function);
+        lua_Debug ar;
+        // '>' takes the function from the stack top.
+        if (lua_getinfo(L, ">S", &ar) && ar.source != nullptr && ar.source[0] == '@'
+            && ar.linedefined > 0)
+        {
+            file = ar.source + 1;
+            line = ar.linedefined;
+            ok = true;
+        }
+    }
+    catch (const std::exception &)
+    {
+        ok = false;
+    }
+    lua_settop(L, base);
+    return ok;
+}
+
 // Bridge for by-reference (pointer) arguments: the Lua dual of pycpputils.cpp's
 // proxy_from_c_ptr. Resolving luaproxy through require() (rather than linking
 // it) keeps the linkstub free of a luaproxy dependency unless a pointer
