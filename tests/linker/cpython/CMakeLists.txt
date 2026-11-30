@@ -94,6 +94,22 @@ target_link_libraries(python_marshaller_refs PRIVATE ${PYTHON_LIB} ${PY_SYSLIBS}
 add_test(NAME python_marshaller_refs COMMAND python_marshaller_refs
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/marshaller_refs")
 
+# call_native: the call a Python-host binding makes into native code goes
+# through the hosting Python's native-call transition when it exports one
+# (_Py_CallNativeFromPython), and is direct otherwise; result and exceptions
+# reach the caller the same either way. The program stands in for the host:
+# one build exports a counting transition, the other none. Header only, so no
+# libpython -- which, built with the transition, would define the symbol too.
+foreach(_variant with_transition direct)
+    set(_t python_call_native_${_variant})
+    add_executable(${_t} call_native/main.cpp)
+    target_include_directories(${_t} PRIVATE "${PYCALLOCS_COMMON_DIR}" ${PY_INCLUDES})
+    target_link_libraries(${_t} PRIVATE ${CMAKE_DL_LIBS})
+    set_target_properties(${_t} PROPERTIES ENABLE_EXPORTS ON)   # dlsym finds the stand-in
+    add_test(NAME ${_t} COMMAND ${_t})
+endforeach()
+target_compile_definitions(python_call_native_direct PRIVATE NO_TRANSITION)
+
 # rebind: each call sees the module as it is at that moment -- a function
 # rebound in the module's namespace (what importlib.reload does) and a module
 # object replaced in sys.modules -- so the callable may not be kept across calls.

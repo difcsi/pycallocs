@@ -123,14 +123,19 @@ void gen_host_python(std::ostream &out, const std::vector<FunLinkEntry> &linkmap
             // C-struct ABI pivot; the callee marshaller takes over inside it).
             // A by-ref path would attach here: a pointer param would become a
             // proxy handoff in this prologue, trampoline unchanged.
+            //
+            // The call goes through call_native: under a Python that provides
+            // the native-call transition, a debugger stopped in the callee
+            // then sees this Python caller, not the interpreter's C frames;
+            // under any other Python it is a plain call.
             if (f->return_type == "void")
                 out << std::format(
-                    "        {0}({1});\n"
+                    "        linkpy::py::call_native([&] {{ {0}({1}); }});\n"
                     "        Py_RETURN_NONE;\n",
                     f->name, call_args);
             else
                 out << std::format(
-                    "        {0} linkpy_ret = {1}({2});\n"
+                    "        {0} linkpy_ret = linkpy::py::call_native([&] {{ return {1}({2}); }});\n"
                     "        return linkpy::py::T_to_PyObject<{0}>(linkpy_ret);\n",
                     f->return_type, f->name, call_args);
 

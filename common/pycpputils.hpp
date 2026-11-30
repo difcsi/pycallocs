@@ -5,7 +5,11 @@
 #include <string>
 #include <stdexcept>
 #include <cstring>
+#include <exception>
 #include <iostream>
+#include <optional>
+#include <utility>
+#include <dlfcn.h>
 
 // Everything lives in linkpy::py so a cross-language linkstub TU can include
 // this header together with luacpputils.hpp (linkpy::lua) without the
@@ -465,6 +469,79 @@ T run_function(CallSite &site, int argc, const Args &... args)
         throw std::runtime_error("Failed to call function");
     }
     return PyObject_to_T<T>(value.get());
+}
+
+// ---- calls from a Python host into native code ------------------------------
+//
+// A hosting Python may export
+//
+//     void _Py_CallNativeFromPython(void (*thunk)(void *), void *env);
+//
+// which calls thunk(env) through a frame whose debugger-facing unwind
+// information names the calling *Python* frame as its caller, so that a
+// backtrace taken in the native callee shows the Python functions that made
+// the call rather than the interpreter's C frames (bytecode-keyed unwinding:
+// docs/bytecode-unwind-poc). A host binding makes its call through
+// call_native(), which uses that entry point when the Python has it and calls
+// directly when it has not; the stock CPython has not.
+
+using native_transition_fn = void (*)(void (*)(void *), void *);
+
+// The hosting Python's entry point, or nullptr. Looked up once: a binding
+// only ever runs inside the interpreter that loaded it.
+inline native_transition_fn native_transition()
+{
+    static const native_transition_fn fn = reinterpret_cast<native_transition_fn>(
+        dlsym(RTLD_DEFAULT, "_Py_CallNativeFromPython"));
+    return fn;
+}
+
+// Calls f() and returns what it returns. An exception f throws is carried
+// back to the caller as an exception_ptr rather than thrown through the
+// transition: the frames in between belong to the interpreter (C, and one in
+// assembly), which a C++ exception should not be made to cross.
+template <typename F>
+auto call_native(F &&f) -> std::invoke_result_t<F &>
+{
+    using R = std::invoke_result_t<F &>;
+    const native_transition_fn transition = native_transition();
+    if (transition == nullptr)
+        return f();
+
+    std::exception_ptr error;
+    if constexpr (std::is_void_v<R>)
+    {
+        struct Call
+        {
+            std::remove_reference_t<F> *f;
+            std::exception_ptr *error;
+        } call{&f, &error};
+        transition([](void *env) noexcept {
+            Call *c = static_cast<Call *>(env);
+            try { (*c->f)(); }
+            catch (...) { *c->error = std::current_exception(); }
+        }, &call);
+        if (error)
+            std::rethrow_exception(error);
+    }
+    else
+    {
+        std::optional<R> result;
+        struct Call
+        {
+            std::remove_reference_t<F> *f;
+            std::optional<R> *result;
+            std::exception_ptr *error;
+        } call{&f, &result, &error};
+        transition([](void *env) noexcept {
+            Call *c = static_cast<Call *>(env);
+            try { c->result->emplace((*c->f)()); }
+            catch (...) { *c->error = std::current_exception(); }
+        }, &call);
+        if (error)
+            std::rethrow_exception(error);
+        return std::move(*result);
+    }
 }
 
 } // namespace linkpy::py
