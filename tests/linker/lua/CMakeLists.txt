@@ -21,6 +21,15 @@ add_linkpy_test(generated_header LANG lua GENERATE_HEADERS)
 
 add_linkpy_typecheck_tests(LANG lua)
 
+# linkstub_pch: the JIT compile loads the Lua flavour's precompiled header
+# (see python_linkstub_pch).
+get_test_property(lua_simple_divide ENVIRONMENT _lua_simple_divide_env)
+add_test(NAME lua_linkstub_pch
+    COMMAND sh "${LINKPY_TESTS_DIR}/check_linkstub_pch.sh" $<TARGET_FILE:lua_simple_divide_main>)
+set_tests_properties(lua_linkstub_pch PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide"
+    ENVIRONMENT "${_lua_simple_divide_env}")
+
 # ---------------------------------------------------------------------------
 # By-reference (ptr_arg) test: bump(struct Point *) -- Lua adds 100 to p.x
 # through a luaproxy proxy; main asserts the write is visible back in C. Needs

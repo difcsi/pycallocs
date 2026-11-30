@@ -167,7 +167,7 @@ set_tests_properties(python_no_src_dir PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/no_src_dir/elsewhere")
 
 # environ_huge: an oversized environment entry is skipped with a notice.
-# linkstub_cache_key: the key covers the compiled marshaller source; stale
+# linkstub_cache_key: the key covers the prebuilt marshaller object; stale
 # entries are evicted. linkstub_cache_bigfile: a large file the build command
 # names (the Python library) is keyed by size and mtime, and a new mtime
 # misses. linkstub_cache_concurrent: one compile for several processes
@@ -180,3 +180,12 @@ foreach(check environ_huge linkstub_cache_key linkstub_cache_bigfile linkstub_ca
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide"
         ENVIRONMENT "${_simple_divide_env}")
 endforeach()
+
+# linkstub_pch: the JIT compile loads the precompiled header its build command
+# pre-includes (linker/linkstub.cmake), not silently parsing every header
+# again; lua_linkstub_pch and cross_linkstub_pch check the other two flavours.
+add_test(NAME python_linkstub_pch
+    COMMAND sh "${LINKPY_TESTS_DIR}/check_linkstub_pch.sh" $<TARGET_FILE:python_simple_divide_main>)
+set_tests_properties(python_linkstub_pch PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide"
+    ENVIRONMENT "${_simple_divide_env}")

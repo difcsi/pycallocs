@@ -31,10 +31,6 @@ set(LINKPY_LUA_TEMPLATE "${LINKPY_ROOT}/lua/template_lua.cpp")
 # Shared, language-agnostic lmap-mode check (driven with -DTOOL/-DSRC).
 set(LINKPY_LMAP_CHECK "${LINKPY_TESTS_DIR}/check_typecheck_lmap.cmake")
 
-# Extra system libs needed to embed CPython, as a space-separated string for use
-# inside the runtime compile command.
-string(JOIN " " PY_SYSLIBS_STR ${PY_SYSLIBS})
-
 # ---------------------------------------------------------------------------
 # add_linkpy_test(<name> LANG <python|lua> [GENERATE_HEADERS] [DLOPEN])
 #
@@ -60,19 +56,11 @@ function(add_linkpy_test name)
         set(hgen "${LINKPY_ROOT}/lua/luahgen.py")
         set(audit_lib audit_lua)
         set(template "${LINKPY_LUA_TEMPLATE}")
-        set(marshal_src "${LINKPY_ROOT}/lua/luacpputils.cpp")
-        set(lang_dir "${LINKPY_ROOT}/lua")
-        set(lang_cflags "${LUA_CFLAGS_STR}")
-        set(lang_libs "${LUA_LDFLAGS_STR}")
     else()
         set(ext "py")
         set(hgen "${LINKPY_ROOT}/cpython/pyhgen.py")
         set(audit_lib audit)
         set(template "${LINKPY_TEMPLATE}")
-        set(marshal_src "${LINKPY_ROOT}/cpython/pycpputils.cpp")
-        set(lang_dir "${LINKPY_ROOT}/cpython")
-        set(lang_cflags "-I${PY_INCLUDE} -I${PY_PLATINCLUDE}")
-        set(lang_libs "${PYTHON_LIB} ${PY_SYSLIBS_STR}")
     endif()
 
     set(test_name "${ARG_LANG}_${name}")
@@ -159,12 +147,9 @@ function(add_linkpy_test name)
     endif()
 
     # Command the audit library uses to JIT-compile linkstub.cpp into
-    # liblinkstub.so, against the language's marshalling source + libs. Both are
-    # named by bare filename: the auditor cd's into its private temp work dir
-    # (where it wrote linkstub.cpp) before running this, so the output lands there.
-    set(linkstub_cmd "${CMAKE_CXX_COMPILER} -std=c++26 -freflection -O2 -g -shared -fPIC \
--o liblinkstub.so linkstub.cpp ${marshal_src} \
--I${LINKPY_ROOT}/common -I${LINKPY_ROOT}/../common -I${lang_dir} -I${include_dir} ${lang_cflags} ${lang_libs}")
+    # liblinkstub.so, against the prebuilt marshaller and precompiled header
+    # (linker/linkstub.cmake).
+    linkstub_build_cmd(linkstub_cmd CALLEE ${ARG_LANG} INCLUDE_DIRS "${include_dir}")
 
     add_test(NAME ${test_name} COMMAND ${test_name}_main)
     set_tests_properties(${test_name} PROPERTIES
@@ -265,20 +250,12 @@ function(add_linkpy_byref_test name)
         set(ext "lua")
         set(audit_lib audit_lua)
         set(template "${LINKPY_LUA_TEMPLATE}")
-        set(marshal_src "${LINKPY_ROOT}/lua/luacpputils.cpp")
-        set(lang_dir "${LINKPY_ROOT}/lua")
-        set(lang_cflags "${LUA_CFLAGS_STR}")
-        set(lang_libs "${LUA_LDFLAGS_STR}")
         # The linkstub's embedded Lua require()s luaproxy for pointer args.
         set(vm_env "LUA_CPATH=${LINKPY_LUAPROXY_DIR}/?.so")
     else()
         set(ext "py")
         set(audit_lib audit)
         set(template "${LINKPY_TEMPLATE}")
-        set(marshal_src "${LINKPY_ROOT}/cpython/pycpputils.cpp")
-        set(lang_dir "${LINKPY_ROOT}/cpython")
-        set(lang_cflags "-I${PY_INCLUDE} -I${PY_PLATINCLUDE}")
-        set(lang_libs "${PYTHON_LIB} ${PY_SYSLIBS_STR}")
         set(vm_env "PYTHONPATH=${LINKPY_ALLOCS_PYTHONPATH}")
     endif()
 
@@ -328,9 +305,7 @@ function(add_linkpy_byref_test name)
         VERBATIM)
     add_custom_target(${test_name}_main ALL DEPENDS "${main_exe}")
 
-    set(linkstub_cmd "${CMAKE_CXX_COMPILER} -std=c++26 -freflection -O2 -g -shared -fPIC \
--o liblinkstub.so linkstub.cpp ${marshal_src} \
--I${LINKPY_ROOT}/common -I${LINKPY_ROOT}/../common -I${lang_dir} -I${include_dir} ${lang_cflags} ${lang_libs}")
+    linkstub_build_cmd(linkstub_cmd CALLEE ${ARG_LANG} INCLUDE_DIRS "${include_dir}")
 
     add_test(NAME ${test_name} COMMAND "${main_exe}")
     set_tests_properties(${test_name} PROPERTIES
@@ -403,22 +378,17 @@ function(add_linkpy_cross_test name)
         set(ext "lua")
         set(audit_lib audit_lua)
         set(template "${LINKPY_LUA_TEMPLATE}")
-        set(callee_flags "${LUA_CFLAGS_STR}")
-        set(callee_libs "${LUA_LDFLAGS_STR}")
     else()
         set(ext "py")
         set(audit_lib audit)
         set(template "${LINKPY_TEMPLATE}")
-        set(callee_flags "-I${PY_INCLUDE} -I${PY_PLATINCLUDE}")
-        set(callee_libs "${PYTHON_LIB} ${PY_SYSLIBS_STR}")
     endif()
 
-    # Host seams: prologue template + HOST marshaller include flags (headers
-    # only -- the host VM library is deliberately NOT linked), the interpreter
-    # command, and the env that lets the app import/require the linkpy helper.
+    # Host seams: prologue template, the interpreter command, and the env that
+    # lets the app import/require the linkpy helper. (The host VM's headers but
+    # not its library go into the build command: linkstub_build_cmd.)
     if(ARG_HOST STREQUAL python)
         set(host_template "${LINKPY_ROOT}/cpython/template_host_py.cpp")
-        set(host_flags "-I${PY_INCLUDE} -I${PY_PLATINCLUDE}")
         set(run_cmd "${PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/${fixture}/src/app.py")
         # The allocs/elflib path is only exercised by BYREF fixtures but is
         # harmless otherwise.
@@ -429,7 +399,6 @@ function(add_linkpy_cross_test name)
             return()
         endif()
         set(host_template "${LINKPY_ROOT}/lua/template_host_lua.cpp")
-        set(host_flags "${lua_host_cflags}")
         set(run_cmd "${lua_interp}" "${CMAKE_CURRENT_SOURCE_DIR}/${fixture}/src/app.lua")
         # No ';;' default-path suffix: a ';' cannot survive CMake's ENVIRONMENT
         # list escaping intact, and the apps only require the linkpy helper.
@@ -499,10 +468,10 @@ function(add_linkpy_cross_test name)
         set(byref_env ";LINKPY_CROSS_BYREF=1;LD_PRELOAD=${LINKPY_LIBALLOCS_PRELOAD}:${LINKPY_BASETYPES_PROVIDER};LD_LIBRARY_PATH=${LINKPY_LIBALLOCS_DIR}/lib;GLIBC_TUNABLES=glibc.rtld.optional_static_tls=524288;META_BASE=${byref_meta};LUA_CPATH=${LINKPY_LUAPROXY_DIR}/?.so")
     endif()
 
-    set(linkstub_cmd "${CMAKE_CXX_COMPILER} -std=c++26 -freflection -O2 -g -shared -fPIC \
--o liblinkstub.so linkstub.cpp ${LINKPY_ROOT}/cpython/pycpputils.cpp ${LINKPY_ROOT}/lua/luacpputils.cpp \
--I${LINKPY_ROOT}/common -I${LINKPY_ROOT}/../common -I${LINKPY_ROOT}/cpython -I${LINKPY_ROOT}/lua \
--I${include_dir} ${callee_flags} ${host_flags} ${callee_libs}")
+    # Both marshallers, both VMs' headers, the callee VM's library only
+    # (linkstub_build_cmd, linker/linkstub.cmake).
+    linkstub_build_cmd(linkstub_cmd CALLEE ${ARG_CALLEE} HOST ${ARG_HOST}
+        INCLUDE_DIRS "${include_dir}" LUA_HOST_CFLAGS "${lua_host_cflags}")
 
     add_test(NAME ${test_name} COMMAND ${run_cmd})
     set_tests_properties(${test_name} PROPERTIES

@@ -203,6 +203,11 @@ if(LUA_FOUND)
         PREFIX "" OUTPUT_NAME "audit_lua" SUFFIX ".so")
 endif()
 
+# --- the runtime linkstub ---------------------------------------------------
+# Its prebuilt marshaller objects and precompiled headers, and
+# linkstub_build_cmd(), which writes the LINKSTUB_BUILD_CMD that uses them.
+include("${CMAKE_CURRENT_SOURCE_DIR}/linkstub.cmake")
+
 # --- tests ------------------------------------------------------------------
 # The suite lives in the project-wide tests/ folder (tests/linker/): the shared,
 # language-parameterized helpers in tests.cmake, one fixture tree per VM.

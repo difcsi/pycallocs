@@ -213,8 +213,9 @@ auditor; the host language never changes the auditor binary):
 | `LINKPY_HOST_LANG` | `c` (default, today's behavior) \| `python` \| `lua` |
 | `HOST_TEMPLATE_PATH` | `cpython/template_host_py.cpp` or `lua/template_host_lua.cpp` (required when host ≠ c) |
 
-and `LINKSTUB_BUILD_CMD` must compile both marshalling `.cpp` files with both
-VMs' include paths but **link only the callee VM's library**: the host VM
+and `LINKSTUB_BUILD_CMD` must build in both marshallers (the prebuilt objects,
+or both `.cpp` files) with both VMs' include paths but **link only the callee
+VM's library** (`linkstub_build_cmd(... CALLEE <vm> HOST <vm>)` writes it): the host VM
 belongs to the host process, so host `Py*`/`lua_*` references stay undefined
 and resolve against the host interpreter binary (CPython links
 `-export-dynamic`; `lua` links `-Wl,-E` — a host binary that exports neither
@@ -332,6 +333,22 @@ and then configure things before calling into it:
   processes starting together on a cold cache share one compile through a
   lock on the key (`python_linkstub_cache_key`, `python_linkstub_cache_concurrent`).
   Build the runtime linkstub with `-O2`: it is on the host's request path.
+* **Compile time (cache miss).** The build writes what does not change from
+  stub to stub ahead of time (`linkstub.cmake`): the marshallers as objects
+  (`build/linkstub/pycpputils.cpp.o`, `luacpputils.cpp.o`) and, per flavour
+  (`py`, `lua`, `cross`), a precompiled header of what every generated
+  `linkstub.cpp` includes (`build/linkstub/<flavour>/linkstub_pch.hpp`, from
+  `cpython/linkstub_pch.hpp` and `lua/linkstub_pch.hpp`), both with the JIT
+  compile's own flags. `linkstub_build_cmd()` writes the command that uses them:
+  `-include` the header, link the objects. A compile then parses only the
+  generated code and instantiates its templates: 0.24–0.7 s for the test stubs
+  instead of 1–2.8 s (`tests/linker/bench/stub_compile.py` measures it). GCC
+  skips a precompiled header whose options differ from the compile's (adding
+  `-DDEBUG`, say) and parses the headers instead, saying so on stderr
+  (`-Winvalid-pch`); `*_linkstub_pch` assert that the default commands use it.
+  A Lua host built against other headers (the `contrib/lua` fork) cannot use
+  either part and compiles the sources. The objects are keyed in the cache by
+  path, size and modification time, so a rebuild of them is a cache miss.
 * **`src`.** The `src` directory next to the working directory is searched for
   modules only when it exists, as an absolute path (`python_no_src_dir`).
 * **First call from several threads.** The interpreter starts once
@@ -355,8 +372,9 @@ struct of strings as an argument. `ctest -R python_bench -V` prints one
 iteration count. Numbers depend on the machine and on the `-O` level of
 `LINKSTUB_BUILD_CMD`, so compare runs made the same way, pinned to one core.
 The drivers under `tests/linker/bench/` do that: instructions per call under
-callgrind, interleaved timing rounds, a profiled cache-hit start, and NGINX
-Unit end to end against upstream or another LinkPy tree (see its README).
+callgrind, interleaved timing rounds, a profiled cache-hit start, the JIT
+compile of a cache miss phase by phase (`stub_compile.py`), and NGINX Unit end
+to end against upstream or another LinkPy tree (see its README).
 
 From a Lua host, `tests/linker/bench/cross_bench.py` times one call into
 Python through each route there is: a bridge written by hand, cffi, lupa, and

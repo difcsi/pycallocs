@@ -13,6 +13,7 @@ build (`linker/build`) and write their files under `<build>/bench/`.
 | `start_time.sh [-B build] [-c] [label]` | a cache-hit process start: wall time, with `-c` a callgrind profile |
 | `unit_wrapper.sh <linkpy tree> <out dir>` | a `linkpy-unitd` for another LinkPy tree (a worktree of an older commit), for A/B |
 | `unit_bench.sh [-r N] [name=unitd]...` | Unit end to end, p50 per request, upstream vs any wrappers |
+| `stub_compile.py [-B build] [-r N] [--tests a,b] [--baseline label] [label]` | what a cache miss costs: the process start that compiles the linkstub, and that compile phase by phase (each translation unit parsed and compiled alone, the link, GCC's `-ftime-report`, whether the precompiled header was used); see below |
 | `cross_bench.py [-B build] [-r N] [-n calls] [--routes ...]` | microseconds per Lua → Python call by route (hand-written bridge, cffi, lupa, PolyLink by value / by reference / from the Lua fork); see below |
 
 Recipe that gave stable numbers on a shared laptop: pin the timed process to
@@ -169,3 +170,44 @@ look. Output, under `<build>/bench/fig10/`:
   `route_loc` (right axis), each scaled to its own tallest bar, a dashed line
   at the `hand` route's cost, and a dashed outline with a question mark for a
   route that was not measured. Nothing in it is typed by hand.
+
+## The linkstub JIT compile (`stub_compile.py`)
+
+What the first process to load an init library pays to compile its linkstub,
+and where that time goes. Per test (default: `python_struct`,
+`python_bench_structs`, `lua_struct`, `cross_lua_calls_py_point`, one per
+flavour of stub), the script runs the test with an empty cache of its own
+(`cold_s`) and with that cache filled (`warm_s`), then replays the test's
+`LINKSTUB_BUILD_CMD` on the `linkstub.cpp` the auditor generated: the whole
+command (`compile_s`), each translation unit it compiles parsed only
+(`-fsyntax-only`) and compiled to an object, the link alone, GCC's
+`-ftime-report` for the generated unit (`report_parsing`, `report_templates`,
+`report_opt_generate`), and whether the precompiled header the command
+`-include`s was loaded (`pch`: `used`, `rejected: <GCC's reason>`, `none`).
+Runs are pinned as in `cross_bench.py`; times are the min over `-r` rounds
+(default 3; take 7 when the machine is busy), wall clock.
+
+Each run is kept as `<build>/bench/stub_compile/<label>.json`. `--baseline`
+adds the ratio of `cold_s` and `compile_s` to an earlier run, which is how the
+prebuilt marshaller and precompiled header (`linker/linkstub.cmake`) were
+measured, the `before` run taken on the build that still compiled the
+marshaller sources:
+
+```sh
+tests/linker/bench/stub_compile.py before              # the old build
+cmake --build linker/build                             # the change
+tests/linker/bench/stub_compile.py -r 7 --baseline before after
+python3 tests/linker/bench/test_stub_compile.py        # the script's own tests
+```
+
+| test | cold start before | after | compile before | after |
+|---|---|---|---|---|
+| `python_struct` | 2.15 s | 0.57 s | 2.06 s | 0.56 s |
+| `python_bench_structs` | 3.09 s | 1.22 s | 2.87 s | 1.22 s |
+| `lua_struct` | 1.00 s | 0.24 s | 1.09 s | 0.24 s |
+| `cross_lua_calls_py_point` | 2.77 s | 0.70 s | 2.79 s | 0.69 s |
+
+(g++-16, an Intel hybrid laptop pinned to a P-core, 2026-11-30.) What is left
+is the generated code itself: instantiating the reflection-based marshalling
+templates for the stub's structs and optimising the result at `-O2`, which is
+why the stub with the most struct shapes (`python_bench_structs`) gained least.

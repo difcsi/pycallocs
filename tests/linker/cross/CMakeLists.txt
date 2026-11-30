@@ -8,6 +8,16 @@ add_linkpy_cross_test(py_calls_lua_point HOST python CALLEE lua)
 add_linkpy_cross_test(lua_calls_py_divide HOST lua CALLEE python)
 add_linkpy_cross_test(lua_calls_py_point HOST lua CALLEE python)
 
+# linkstub_pch: the JIT compile loads the cross flavour's precompiled header,
+# both VMs' headers (see python_linkstub_pch).
+get_test_property(cross_py_calls_lua_divide ENVIRONMENT _py_calls_lua_divide_env)
+add_test(NAME cross_linkstub_pch
+    COMMAND sh "${LINKPY_TESTS_DIR}/check_linkstub_pch.sh"
+            "${PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/py_calls_lua_divide/src/app.py")
+set_tests_properties(cross_linkstub_pch PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/py_calls_lua_divide"
+    ENVIRONMENT "${_py_calls_lua_divide_env}")
+
 # Benchmark, not a behaviour test: prints `bench <workload>: <us> us/call` for
 # the by-value route of tests/linker/bench/cross_bench.py and passes on exit
 # code (the loop checks every warm-up result).
