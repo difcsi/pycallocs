@@ -191,7 +191,10 @@ Stock gdb is enough for everything above. Three small changes to gdb 17.1
 remove its limits: the `pycallocs-python-frames` branch of
 <https://github.com/difcsi/binutils-gdb>, which is the `contrib/gdb`
 submodule (shallow), also kept as patches in `gdb-patches/`.
-`./gdb-build.sh` checks it out and builds it:
+`./gdb-build.sh` checks it out and builds it. The shallow checkout fetches
+one commit (75 MB) because that branch is the fork's default branch and the
+submodule is pinned to its tip; pinned anywhere else, git falls back to
+fetching the whole history.
 
 | Patch | Effect |
 | --- | --- |
