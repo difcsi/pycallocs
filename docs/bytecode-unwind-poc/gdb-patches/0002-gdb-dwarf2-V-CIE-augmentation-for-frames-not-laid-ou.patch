@@ -1,0 +1,176 @@
+From d5eca83687a70874c688559eb1acb797d3f2f722 Mon Sep 17 00:00:00 2001
+From: difcsi <zoltan.m@tuta.io>
+Date: Mon, 30 Nov 2026 16:59:02 +0000
+Subject: [PATCH 2/3] gdb/dwarf2: 'V' CIE augmentation for frames not laid out
+ on the stack
+
+Hand-written frame information can describe the frames of an interpreted
+language to the unwinder, keyed on addresses that stand for positions in
+the interpreted code.  Such frames live on the heap, or nowhere in
+particular, so their CFA is only a name for them, and the check that a
+caller's frame ID is not "inner" to its callee's has nothing to say about
+them: with real addresses it rejects the first such frame, and with a
+synthetic, rising CFA it rejects the step back to machine frames once
+enough interpreted frames have accumulated ("previous frame inner to this
+frame (corrupt stack?)").
+
+Recognise a 'V' (virtual) letter in a CIE's augmentation string.  FDEs of
+such a CIE are handled by a third DWARF unwinder, identical to the normal
+one except that frame_unwind::stack_unordered () is true for it, and
+get_prev_frame_always_1 skips the inner-frame check when the frame on
+either side is one of these.
+
+A CIE that says "zV" is still usable by a GDB that does not know the
+letter: after a 'z' the unknown letter is skipped.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ gdb/dwarf2/frame.c | 54 ++++++++++++++++++++++++++++++++++++++++++++++
+ gdb/frame-unwind.h | 10 +++++++++
+ gdb/frame.c        |  2 ++
+ 3 files changed, 66 insertions(+)
+
+diff --git a/gdb/dwarf2/frame.c b/gdb/dwarf2/frame.c
+index 7a372858..06b5934f 100644
+--- a/gdb/dwarf2/frame.c
++++ b/gdb/dwarf2/frame.c
+@@ -95,6 +95,11 @@ struct dwarf2_cie
+   /* True if an 'S' augmentation existed.  */
+   unsigned char signal_frame;
+ 
++  /* True if a 'V' augmentation existed: the frames this CIE describes
++     are virtual, not laid out on the machine stack, and their CFA is
++     only a name for them.  */
++  unsigned char virtual_frame;
++
+   /* The version recorded in the CIE.  */
+   unsigned char version;
+ 
+@@ -1299,6 +1304,10 @@ dwarf2_frame_dealloc_cache (frame_info *self, void *this_cache)
+     dwarf2_tailcall_frame_unwind.dealloc_cache (self, cache->tailcall_cache);
+ }
+ 
++/* The unwinder for frames whose CIE has the 'V' augmentation; defined
++   below, the sniffer needs to tell it from the others.  */
++extern const struct frame_unwind &dwarf2_virtual_frame_unwind_ref;
++
+ static int
+ dwarf2_frame_sniffer (const struct frame_unwind *self,
+ 		      const frame_info_ptr &this_frame, void **this_cache)
+@@ -1320,6 +1329,11 @@ dwarf2_frame_sniffer (const struct frame_unwind *self,
+      We need to recognize them so that we set the frame type
+      correctly.  */
+ 
++  if (fde->cie->virtual_frame)
++    return self == &dwarf2_virtual_frame_unwind_ref;
++  if (self == &dwarf2_virtual_frame_unwind_ref)
++    return 0;
++
+   if (fde->cie->signal_frame
+       || dwarf2_frame_signal_frame_p (get_frame_arch (this_frame),
+ 				      this_frame))
+@@ -1357,6 +1371,34 @@ static const struct frame_unwind_legacy dwarf2_signal_frame_unwind (
+   NULL
+ );
+ 
++/* Frames described by a CIE with the 'V' augmentation.  Unwound exactly
++   as any other DWARF frame; only their place on the stack means nothing.  */
++
++struct dwarf2_virtual_frame_unwind_type : public frame_unwind_legacy
++{
++  using frame_unwind_legacy::frame_unwind_legacy;
++
++  bool stack_unordered () const override
++  { return true; }
++};
++
++static const dwarf2_virtual_frame_unwind_type dwarf2_virtual_frame_unwind (
++  "dwarf2 virtual",
++  NORMAL_FRAME,
++  FRAME_UNWIND_DEBUGINFO,
++  dwarf2_frame_unwind_stop_reason,
++  dwarf2_frame_this_id,
++  dwarf2_frame_prev_register,
++  NULL,
++  dwarf2_frame_sniffer,
++
++  /* TAILCALL_CACHE can never be in such frame to need dealloc_cache.  */
++  NULL
++);
++
++const struct frame_unwind &dwarf2_virtual_frame_unwind_ref
++  = dwarf2_virtual_frame_unwind;
++
+ /* Append the DWARF-2 frame unwinders to GDBARCH's list.  */
+ 
+ void
+@@ -1364,6 +1406,7 @@ dwarf2_append_unwinders (struct gdbarch *gdbarch)
+ {
+   frame_unwind_append_unwinder (gdbarch, &dwarf2_frame_unwind);
+   frame_unwind_append_unwinder (gdbarch, &dwarf2_signal_frame_unwind);
++  frame_unwind_append_unwinder (gdbarch, &dwarf2_virtual_frame_unwind);
+ }
+ 
+ 
+@@ -1774,6 +1817,7 @@ decode_frame_entry_1 (struct gdbarch *gdbarch,
+       /* We'll determine the final value later, but we need to
+ 	 initialize it conservatively.  */
+       cie->signal_frame = 0;
++      cie->virtual_frame = 0;
+ 
+       /* Check version number.  */
+       cie_version = read_1_byte (unit->abfd, buf);
+@@ -1902,6 +1946,16 @@ decode_frame_entry_1 (struct gdbarch *gdbarch,
+ 	      augmentation++;
+ 	    }
+ 
++	  /* "V" indicates virtual frames: ones that do not live on the
++	     machine stack (an interpreter's, described by hand-written
++	     frame information), so that their CFAs need not rise from
++	     callee to caller.  It has no augmentation data.  */
++	  else if (*augmentation == 'V')
++	    {
++	      cie->virtual_frame = 1;
++	      augmentation++;
++	    }
++
+ 	  /* Otherwise we have an unknown augmentation.  Assume that either
+ 	     there is no augmentation data, or we saw a 'z' prefix.  */
+ 	  else
+diff --git a/gdb/frame-unwind.h b/gdb/frame-unwind.h
+index a967b7c4..9fea89e0 100644
+--- a/gdb/frame-unwind.h
++++ b/gdb/frame-unwind.h
+@@ -237,6 +237,16 @@ class frame_unwind
+ 			      void **this_prologue_cache) const
+   { return get_frame_arch (this_frame); }
+ 
++  /* True if the frames this unwinder handles are not laid out on the
++     machine stack, so that the stack address in their frame ID says
++     nothing about which of two frames is the older one (the frames of
++     an interpreted language, described by hand-written frame
++     information, say).  The "previous frame inner to this frame" sanity
++     check does not apply next to such a frame.  */
++
++  virtual bool stack_unordered () const
++  { return false; }
++
+ private:
+ 
+   /* Name of the unwinder.  Used to uniquely identify unwinders.  */
+diff --git a/gdb/frame.c b/gdb/frame.c
+index 5c41dcdc..0b71a23c 100644
+--- a/gdb/frame.c
++++ b/gdb/frame.c
+@@ -2379,6 +2379,8 @@ get_prev_frame_always_1 (const frame_info_ptr &this_frame)
+      See the comment at frame_id_inner for details.  */
+   if (get_frame_type (this_frame) == NORMAL_FRAME
+       && this_frame->next->unwind->type () == NORMAL_FRAME
++      && !this_frame->unwind->stack_unordered ()
++      && !this_frame->next->unwind->stack_unordered ()
+       && frame_id_inner (get_frame_arch (frame_info_ptr (this_frame->next)),
+ 			 get_frame_id (this_frame),
+ 			 get_frame_id (frame_info_ptr (this_frame->next))))
+-- 
+2.53.0
+

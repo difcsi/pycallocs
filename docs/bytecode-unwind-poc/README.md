@@ -27,6 +27,8 @@ function called from Python, with no gdb scripts and no help from the program:
 #27 _start ()
 ```
 
+The same scheme works for Lua 5.5 ([below](#lua)).
+
 Tested on CPython 3.15.0a2+ (53ec7c8fc0), x86-64 Linux, gcc 15, with the GIL
 and no JIT, in an optimised (`-O3`) and a `--with-pydebug` (`-Og`) build. Work
 of 2026-11-30.
@@ -40,6 +42,10 @@ of 2026-11-30.
 ./run.sh call_native_split            # other transition styles, see pyshim.c
 ./run.sh call_native_cpython deep.py 400      # deep recursion
 ./synthetic/run.sh        # the mechanism alone, no CPython needed
+
+./gdb-build.sh            # optional: gdb 17.1 with gdb-patches/, in contrib/gdb
+GDB="../../contrib/gdb/build-pycallocs/gdb/gdb --data-directory=../../contrib/gdb/build-pycallocs/gdb/data-directory" \
+    ./run.sh call_native_cpython deep.py 20000
 ```
 
 `cpython-build.sh` does not touch the submodule's working tree. Without the
@@ -119,6 +125,86 @@ C-host tests for unrelated reasons.
 The entry point is not specific to linkpy. Called through ctypes
 (`ctypes.pythonapi._Py_CallNativeFromPython`) it gives the same kind of trace.
 
+## Lua
+
+The Lua VM gets the same treatment in one new file, `lunwind.c`: the
+`bytecode-keyed-unwinding` branch of `contrib/lua`, one commit on top of its
+`liballocs` branch (`lua-unwind.patch` is the same commit; the build is the
+default, pristine one). `lua/lua-build.sh` builds it without touching the
+submodule, `lua/run.sh` shows a trace:
+
+```text
+#0  c_function () at unwtest.c:11
+#1  luaW_transitionshim ()
+#2  luafoo () at demo.lua:8
+#3  luafoo () at demo.lua:5
+#4  luafoo () at demo.lua:5
+#5  luabar () at demo.lua:13
+#6  init () at demo.lua:21
+#7  main () at demo.lua:26
+#8  main chunk () at demo.lua:30
+#9  ccall (...) at ldo.c:780
+ ...
+#13 lua_pcallk (...) at lapi.c:1142
+#14 main (...) at lua.c:788
+```
+
+What differs from CPython:
+
+| | CPython | Lua |
+| --- | --- | --- |
+| Frame chain | `_PyInterpreterFrame.previous` | `CallInfo.previous` |
+| Frames stepped over | entry frames (`owner`) | the `CallInfo`s of C functions (`CIST_C`), such as `pcall`'s |
+| What lives in the arena | whole code objects | a function's instruction array, moved there when it is finished |
+| A frame's PC | `instr_ptr` + shadow + 1 | `savedpc` + shadow (it already points past the call) |
+| End of the chain | the entry frame with no previous frame | the thread's `base_ci` |
+| Context to resume in C | saved by the outermost interpreter loop | saved where a thread is entered from C: a call at the base level, and `resume` |
+| Entry point | `_Py_CallNativeFromPython(thunk, env)` | `lua_callnative(L, thunk, env)` |
+| Function names | `co_qualname` | the name a function was declared with, which the parser now keeps (`Proto.uname`); otherwise `function <file:line>` or `main chunk`, as in Lua's tracebacks |
+
+A coroutine's trace ends natively in its `resume`, so the Lua functions of
+the thread that resumed it show as interpreter frames. Functions loaded from
+a precompiled chunk have lines but no declared names. `testes/all.lua` passes.
+
+linkpy's Lua-host bindings call through `linkpy::lua::call_native`, the twin
+of the Python one; `cross_lua_backtrace` checks the result
+(`-DLINKPY_UNWIND_LUA_INTERP=<that lua>`):
+
+```text
+#0  divide (a=..., b=...) at linkstub.cpp:80
+ ...
+#4  luaW_transitionshim ()
+#5  inner () at app.lua:9
+#6  outer () at app.lua:14
+#7  main chunk () at app.lua:18
+#8  ccall (...) at ldo.c:780
+```
+
+## The patched gdb
+
+Stock gdb is enough for everything above. `gdb-patches/` holds three small
+changes to gdb 17.1 that remove its limits (`./gdb-build.sh` applies and
+builds them):
+
+| Patch | Effect |
+| --- | --- |
+| `'V'` CIE augmentation: frames not laid out on the stack | The inner-frame check is skipped next to such frames. CPython marks its Python frame rules `"zV"`; stock gdb skips the unknown letter. 20,000 Python frames unwind to `_start`, where stock gdb gives up between 400 and 700. |
+| Remember the values of `DW_CFA_val_expression` rules | Linear instead of quadratic: 700 frames in 0.23 s (stock: 5.7 s), 20,000 in 0.9 s. |
+| DWARF registers 58 and 59 are fs_base and gs_base | A transition can find the current Python frame through the thread state with nothing stashed: `call_native_tls` and `call_native_inline` work. |
+
+## Other tools
+
+Only a debugger that prefers `.debug_frame` gets the Python view; that is the
+point of the split.
+
+| Tool | Sees |
+| --- | --- |
+| glibc `backtrace()` (libgcc), in-process | the native stack |
+| `eu-stack -p` (elfutils 0.194) | the native stack: `c_function`, the shim, the binding, `_PyEval_EvalFrameDefault`, ... (`PYSHIM_SLEEP=20 python demo.py call_native_cpython` parks a process for it) |
+| `eu-stack` on the variant with rules in `.eh_frame` (`call_native`) | stops after the shim |
+| perf | not tried: recording is refused on this machine (`perf_event_paranoid` = 4). `--call-graph dwarf` unwinds a copied stack with `.eh_frame`, so it cannot reach heap frames in any case |
+| libunwind, lldb | not tried |
+
 ## What the experiments established
 
 | Question | Result |
@@ -138,15 +224,18 @@ The entry point is not specific to linkpy. Called through ctypes
 
 ## Limits
 
-- gdb's unwind cost is quadratic in Python depth (0.7 s at 200 frames, 2 s at
-  400): it re-derives `r12` through every younger frame.
-- The synthetic CFA rises one byte per Python frame, so too many Python frames
-  inside a single interpreter loop overshoot the real stack and gdb refuses
-  the step back to native frames: 400 frames work, 700 do not. The Python
-  frames still print.
+- On stock gdb the unwind cost is quadratic in Python depth (0.7 s at 200
+  frames, 2 s at 400): it re-derives `r12` through every younger frame.
+- On stock gdb the synthetic CFA, which rises one byte per Python frame,
+  overshoots the real stack when a single interpreter loop holds too many
+  Python frames, and gdb refuses the step back to native frames: 400 frames
+  work, 700 do not. The Python frames still print.
+  (The patched gdb has neither limit. For Lua the stock limits are looser:
+  600 frames take 4 s and still reach `main`.)
 - The innermost frame must be native and must have been reached through a
   transition.
-- The arena never frees or reuses a code object's memory.
+- The arena never shrinks. The slot of a dead code object is reused, but only
+  by a code object of exactly the same size.
 - x86-64 ELF and gcc only (clang was tried for the stand-alone shims, not for
   CPython); with the GIL; no JIT.
 - Not tested: free-threaded builds, perf, `eu-stack`, lldb.
@@ -155,8 +244,9 @@ The entry point is not specific to linkpy. Called through ctypes
 
 | File | Purpose |
 | --- | --- |
-| `cpython-code-arena.patch` | The CPython changes, three commits (also the `bytecode-keyed-unwinding` branch of `contrib/cpython`). |
+| `cpython-code-arena.patch` | The CPython changes, five commits (also the `bytecode-keyed-unwinding` branch of `contrib/cpython`). |
 | `cpython-build.sh`, `run.sh` | Build that CPython; build the test extension and show a trace. |
+| `gdb-patches/`, `gdb-build.sh` | Three patches to gdb 17.1 and the script that builds it with them. |
 | `pyshim.c` | Test extension: the transition styles that were tried. |
 | `transition.S` | The split `.eh_frame` / `.debug_frame` shim standing alone. |
 | `shim.S` | Shims with the rules in `.eh_frame`. |
@@ -164,6 +254,7 @@ The entry point is not specific to linkpy. Called through ctypes
 | `demo.py`, `deep.py`, `loop.py` | Test programs. |
 | `exc.cpp`, `exc_ehframe.cpp`, `exc_split.cpp` | C++ exception behaviour with each transition style (build lines below). |
 | `synthetic/` | The mechanism with fake frames and fake bytecode. |
+| `lua-unwind.patch`, `lua/` | The Lua VM change, and its build script, test module and demos. |
 
 ## The exception tests
 
@@ -180,8 +271,8 @@ still catches, but an exception that has to cross the transition frame aborts.
 
 ## Not done
 
-- Reusing arena memory. It needs the debugger told when a name stops applying.
-- The gdb changes that would lift the depth limits or let a transition find
-  the current frame from thread state (and so be attached to the interpreter's
-  own calls into C).
-- Other consumers: perf, libunwind, liballocs' stack walker. Lua hosts.
+- Attaching the transition to the interpreter's own calls into C, which the
+  fs_base patch makes possible and which would lift "the innermost frame must
+  have been reached through a transition".
+- perf, libunwind, lldb.
+- Lua: showing the resuming thread's Lua frames below a coroutine.

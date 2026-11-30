@@ -5,7 +5,9 @@
 #            | call_native_tlsvar | call_native_tls | call_native_inline
 #            (see pyshim.c)
 #   SCRIPT:  demo.py (default) | deep.py | loop.py
-# Environment: CPYTHON_BUILD (default ./build-cpython), CC, GDB_EXTRA.
+# Environment: CPYTHON_BUILD (default ./build-cpython), CC, GDB_EXTRA,
+#   GDB (default gdb; e.g. the patched one, "contrib/gdb/build-pycallocs/gdb/gdb
+#   --data-directory=contrib/gdb/build-pycallocs/gdb/data-directory").
 set -e
 cd "$(dirname "$0")"
 build=${CPYTHON_BUILD:-$PWD/build-cpython}
@@ -18,7 +20,7 @@ ${CC:-gcc} -g -O2 -fPIC -shared -Wl,-Bsymbolic -I"$build" -I"$build/Include" \
 variant=${1:-call_native_cpython}
 script=${2:-demo.py}
 [ $# -gt 2 ] && shift 2 || shift $#
-PYTHONPATH=. exec gdb -q -batch \
+PYTHONPATH=. exec ${GDB:-gdb} -q -batch \
     -ex "set breakpoint pending on" -ex "set filename-display basename" \
     -ex "set print frame-arguments none" -ex "break c_function" -ex run \
     ${GDB_EXTRA:+-ex "$GDB_EXTRA"} -ex bt \

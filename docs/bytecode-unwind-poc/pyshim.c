@@ -26,13 +26,24 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
+#include <unistd.h>
 
 #include "cfi_gen.h"   /* PY_SHIM_TLS_CFI_ASM, PY_SHIM_TLSVAR_CFI_ASM */
 
 /* The native function the debugger stops in.  With PYSHIM_BACKTRACE set it
- * also prints what the in-process unwinder (glibc backtrace) sees. */
+ * also prints what the in-process unwinder (glibc backtrace) sees; with
+ * PYSHIM_SLEEP=N it prints its pid, lets any process trace it, and sleeps N
+ * seconds, for tools that look at a running process (eu-stack -p). */
 __attribute__((noinline)) void c_function(void)
 {
+    const char *nap = getenv("PYSHIM_SLEEP");
+    if (nap) {
+        prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
+        printf("%d\n", (int)getpid());
+        fflush(stdout);
+        sleep((unsigned)atoi(nap));
+    }
     if (getenv("PYSHIM_BACKTRACE")) {
         void *pcs[64];
         int n = backtrace(pcs, 64);

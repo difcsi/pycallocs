@@ -7,3 +7,5 @@ cfi_gen.h
 /synthetic/synth_split
 __pycache__/
 /exc_ehframe
+/lua/unwtest.so
+/lua/build-lua/
