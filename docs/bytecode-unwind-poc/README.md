@@ -187,9 +187,10 @@ of the Python one; `cross_lua_backtrace` checks the result
 
 ## The patched gdb
 
-Stock gdb is enough for everything above. `gdb-patches/` holds three small
-changes to gdb 17.1 that remove its limits (`./gdb-build.sh` applies and
-builds them):
+Stock gdb is enough for everything above. Three small changes to gdb 17.1
+remove its limits: the `pycallocs-python-frames` branch of
+<https://github.com/difcsi/binutils-gdb>, also kept as patches in
+`gdb-patches/`. `./gdb-build.sh` fetches and builds it:
 
 | Patch | Effect |
 | --- | --- |
@@ -299,7 +300,7 @@ point of the split.
 | --- | --- |
 | `cpython-code-arena.patch` | The CPython changes, six commits (also the `bytecode-keyed-unwinding` branch of `contrib/cpython`). |
 | `cpython-build.sh`, `run.sh` | Build that CPython; build the test extension and show a trace. |
-| `gdb-patches/`, `gdb-build.sh` | Three patches to gdb 17.1 and the script that builds it with them. |
+| `gdb-patches/`, `gdb-build.sh` | The three patches to gdb 17.1 (the fork's branch, as files) and the script that fetches and builds the fork. |
 | `pyshim.c` | Test extension: the transition styles that were tried. |
 | `transition.S` | The split `.eh_frame` / `.debug_frame` shim standing alone. |
 | `shim.S` | Shims with the rules in `.eh_frame`. |
