@@ -57,9 +57,15 @@ extern int  alaska_is_pinned(void *ptr);
  * by Anchorage (off-stack) and any refcount-nonzero cycles are collected by its
  * trial-deletion cycle collector. No-ops on non-handles (the runtime checks the
  * tag bit). pycallocs calls these for stores its own (non-Alaska-compiled) C code
- * makes, which the compiler passes never see. */
-extern void alaska_inc_refcount(void *ptr);
-extern void alaska_dec_refcount(void *ptr);
+ * makes, which the compiler passes never see.
+ *
+ * Weak, because not every Alaska runtime counts references: the plain
+ * `anchorage` one is built without ALASKA_ENABLE_REFCOUNT and has neither
+ * symbol, and an extension that required them could not be loaded against it.
+ * There the two wrappers below do nothing, as they do without Alaska at all;
+ * what a count would have kept alive is simply never reclaimed. */
+extern void alaska_inc_refcount(void *ptr) __attribute__((weak));
+extern void alaska_dec_refcount(void *ptr) __attribute__((weak));
 #endif /* SS_HAVE_ALASKA */
 
 /* liballocs query aliases (query.c): __liballocs_get_base /
@@ -146,11 +152,12 @@ SS_ALWAYS_INLINE int ss_ispinned(void *handle)
 
 /* Increment a handle's reference count: records that one more live slot (a C
  * struct field, or a proxy's owned base handle) holds this handle. No-op without
- * Alaska / on non-handles. */
+ * Alaska, with an Alaska runtime that does not count references, and on
+ * non-handles. */
 SS_ALWAYS_INLINE void ss_inc_refcount(void *handle)
 {
 #ifdef SS_HAVE_ALASKA
-	alaska_inc_refcount(handle);
+	if (&alaska_inc_refcount) alaska_inc_refcount(handle);
 #else
 	(void) handle;
 #endif
@@ -158,11 +165,12 @@ SS_ALWAYS_INLINE void ss_inc_refcount(void *handle)
 
 /* Decrement a handle's reference count: a slot that held this handle is being
  * overwritten or destroyed. Reaching 0 makes the backing object reclaimable by
- * Anchorage. No-op without Alaska / on non-handles. */
+ * Anchorage. No-op without Alaska, with an Alaska runtime that does not count
+ * references, and on non-handles. */
 SS_ALWAYS_INLINE void ss_dec_refcount(void *handle)
 {
 #ifdef SS_HAVE_ALASKA
-	alaska_dec_refcount(handle);
+	if (&alaska_dec_refcount) alaska_dec_refcount(handle);
 #else
 	(void) handle;
 #endif
