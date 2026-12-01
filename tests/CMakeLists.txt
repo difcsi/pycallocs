@@ -55,12 +55,30 @@ endif()
 # gcc-only flags, META_BASE captures each fixture's type meta-DSO in the build tree,
 # and PATH/LD_LIBRARY_PATH expose gclang/opt/llc/get-bc and the runtime libs to the
 # build. Without Alaska, plain allocscc (default backend, no transform) as before.
+#
+# LIBALLOCS_ALLOC_FNS/FREE_FNS name Alaska's allocation family to allocscc, on top
+# of its defaults. The fixtures call malloc, which is what CIL types; the Alaska
+# pass then rewrites the call to halloc, and that is the call liballocs has to
+# find in the binary and wrap. Unless it knows halloc allocates it does neither:
+# the fixture's allocsites table comes out empty and no site is noted at run
+# time, so every fixture allocation is untyped and pycallocs falls back to the
+# pointer's static type and Alaska's rounded chunk size. (malloc itself must not
+# be listed: it would get a second __wrap_malloc.)
+#
+# ALASKA_LLC_FLAGS reaches the llc at the end of the Alaska driver, which always
+# compiles at -O3. liballocs types an object by the address of the call that
+# allocated it; llc's tail merging folds calls that differ only in their
+# argument into one -- the three malloc(sizeof ...) arms of inheritance.c's
+# create_object, for one -- and every object from them then has one arm's type.
 set(_extra_cc_env)
 set(_cc_label "allocscc")
 if(_ALASKA_ENABLED)
     set(_extra_cc_env
         "ALLOCSCC_CC=${ALASKA}"
         "CC_IS_CLANG=1"
+        "LIBALLOCS_ALLOC_FNS=halloc(Z)p hcalloc(zZ)p hrealloc(pZ)p"
+        "LIBALLOCS_FREE_FNS=hfree(P)"
+        "ALASKA_LLC_FLAGS=--enable-tail-merge=false"
         "ALASKA=${_ALASKA_ANCHORAGE}"
         "ALASKA_CLANG=${_ALASKA_LLVM}/bin/clang"
         "ALASKA_GCLANG=${_ALASKA_GLLVM}/bin/gclang"
