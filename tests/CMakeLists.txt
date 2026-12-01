@@ -89,6 +89,34 @@ if(_ALASKA_ENABLED)
     set(_cc_label "allocscc+alaska")
 endif()
 
+# A fixture is made of its source and of the toolchain that compiles it: allocscc
+# and the CIL passes it loads and, with Alaska, the driver, the pass plugin and
+# the stub that is linked into every compiled module. A fix to any of those is
+# not in a fixture until the fixture is rebuilt, and with only the source as a
+# dependency it never was: the tests went on running the old code. Only files
+# that exist when configuring are listed -- these are products of the liballocs
+# and alaska targets, which no rule here can name as their source, so a tree
+# configured before they were first built picks them up at its next configure.
+set(_fixture_toolchain
+    "${ALLOCSCC}"
+    "${LIBALLOCS_DIR}/tools/lang/c/cilallocs/cilallocs.cmxs"
+    "${LIBALLOCS_DIR}/tools/lang/c/dumpallocs/dumpallocs.cmxs"
+    "${LIBALLOCS_DIR}/tools/lang/c/monalloca/monalloca.cmxs"
+    "${LIBALLOCS_DIR}/tools/lang/c/trapptrwrites/trapptrwrites.cmxs")
+if(_ALASKA_ENABLED)
+    list(APPEND _fixture_toolchain
+        "${_ALASKA_ANCHORAGE}/bin/alaska"
+        "${_ALASKA_ANCHORAGE}/lib/Alaska.so"
+        "${_ALASKA_ANCHORAGE}/lib/alaska_stub.bc"
+        "${_ALASKA_ANCHORAGE}/lib/alaska_translate.bc")
+endif()
+set(_fixture_toolchain_deps "")
+foreach(f ${_fixture_toolchain})
+    if(EXISTS "${f}")
+        list(APPEND _fixture_toolchain_deps "${f}")
+    endif()
+endforeach()
+
 set(_lib_sos "")
 foreach(src ${LIB_SOURCES})
     get_filename_component(name "${src}" NAME_WE)
@@ -114,7 +142,7 @@ foreach(src ${LIB_SOURCES})
         COMMAND ${CMAKE_COMMAND} -E rm -f
                 "${so}.allocstubs.c" "${so}.allocstubs.i" "${so}.allocstubs.o"
                 "${so}.usedtypes.c" "${so}.usedtypes.o" "${so}.linked.o"
-        DEPENDS "${src}"
+        DEPENDS "${src}" ${_fixture_toolchain_deps}
         COMMENT "Building test lib ${name}.so with ${_cc_label}"
         VERBATIM)
     list(APPEND _lib_sos "${so}")
