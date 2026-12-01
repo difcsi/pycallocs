@@ -245,20 +245,30 @@ static void addrproxy_initlength(AddressProxyObject *self, ForeignTypeObject *ty
     Bounds bounds = __fetch_bounds_internal(ptr, ptyp);
     unsigned long elem_sz = UNIQTYPE_SIZE_IN_BYTES(ptyp);
 
-    // Alaska's own view of the chunk, as a fallback. liballocs cannot
-    // currently resolve allocation sites inside Alaska-transformed code (the
-    // meta allocsite records don't match the transformed binary), so
-    // __fetch_bounds_internal degenerates to its [obj, obj+1) failure
-    // sentinel there -- but Alaska itself knows the chunk's base and size
-    // (chunk-granularity, so possibly a few bytes over the requested size).
-    extern void *alaska_object_base(void *) __attribute__((weak));
-    extern unsigned long alaska_object_size(void *) __attribute__((weak));
+    // The extent of an Alaska object, as a fallback for one that liballocs
+    // cannot type (no allocation site on record: an uninstrumented caller, or
+    // an object the collector has moved), where __fetch_bounds_internal
+    // degenerates to its [obj, obj+1) failure sentinel.
+    //
+    // Asked of liballocs' Alaska allocator, not of Alaska. Alaska's size is the
+    // slot's: rounded up to 16 and ending in liballocs' own 8-byte insert, so
+    // an array measured by it has the lifetime-policy mask for its last
+    // elements, and a write through the proxy destroys it. liballocs answers
+    // with the size that was requested when it has it and with the slot less
+    // the insert when it has not; without a type asked for, an untyped object
+    // is not an error.
     void *ab = NULL;
     unsigned long asz = 0;
-    if (&alaska_object_base && &alaska_object_size)
     {
-        ab = alaska_object_base(ptr);
-        asz = alaska_object_size(ptr);
+        struct allocator *owner = NULL;
+        const void *start = NULL;
+        unsigned long size = 0;
+        if (!__liballocs_get_alloc_info(ptr, &owner, &start, &size, NULL, NULL)
+                && owner == &__alaska_heap_allocator)
+        {
+            ab = (void *) start;
+            asz = size;
+        }
     }
 
     // NB size 0 is a legitimate answer (an empty array), so do not require

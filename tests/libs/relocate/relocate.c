@@ -48,3 +48,27 @@ void relocate_point(struct point *p)
 {
     hrealloc(p, 1024);
 }
+
+// An array resized in place. hrealloc() keeps the handle and gives it a backing
+// of the new size; liballocs must then answer for the object at its NEW address,
+// with the NEW requested size and the element type it had -- not Alaska's slot
+// size, which is rounded up to 16 and includes liballocs' own 8-byte trailer.
+// The sizes below are chosen so that the three differ: 5 ints are 20 bytes, in a
+// 32-byte slot, of which 24 are not trailer.
+int *make_ints(int nb_elems)
+{
+    return malloc(nb_elems * sizeof(int));
+}
+
+void resize_ints(int *arr, int nb_elems)
+{
+    hrealloc(arr, nb_elems * sizeof(int));
+}
+
+// The same pointer back, for a fresh proxy: a proxy measures the array once, when
+// it is made.
+int *same_ints(int *arr)
+{
+    return arr;
+}
+

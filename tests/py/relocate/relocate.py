@@ -14,3 +14,19 @@ p.x = 42
 print(p.x, p.y)
 print(m.backing_addr(p) == after)
 print(before != after)
+
+# An array resized in place: a proxy made afterwards sees the new length, exactly.
+a = m.make_ints(3)
+for i in range(3):
+    a[i] = i + 1
+m.resize_ints(a, 5)
+b = m.same_ints(a)
+print(len(b))
+for i in range(3, 5):
+    b[i] = i + 1
+print(b)
+m.resize_ints(a, 2)
+c = m.same_ints(a)
+print(len(c))
+print(c)
+
