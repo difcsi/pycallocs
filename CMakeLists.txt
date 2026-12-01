@@ -237,15 +237,61 @@ if(_ALASKA_ENABLED)
 endif()
 
 # ---------------------------------------------------------------------------
-# Build the Python extension via pip/setuptools (setup.py drives the actual
-# compilation, mirroring the previous automake `build-python` target).
+# Build the Python extension with setuptools (setup.py drives the compilation),
+# into THIS build tree: ${PYEXT_DIR}/allocs<EXT_SUFFIX>.
+#
+# What _build_env says goes into the extension: whether it knows about Alaska,
+# which opt/ tree it links and has an rpath to, DEBUG, the conversion back ends.
+# Two trees configured differently therefore need two extensions. Built in the
+# source tree, as an editable install does, there is one, and it suits only the
+# tree that built it last: every test in the others fails at `import allocs`
+# (an anchorage tree with a refcount-gc extension cannot resolve
+# alaska_dec_refcount_slow, and so on). The tests put ${PYEXT_DIR} at the front
+# of PYTHONPATH; elflib.py is still read from the source tree.
+#
+# setuptools neither tracks headers nor notices a change of flags, so the build
+# is --force'd and it is CMake that decides when to run it: on a change to the
+# sources, to setup.py, to liballocs' headers, or to the configuration, which
+# is written out below so that a change in it is a change to a file.
 # ---------------------------------------------------------------------------
-add_custom_target(build-python ALL
+execute_process(
+    COMMAND "${PYTHON}" -c "import sysconfig; print(sysconfig.get_config_var('EXT_SUFFIX'))"
+    OUTPUT_VARIABLE _py_ext_suffix OUTPUT_STRIP_TRAILING_WHITESPACE
+    RESULT_VARIABLE _py_rc ERROR_QUIET)
+if(NOT _py_rc EQUAL 0 OR _py_ext_suffix STREQUAL "")
+    message(FATAL_ERROR "Could not ask '${PYTHON}' for its extension-module suffix (EXT_SUFFIX).")
+endif()
+set(PYEXT_DIR "${CMAKE_CURRENT_BINARY_DIR}/python")
+set(PYEXT_SO  "${PYEXT_DIR}/allocs${_py_ext_suffix}")
+set(_pyext_tmp "${CMAKE_CURRENT_BINARY_DIR}/python-build")
+
+string(REPLACE ";" "\n" _pyext_config "${PYTHON};${_build_env}")
+file(CONFIGURE OUTPUT "${_pyext_tmp}/configuration.txt" CONTENT "${_pyext_config}\n" @ONLY)
+
+file(GLOB _pyext_sources CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/vmextensions/cpython/*.[ch]"
+    "${CMAKE_CURRENT_SOURCE_DIR}/vmextensions/cpython/*.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/vmextensions/common/*.[ch]"
+    "${CMAKE_CURRENT_SOURCE_DIR}/common/*.hpp"
+    "${LIBALLOCS_DIR}/include/*.h")
+set(_pyext_deps
+    "${CMAKE_CURRENT_SOURCE_DIR}/setup.py"
+    "${_pyext_tmp}/configuration.txt"
+    ${_pyext_sources})
+if(_ALASKA_ENABLED)
+    list(APPEND _pyext_deps "${_ALASKA_TRANSLATE_OBJ}")
+endif()
+
+add_custom_command(
+    OUTPUT "${PYEXT_SO}"
     COMMAND ${CMAKE_COMMAND} -E env ${_build_env}
-            "${PYTHON}" -m pip install -e . --no-build-isolation
+            "${PYTHON}" setup.py build_ext --force
+                --build-lib "${PYEXT_DIR}" --build-temp "${_pyext_tmp}"
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-    COMMENT "Building and installing the pycallocs Python extension (editable)"
-    USES_TERMINAL VERBATIM)
+    DEPENDS ${_pyext_deps}
+    COMMENT "Building the pycallocs Python extension -> ${PYEXT_SO}"
+    VERBATIM)
+add_custom_target(build-python ALL DEPENDS "${PYEXT_SO}")
 
 if(_CPYTHON_DEP_TARGET)
     add_dependencies(build-python ${_CPYTHON_DEP_TARGET})

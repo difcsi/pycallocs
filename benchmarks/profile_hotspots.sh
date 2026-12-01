@@ -22,7 +22,8 @@ export LD_PRELOAD="$LA/lib/liballocs_preload.so:$BUILD/basetypes/libbasetypes_pr
 export LD_AUDIT="$ROOT/linker/dist/audit.so"
 export LD_LIBRARY_PATH="$LA/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export GLIBC_TUNABLES="glibc.rtld.optional_static_tls=524288"
-export PYTHONPATH="$ROOT:$HERE${PYTHONPATH:+:$PYTHONPATH}"
+# $BUILD/python: the extension, built per build tree (see the root CMakeLists).
+export PYTHONPATH="$BUILD/python:$ROOT:$HERE${PYTHONPATH:+:$PYTHONPATH}"
 
 WORKLOAD="${1:-byval_ret}"
 ITERS="${2:-2000000}"

@@ -56,6 +56,9 @@ def discover_paths(build_dir):
         "preload": os.path.join(la, "lib", "liballocs_preload.so"),
         "basetypes": os.path.join(build_dir, "basetypes", "libbasetypes_provider.so"),
         "audit": os.path.join(ROOT, "linker", "dist", "audit.so"),
+        # The `allocs` extension is built per build tree (it differs with the
+        # tree's configuration), not in the repo root.
+        "pyext": os.path.join(build_dir, "python"),
     }
 
 
@@ -74,7 +77,10 @@ def pycallocs_env(paths, extra_pythonpath=None):
         ldlp.append(e["LD_LIBRARY_PATH"])
     e["LD_LIBRARY_PATH"] = ":".join(ldlp)
     e["GLIBC_TUNABLES"] = "glibc.rtld.optional_static_tls=524288"
-    e["PYTHONPATH"] = _join_pp(([extra_pythonpath] if extra_pythonpath else []) + [ROOT, HERE], e)
+    # The build tree's extension dir goes ahead of the repo root (for elflib),
+    # where an extension built in-source for another configuration may linger.
+    e["PYTHONPATH"] = _join_pp(([extra_pythonpath] if extra_pythonpath else [])
+                               + [paths["pyext"], ROOT, HERE], e)
     return e
 
 

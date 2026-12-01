@@ -122,12 +122,14 @@ endforeach()
 
 add_custom_target(test-libs DEPENDS ${_lib_sos})
 
-# A ctest fixture so that `ctest` on its own (not just `make check`) builds the
-# fixture libs before the python tests run. Also builds linkpy's audit target
+# A ctest fixture so that `ctest` on its own (not just `make check`) builds what
+# the python tests run against before they run: the fixture libs, the base-types
+# provider, and this tree's extension -- without which the tests would import
+# whatever `allocs` they happened to find. Also builds linkpy's audit target
 # when it is being compiled from source (i.e. audit.so was absent at configure time).
 add_test(NAME build-test-libs
     COMMAND ${CMAKE_COMMAND} --build "${CMAKE_BINARY_DIR}"
-            --target test-libs basetypes-provider ${_LINKPY_BUILD_TARGET})
+            --target test-libs basetypes-provider build-python ${_LINKPY_BUILD_TARGET})
 set_tests_properties(build-test-libs PROPERTIES FIXTURES_SETUP testlibs)
 
 # ---------------------------------------------------------------------------
@@ -190,7 +192,10 @@ foreach(script ${TEST_SCRIPTS})
         # PYCALLOCS_TEST_LIBS: where the fixture .so files were built (the build
         # tree, not the source tree). Each test appends the lib subfolders it uses
         # to elflib's search path from this root.
-        # PYTHONPATH carries both the repo root (for elflib/allocs) and the tests
-        # dir (for the shared pyc_testlib helper that the tests import).
-        ENVIRONMENT "LD_PRELOAD=${LIBALLOCS_PRELOAD}:${BASETYPES_PROVIDER};PYTHONPATH=${CMAKE_SOURCE_DIR}:${TESTS_SRC_DIR};LD_AUDIT=${LINKPY_AUDIT_SO};LD_LIBRARY_PATH=${_test_ld_lib};GLIBC_TUNABLES=glibc.rtld.optional_static_tls=524288;PYCALLOCS_TEST_LIBS=${LIBS_BIN_DIR}${_test_extra_env}")
+        # PYTHONPATH carries, in this order, this build tree's extension dir (for
+        # allocs -- ahead of the repo root, where an extension from an in-source
+        # build may be lying about, built for some other configuration), the repo
+        # root (for elflib) and the tests dir (for the shared pyc_testlib helper
+        # that the tests import).
+        ENVIRONMENT "LD_PRELOAD=${LIBALLOCS_PRELOAD}:${BASETYPES_PROVIDER};PYTHONPATH=${PYEXT_DIR}:${CMAKE_SOURCE_DIR}:${TESTS_SRC_DIR};LD_AUDIT=${LINKPY_AUDIT_SO};LD_LIBRARY_PATH=${_test_ld_lib};GLIBC_TUNABLES=glibc.rtld.optional_static_tls=524288;PYCALLOCS_TEST_LIBS=${LIBS_BIN_DIR}${_test_extra_env}")
 endforeach()
