@@ -143,8 +143,9 @@ add_linkpy_test(environ_moved LANG python DLOPEN)
 # library, so the linkstub's interpreter must start at the first call, not
 # at load time (the module is only reachable through that PYTHONPATH).
 add_linkpy_test(env_after_load LANG python DLOPEN)
+# Nothing is reachable at load time, so the link-time check is off.
 set_property(TEST python_env_after_load APPEND PROPERTY ENVIRONMENT
-    "LATE_MODULE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/env_after_load/elsewhere")
+    "LATE_MODULE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/env_after_load/elsewhere" "LINKPY_CHECK=0")
 
 # init_lib_dir: the Python module sits next to libinit.so (copied there at
 # configure time), with no PYTHONPATH pointing at it: the init library's
@@ -195,6 +196,23 @@ foreach(check environ_huge linkstub_cache_key linkstub_cache_bigfile linkstub_ca
     set_tests_properties(python_${check} PROPERTIES
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide"
         ENVIRONMENT "${_simple_divide_env}")
+endforeach()
+
+# missing_function: a stub whose Python function does not exist refuses the
+# load, whether the init library is a start-up dependency or dlopen()ed.
+foreach(_fixture simple_divide dlopen_divide)
+    if(_fixture STREQUAL simple_divide)
+        set(_t python_missing_function)
+    else()
+        set(_t python_missing_function_dlopen)
+    endif()
+    get_test_property(python_${_fixture} ENVIRONMENT _fixture_env)
+    add_test(NAME ${_t}
+        COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_missing_function.sh"
+                $<TARGET_FILE:python_${_fixture}_main>)
+    set_tests_properties(${_t} PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${_fixture}"
+        ENVIRONMENT "${_fixture_env}")
 endforeach()
 
 # linkstub_pch: the JIT compile loads the precompiled header its build command

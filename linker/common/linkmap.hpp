@@ -24,6 +24,12 @@ struct FunLinkEntry
     std::string source_file;
     int source_line = 0;
 
+    // The stub's own definition (DW_AT_decl_file/decl_line of the DWARF
+    // entry), for diagnostics about it; empty / 0 when the DWARF has none.
+    // In-memory only.
+    std::string decl_file;
+    int decl_line = 0;
+
     bool is_loaded;
     FunLinkEntry(const std::string &module, const std::string &name, const std::string &return_type,
                  const std::vector<std::pair<std::string, std::string>> &params)

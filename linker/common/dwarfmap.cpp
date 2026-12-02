@@ -255,6 +255,8 @@ FunLinkEntry entry_from_subprogram(Dwarf_Die *die, const char *decl_file)
 
     FunLinkEntry entry(module, fname ? fname : "", return_type, params);
     entry.lang = lang_from_decl_file(decl_file);
+    entry.decl_file = decl_file;
+    dwarf_decl_line(die, &entry.decl_line);
     return entry;
 }
 

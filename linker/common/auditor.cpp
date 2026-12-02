@@ -269,24 +269,49 @@ void verify_function(FunLinkEntry &fun)
     if (pModule == NULL)
     {
         PyErr_Print();
-#ifdef ABORT_ON_PY_NOT_FOUND
-        abort();
-#endif
         return;
     }
     PyObject *pFunc = linkpy::py::import_function(pModule, fun.name.c_str());
     if (pFunc == NULL)
-    {
-        PyErr_Print();
-#ifdef ABORT_ON_PY_NOT_FOUND
-        abort();
-#endif
         return;
-    }
     fun.is_loaded = true;
     python_source_location(pFunc, fun);
 #endif
 }
+
+#ifndef LINKPY_LANG_LUA
+// The link-time check, on unless LINKPY_CHECK=0: a host that makes its Python
+// reachable only after loading the init library (sets PYTHONPATH then) turns
+// it off and finds a missing function at its first call instead.
+static bool link_check_enabled()
+{
+    const char *env = linkpy_getenv("LINKPY_CHECK");
+    return env == nullptr || strcmp(env, "0") != 0;
+}
+
+// A stub whose Python function is missing would fail at its first call, with
+// the program halfway through its work: the load is refused instead, before
+// anything is compiled or cached.
+static void refuse_missing(const std::vector<FunLinkEntry> &linkmap)
+{
+    std::size_t missing = 0;
+    for (const auto &entry : linkmap)
+    {
+        if (entry.is_loaded)
+            continue;
+        std::cerr << "linkpy: ERROR: " << entry.module_name << "." << entry.name;
+        if (!entry.decl_file.empty())
+            std::cerr << " (stub " << entry.decl_file << ":" << entry.decl_line << ")";
+        std::cerr << ": no such " << LANG_NAME << " function" << std::endl;
+        missing++;
+    }
+    if (missing == 0)
+        return;
+    std::cerr << "linkpy: ERROR: refusing to load libinit.so: " << missing << " of "
+              << linkmap.size() << " " << LANG_NAME << " function(s) missing" << std::endl;
+    exit(1);
+}
+#endif
 
 int compile_stubs()
 {
@@ -357,8 +382,17 @@ std::vector<FunLinkEntry> load_linkmap()
     }
 
 #ifdef PY_VERIFY
+#ifdef LINKPY_LANG_LUA
     for (auto &entry : linkmap)
         verify_function(entry);
+#else
+    if (link_check_enabled())
+    {
+        for (auto &entry : linkmap)
+            verify_function(entry);
+        refuse_missing(linkmap);
+    }
+#endif
 #endif
 
     return linkmap;

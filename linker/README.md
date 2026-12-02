@@ -334,7 +334,7 @@ and then configure things before calling into it:
 * **The interpreter starts at the first call**, not when the linkstub is
   loaded (`ensure_vm` in `template.cpp`), so a host may set `PYTHONPATH` or
   other interpreter settings between loading the library and the first call
-  (`python_env_after_load`).
+  (`python_env_after_load`, which turns the link-time check off, see below).
 * **The init library's directory is on the module search path**, like `src`:
   a language module can keep its Python half next to its `libinit.so`, with
   no `PYTHONPATH` to set and none to lose when the host replaces the
@@ -355,6 +355,14 @@ and then configure things before calling into it:
   `-DLINKPY_DEBUG=ON` at configure time for the tools, `-DDEBUG` in
   `LINKSTUB_BUILD_CMD` for the runtime linkstub. The JIT compiler's diagnostics
   stay visible either way (`python_simple_divide` asserts on the silence).
+* **Missing functions.** Before it generates the linkstub, the auditor imports
+  each stub's Python module and looks up its function. A missing one refuses
+  the load: one line per missing `module.function`, naming the stub's
+  definition, then the process exits with status 1 before `main` runs (or before
+  the `dlopen` returns), with nothing compiled or cached
+  (`python_missing_function`, `python_missing_function_dlopen`). A host that
+  makes its Python reachable only after loading the init library sets
+  `LINKPY_CHECK=0` and meets a missing function at its first call instead.
 * **Signals.** The interpreter is started with `Py_InitializeEx(0)`: Python's
   signal handlers are not installed in the host (`python_no_signal_handlers`).
 * **GIL.** Once the embedded interpreter is up, the linkstub parks the GIL
