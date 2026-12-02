@@ -222,6 +222,14 @@ add_test(NAME python_missing_function_warm
 set_tests_properties(python_missing_function_warm PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide"
     ENVIRONMENT "${_simple_divide_env}")
+# missing_function_cwd: a module only in the working directory is refused, as
+# the linkstub's interpreter would not find it.
+add_test(NAME python_missing_function_cwd
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_missing_function_cwd.sh"
+            $<TARGET_FILE:python_simple_divide_main>)
+set_tests_properties(python_missing_function_cwd PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide"
+    ENVIRONMENT "${_simple_divide_env}")
 # check_cache: a start whose check is recorded and unchanged runs no
 # interpreter; a shadowing module invalidates the record.
 add_test(NAME python_check_cache

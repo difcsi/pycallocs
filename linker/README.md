@@ -366,8 +366,9 @@ and then configure things before calling into it:
   `python_missing_function_warm`). The check runs in a child process, the
   interpreter `PYTHON` names at configure time (`LINKPY_PYTHON` names another),
   with the captured environment minus `LD_AUDIT`/`LD_DEBUG`/`LD_PRELOAD` and the
-  search path the linkstub's interpreter gets: `PYTHONPATH`, the defaults, `src`,
-  `.` and the init library's directory. `audit.so` carries no Python of its own:
+  search path the linkstub's interpreter gets: `PYTHONPATH`, the defaults, `src`
+  and the init library's directory, not the working directory
+  (`python_missing_function_cwd`). `audit.so` carries no Python of its own:
   the process has one interpreter, the linkstub's. A check that cannot finish
   (the interpreter does not run) refuses the load as well. A host that makes its
   Python reachable only after loading the init library sets `LINKPY_CHECK=0`

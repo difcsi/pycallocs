@@ -343,7 +343,8 @@ static void check_linkmap(std::vector<FunLinkEntry> &linkmap)
     if (linkmap.empty())
         return;
     // After PYTHONPATH and the interpreter's defaults: `src` as init_py adds
-    // it, the working directory and the init library's directory.
+    // it and the init library's directory. Not the working directory: the
+    // linkstub's interpreter does not search it.
     std::vector<std::string> extra_path;
     std::error_code ec;
     if (std::filesystem::is_directory("src", ec))
@@ -352,7 +353,6 @@ static void check_linkmap(std::vector<FunLinkEntry> &linkmap)
         if (!ec)
             extra_path.push_back(src.string());
     }
-    extra_path.push_back(".");
     const std::string init_dir = init_lib_dir();
     if (!init_dir.empty())
         extra_path.push_back(init_dir);
