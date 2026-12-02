@@ -372,6 +372,17 @@ and then configure things before calling into it:
   (the interpreter does not run) refuses the load as well. A host that makes its
   Python reachable only after loading the init library sets `LINKPY_CHECK=0`
   and meets a missing function at its first call instead.
+* **Check cache.** A passing check is recorded beside the linkstubs, in
+  `<key>.check`, keyed by the interpreter (path, size and modification time),
+  the `PYTHON*` variables and `HOME`, the working directory, the search path
+  entries the auditor adds and the checked `module.function` pairs. The record
+  lists every module the check imported (path, size and modification time) and
+  every directory searched for each before the one it was found in
+  (modification time, or that it did not exist). A start that stats them all
+  unchanged runs no interpreter; any change, a module that now shadows one of
+  them included, runs the check again (`python_check_cache`). A failed check is
+  never recorded. Records get the linkstubs' ownership checks;
+  `LINKPY_CHECK_CACHE=0` bypasses them.
 * **Signals.** The interpreter is started with `Py_InitializeEx(0)`: Python's
   signal handlers are not installed in the host (`python_no_signal_handlers`).
 * **GIL.** Once the embedded interpreter is up, the linkstub parks the GIL

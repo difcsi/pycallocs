@@ -391,6 +391,20 @@ void evict_stale(const std::string &dir, const std::string &keep)
     }
 }
 
+// Stored entries must pass trusted_path on the way back in, whatever the
+// umask; the cache directory is fixed up when it is ours.
+const fs::perms DIR_PERMS = fs::perms::owner_all | fs::perms::group_read | fs::perms::group_exec
+                            | fs::perms::others_read | fs::perms::others_exec;
+
+void restrict_cache_dir(const std::string &dir)
+{
+    std::error_code ec;
+    struct stat st;
+    if (stat(dir.c_str(), &st) == 0 && st.st_uid == geteuid()
+        && (st.st_mode & (S_IWGRP | S_IWOTH)))
+        fs::permissions(dir, DIR_PERMS, fs::perm_options::replace, ec);
+}
+
 } // namespace
 
 std::string linkstub_cache_store(const std::string &key, const std::string &built_so,
@@ -411,14 +425,8 @@ std::string linkstub_cache_store(const std::string &key, const std::string &buil
     // What we store must pass trusted_path on the way back in, whatever the
     // umask: no group/other write on the cache directory (when it is ours),
     // the entry or the file.
-    const fs::perms dir_perms = fs::perms::owner_all | fs::perms::group_read
-                                | fs::perms::group_exec | fs::perms::others_read
-                                | fs::perms::others_exec;
-    struct stat st;
-    if (stat(dir.c_str(), &st) == 0 && st.st_uid == geteuid()
-        && (st.st_mode & (S_IWGRP | S_IWOTH)))
-        fs::permissions(dir, dir_perms, fs::perm_options::replace, ec);
-    fs::permissions(entry, dir_perms, fs::perm_options::replace, ec);
+    restrict_cache_dir(dir);
+    fs::permissions(entry, DIR_PERMS, fs::perm_options::replace, ec);
     // Copy next to the final name, then rename: a concurrent reader either
     // sees no file or the whole one.
     const fs::path tmp = entry / ("liblinkstub.so." + std::to_string(getpid()));
@@ -438,4 +446,49 @@ std::string linkstub_cache_store(const std::string &key, const std::string &buil
     fs::copy_file(source_cpp, entry / "linkstub.cpp", fs::copy_options::overwrite_existing, ec);
     evict_stale(dir, key);
     return final_so.string();
+}
+
+std::string check_cache_lookup(const std::string &key)
+{
+    const std::string dir = linkstub_cache_dir();
+    if (dir.empty())
+        return "";
+    const fs::path file = fs::path(dir) / (key + ".check");
+    std::error_code ec;
+    if (!fs::is_regular_file(file, ec))
+        return "";
+    if (!trusted_path(dir) || !trusted_path(file))
+    {
+        std::fprintf(stderr, "linkpy: ignoring cached check %s: not owned by this user "
+                             "or writable by others\n", file.c_str());
+        return "";
+    }
+    return linkstub_cache_read_file(file.string());
+}
+
+void check_cache_store(const std::string &key, const std::string &record)
+{
+    const std::string dir = linkstub_cache_dir();
+    if (dir.empty())
+        return;
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    restrict_cache_dir(dir);
+    const fs::path file = fs::path(dir) / (key + ".check");
+    const fs::path tmp = fs::path(dir) / (key + ".check." + std::to_string(getpid()));
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        out << record;
+        if (!out.flush())
+        {
+            fs::remove(tmp, ec);
+            return;
+        }
+    }
+    fs::permissions(tmp, fs::perms::owner_read | fs::perms::owner_write
+                             | fs::perms::group_read | fs::perms::others_read,
+                    fs::perm_options::replace, ec);
+    fs::rename(tmp, file, ec);
+    if (ec)
+        fs::remove(tmp, ec);
 }

@@ -10,7 +10,9 @@
 // its own; the process keeps exactly one, the linkstub's, started at the first
 // call. The child sees the captured environment minus LD_AUDIT, LD_DEBUG and
 // LD_PRELOAD, and the module search path the linkstub's interpreter gets:
-// PYTHONPATH, the interpreter's defaults, then `extra_path`.
+// PYTHONPATH, the interpreter's defaults, then `extra_path`. A passing check
+// is recorded in the check cache (linkstub_cache.hpp): a start whose record
+// still holds runs no interpreter.
 namespace linkpy::py {
 
 struct CheckReport

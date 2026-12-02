@@ -54,3 +54,13 @@ void linkstub_cache_unlock(int fd);
 // the cached liblinkstub.so path, or "" when the store failed.
 std::string linkstub_cache_store(const std::string &key, const std::string &built_so,
                                  const std::string &source_cpp);
+
+// The link-time check's cache (cpython/pycheck.cpp) lives in the same
+// directory: one file <key>.check per program that passed its check,
+// recording what the check imported and searched, so a start that stats them
+// unchanged needs no interpreter. $LINKPY_CHECK_CACHE=0 bypasses it.
+// The record stored under `key`, or "" when there is none or it is not
+// trusted (as for a linkstub).
+std::string check_cache_lookup(const std::string &key);
+// Store `record` under `key`; a failure only means the next start checks again.
+void check_cache_store(const std::string &key, const std::string &record);
