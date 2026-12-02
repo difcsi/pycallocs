@@ -428,7 +428,8 @@ void process_lmap(const std::vector<FunLinkEntry> &linkmap, const std::string &p
     // DWARF the link map came from.
     std::vector<StructDef> structs;
     const char *dwarf_path = linkpy_getenv("INIT_DWARF_PATH");
-    if (dwarf_path != NULL && std::filesystem::exists(dwarf_path))
+    std::error_code ec;
+    if (dwarf_path != NULL && std::filesystem::exists(dwarf_path, ec))
         structs = load_dwarf_structs(dwarf_path);
 
 #ifdef LINKPY_INJECT_STUBS
@@ -465,7 +466,7 @@ void process_lmap(const std::vector<FunLinkEntry> &linkmap, const std::string &p
     if (host != HostLang::C)
     {
         const char *host_template = linkpy_getenv("HOST_TEMPLATE_PATH");
-        if (host_template == NULL || !std::filesystem::exists(host_template))
+        if (host_template == NULL || !std::filesystem::exists(host_template, ec))
         {
             std::cerr << "linkpy: ERROR: LINKPY_HOST_LANG is set but "
                          "HOST_TEMPLATE_PATH does not name a readable file"
