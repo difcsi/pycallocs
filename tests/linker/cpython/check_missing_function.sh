@@ -21,9 +21,16 @@ status=0
 cat "$work/err"
 echo "exit status: $status"
 [ "$status" -eq 1 ]
-grep -q '^linkpy: ERROR: mytest\.divide .*: no such Python function' "$work/err"
+grep -q '^linkpy: ERROR: mytest\.divide .*: module mytest has no function divide$' "$work/err"
 grep -q '^linkpy: ERROR: refusing to load libinit\.so' "$work/err"
 if grep -q 'Result' "$work/out"; then echo "main ran"; exit 1; fi
 if [ -e "$cache/compiles.log" ]; then echo "the linkstub was compiled"; exit 1; fi
 if [ -n "$(find "$cache" -name liblinkstub.so)" ]; then echo "a linkstub was cached"; exit 1; fi
 echo "load refused, nothing compiled"
+
+# An interpreter the check cannot run refuses the load too.
+status=0
+(cd "$work" && LINKPY_PYTHON=/nonexistent/python "$main") > "$work/out" 2> "$work/err" || status=$?
+cat "$work/err"
+[ "$status" -eq 1 ]
+grep -q '^linkpy: ERROR: refusing to load libinit\.so: the check .* did not finish' "$work/err"

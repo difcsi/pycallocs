@@ -12,14 +12,15 @@
 #include <iterator>
 #include <sstream>
 #include <climits>
-// One auditor source, two artifacts: audit.so embeds CPython (default), and
-// audit_lua.so (built with -DLINKPY_LANG_LUA) embeds Lua. The codegen below is
-// language-neutral -- only the embedded interpreter used by init/verify/finalize
-// differs, abstracted behind lang_init()/lang_finalize()/verify_function().
+// One auditor source, two artifacts: audit.so checks a Python callee in a
+// child process (default), and audit_lua.so (built with -DLINKPY_LANG_LUA)
+// embeds Lua. The codegen below is language-neutral -- only the check differs:
+// lang_init()/lang_finalize()/verify_function() for Lua, check_linkmap() for
+// Python.
 #ifdef LINKPY_LANG_LUA
 #include "luacpputils.hpp"
 #else
-#include "pycpputils.hpp"
+#include "pycheck.hpp"
 #endif
 #include "linkmap.hpp"
 #include "dwarfmap.hpp"
@@ -44,8 +45,9 @@ static void lang_finalize() { linkpy::lua::close_lua(); }
 // callee-language marshaller in the (possibly two-marshaller) linkstub TU.
 static const char *CALLEE_NS = "linkpy::lua";
 #else
-static void lang_init() { linkpy::py::init_py(); }
-static void lang_finalize() { Py_Finalize(); }
+// The auditor starts no Python of its own (see pycheck.hpp).
+static void lang_init() {}
+static void lang_finalize() {}
 [[maybe_unused]] static const char *LANG_NAME = "Python";
 static const char *CALLEE_NS = "linkpy::py";
 #endif
@@ -207,6 +209,7 @@ void gen_code(std::ostream &out, const FunLinkEntry &fun, std::size_t first_line
     out << text;
 }
 
+#ifdef LINKPY_LANG_LUA
 // Record where fun's callee is defined, when that is a file on disk: the path
 // absolute (the linkstub is compiled in its own directory), not a pseudo-file
 // such as "<string>".
@@ -222,35 +225,12 @@ static void set_source_location(FunLinkEntry &fun, const std::string &file, int 
     fun.source_line = line;
 }
 
-#ifndef LINKPY_LANG_LUA
-// The file and first line of a Python function's definition, from its code
-// object; nothing for a callable without one (a builtin, a callable object).
-static void python_source_location(PyObject *func, FunLinkEntry &fun)
-{
-    PyObject *code = PyObject_GetAttrString(func, "__code__");
-    PyObject *filename = code != NULL ? PyObject_GetAttrString(code, "co_filename") : NULL;
-    PyObject *firstline = code != NULL ? PyObject_GetAttrString(code, "co_firstlineno") : NULL;
-    if (filename != NULL && firstline != NULL && PyUnicode_Check(filename) && PyLong_Check(firstline))
-    {
-        const char *file = PyUnicode_AsUTF8(filename);
-        const long line = PyLong_AsLong(firstline);
-        if (file != NULL && line > 0 && line <= INT_MAX)
-            set_source_location(fun, file, static_cast<int>(line));
-    }
-    PyErr_Clear();
-    Py_XDECREF(firstline);
-    Py_XDECREF(filename);
-    Py_XDECREF(code);
-}
-#endif
-
 void verify_function(FunLinkEntry &fun)
 {
     // Search the embedded interpreter for fun.name in module fun.module_name; if
     // found, set fun.is_loaded so the link-time report can flag a stub whose
     // implementation is missing. The actual marshalling happens later in the
     // JIT-compiled linkstub, in a separate VM.
-#ifdef LINKPY_LANG_LUA
     if (linkpy::lua::function_exists(linkpy::lua::lua_state(), fun.module_name, fun.name))
     {
         fun.is_loaded = true;
@@ -264,52 +244,6 @@ void verify_function(FunLinkEntry &fun)
     else
         abort();
 #endif
-#else
-    PyObject *pModule = linkpy::py::import_module(fun.module_name.c_str());
-    if (pModule == NULL)
-    {
-        PyErr_Print();
-        return;
-    }
-    PyObject *pFunc = linkpy::py::import_function(pModule, fun.name.c_str());
-    if (pFunc == NULL)
-        return;
-    fun.is_loaded = true;
-    python_source_location(pFunc, fun);
-#endif
-}
-
-#ifndef LINKPY_LANG_LUA
-// The link-time check, on unless LINKPY_CHECK=0: a host that makes its Python
-// reachable only after loading the init library (sets PYTHONPATH then) turns
-// it off and finds a missing function at its first call instead.
-static bool link_check_enabled()
-{
-    const char *env = linkpy_getenv("LINKPY_CHECK");
-    return env == nullptr || strcmp(env, "0") != 0;
-}
-
-// A stub whose Python function is missing would fail at its first call, with
-// the program halfway through its work: the load is refused instead, before
-// anything is compiled or cached.
-static void refuse_missing(const std::vector<FunLinkEntry> &linkmap)
-{
-    std::size_t missing = 0;
-    for (const auto &entry : linkmap)
-    {
-        if (entry.is_loaded)
-            continue;
-        std::cerr << "linkpy: ERROR: " << entry.module_name << "." << entry.name;
-        if (!entry.decl_file.empty())
-            std::cerr << " (stub " << entry.decl_file << ":" << entry.decl_line << ")";
-        std::cerr << ": no such " << LANG_NAME << " function" << std::endl;
-        missing++;
-    }
-    if (missing == 0)
-        return;
-    std::cerr << "linkpy: ERROR: refusing to load libinit.so: " << missing << " of "
-              << linkmap.size() << " " << LANG_NAME << " function(s) missing" << std::endl;
-    exit(1);
 }
 #endif
 
@@ -372,7 +306,8 @@ std::vector<FunLinkEntry> load_linkmap()
     std::vector<FunLinkEntry> linkmap;
 
     const char *dwarf_path = linkpy_getenv("INIT_DWARF_PATH");
-    if (dwarf_path != NULL && std::filesystem::exists(dwarf_path))
+    std::error_code ec;
+    if (dwarf_path != NULL && std::filesystem::exists(dwarf_path, ec))
     {
         linkmap = load_dwarf_map(dwarf_path);
 #ifdef DEBUG
@@ -381,29 +316,81 @@ std::vector<FunLinkEntry> load_linkmap()
 #endif
     }
 
-#ifdef PY_VERIFY
-#ifdef LINKPY_LANG_LUA
+#if defined(PY_VERIFY) && defined(LINKPY_LANG_LUA)
     for (auto &entry : linkmap)
         verify_function(entry);
-#else
-    if (link_check_enabled())
-    {
-        for (auto &entry : linkmap)
-            verify_function(entry);
-        refuse_missing(linkmap);
-    }
-#endif
 #endif
 
     return linkmap;
 }
 
-void process_lmap(const std::string &path, const std::string &templatepath, const std::string& outpath)
+#ifndef LINKPY_LANG_LUA
+// The link-time check, on unless LINKPY_CHECK=0: a host that makes its Python
+// reachable only after loading the init library (sets PYTHONPATH then) turns
+// it off and finds a missing function at its first call instead.
+static bool link_check_enabled()
 {
-#ifndef DEBUG
-    auto linkmap = load_linkmap();
-#else
-    linkmap = load_linkmap();
+    const char *env = linkpy_getenv("LINKPY_CHECK");
+    return env == nullptr || strcmp(env, "0") != 0;
+}
+
+// Every start checks that each stub's Python function exists, cache hit or
+// not: a missing one would fail at its first call, with the program halfway
+// through its work. The load is refused instead, before anything is compiled
+// or cached.
+static void check_linkmap(std::vector<FunLinkEntry> &linkmap)
+{
+    if (linkmap.empty())
+        return;
+    // After PYTHONPATH and the interpreter's defaults: `src` as init_py adds
+    // it, the working directory and the init library's directory.
+    std::vector<std::string> extra_path;
+    std::error_code ec;
+    if (std::filesystem::is_directory("src", ec))
+    {
+        const std::filesystem::path src = std::filesystem::absolute("src", ec);
+        if (!ec)
+            extra_path.push_back(src.string());
+    }
+    extra_path.push_back(".");
+    const std::string init_dir = init_lib_dir();
+    if (!init_dir.empty())
+        extra_path.push_back(init_dir);
+
+    const linkpy::py::CheckReport report = linkpy::py::check_functions(linkmap, extra_path);
+    if (!report.complete)
+    {
+        std::cerr << report.errors;
+        std::cerr << "linkpy: ERROR: refusing to load libinit.so: the check of its Python "
+                     "functions did not finish (interpreter " << linkpy::py::check_interpreter()
+                  << "; LINKPY_PYTHON names another, LINKPY_CHECK=0 skips the check)" << std::endl;
+        exit(1);
+    }
+    if (report.missing.empty())
+        return;
+    for (const auto &[index, why] : report.missing)
+    {
+        const FunLinkEntry &entry = linkmap[index];
+        std::cerr << "linkpy: ERROR: " << entry.module_name << "." << entry.name;
+        if (!entry.decl_file.empty())
+            std::cerr << " (stub " << entry.decl_file << ":" << entry.decl_line << ")";
+        std::cerr << ": " << why << std::endl;
+    }
+    std::cerr << "linkpy: module search path:";
+    for (const auto &dir : report.search_path)
+        std::cerr << " " << dir;
+    std::cerr << std::endl;
+    std::cerr << "linkpy: ERROR: refusing to load libinit.so: " << report.missing.size() << " of "
+              << linkmap.size() << " " << LANG_NAME << " function(s) missing" << std::endl;
+    exit(1);
+}
+#endif
+
+void process_lmap(const std::vector<FunLinkEntry> &linkmap, const std::string &path,
+                  const std::string &templatepath, const std::string& outpath)
+{
+#ifdef DEBUG
+    ::linkmap = linkmap;
     std::cout << "Linkmap:" << std::endl;
     for (const auto &entry : linkmap)
     {
@@ -546,42 +533,18 @@ void process_lmap(const std::string &path, const std::string &templatepath, cons
 #endif
 }
 
-int init()
+// Generate and compile the linkstub for `linkmap`, the checked link map of a
+// Python callee; Lua loads and verifies its own, in the VM lang_init starts.
+int init(std::vector<FunLinkEntry> linkmap)
 {
 #ifdef DEBUG
     std::cout << "Linker looked for libinit, initialising\n";
 #endif
     lang_init();
-
-#ifndef LINKPY_LANG_LUA
-    PyObject *sysPath = PySys_GetObject("path");
-    PyList_Append(sysPath, PyUnicode_FromString("."));
-    {
-        const std::string init_dir = init_lib_dir();
-        if (!init_dir.empty())
-            PyList_Append(sysPath, PyUnicode_FromString(init_dir.c_str()));
-    }
-    // This interpreter's libc may no longer see PYTHONPATH (see la_version);
-    // give it the captured one, in order, ahead of the defaults.
-    const char *pythonpath = linkpy_getenv("PYTHONPATH");
-    if (pythonpath != nullptr)
-    {
-        std::string entries(pythonpath);
-        std::vector<std::string> list;
-        std::size_t start = 0;
-        while (start <= entries.size())
-        {
-            std::size_t colon = entries.find(':', start);
-            if (colon == std::string::npos)
-                colon = entries.size();
-            if (colon > start)
-                list.push_back(entries.substr(start, colon - start));
-            start = colon + 1;
-        }
-        for (auto it = list.rbegin(); it != list.rend(); ++it)
-            PyList_Insert(sysPath, 0, PyUnicode_FromString(it->c_str()));
-    }
+#ifdef LINKPY_LANG_LUA
+    linkmap = load_linkmap();
 #endif
+
     std::string template_path;
     const char *template_env = linkpy_getenv("TEMPLATE_PATH");
 
@@ -592,7 +555,7 @@ int init()
         template_path = TEMPLATE_DEFAULT_PATH;
     }
     
-    process_lmap(".", template_path, linkstub_workdir() + "/linkstub.cpp");
+    process_lmap(linkmap, ".", template_path, linkstub_workdir() + "/linkstub.cpp");
 
     if (compile_stubs() != 0)
     {
@@ -736,6 +699,12 @@ static std::vector<std::string> linkstub_cache_material()
 // (init), stored for the next process.
 static std::string linkstub_locate()
 {
+    std::vector<FunLinkEntry> linkmap;
+#ifndef LINKPY_LANG_LUA
+    linkmap = load_linkmap();
+    if (link_check_enabled())
+        check_linkmap(linkmap);
+#endif
     const bool caching = !linkstub_cache_dir().empty();
     const std::string key = caching ? linkstub_cache_key(linkstub_cache_material()) : "";
     std::string path = caching ? linkstub_cache_lookup(key) : "";
@@ -759,7 +728,7 @@ static std::string linkstub_locate()
         }
     }
     const std::string built = linkstub_workdir() + "/liblinkstub.so";
-    if (init() == 0)
+    if (init(std::move(linkmap)) == 0)
     {
         linkstub_cache_unlock(lock);
         return built; // missing; the loader reports it, as before

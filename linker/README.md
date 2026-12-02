@@ -148,7 +148,8 @@ return M
   cross C↔Lua; structs are marshalled field-by-field with the same C++26 static
   reflection, through Lua tables instead of attributes.
 * **`audit_lua.so`** — the Lua LD_AUDIT library: the same `common/auditor.cpp` built
-  with `-DLINKPY_LANG_LUA` so it embeds Lua instead of CPython.
+  with `-DLINKPY_LANG_LUA` so it embeds Lua for its link-time check, where
+  `audit.so` runs the Python interpreter in a child process.
 
 The Python and Lua tools share their C-side logic — header/lmap parsing, type
 classification, the check grading, and `.h` rendering — in `common/linktypes.py`,
@@ -355,14 +356,22 @@ and then configure things before calling into it:
   `-DLINKPY_DEBUG=ON` at configure time for the tools, `-DDEBUG` in
   `LINKSTUB_BUILD_CMD` for the runtime linkstub. The JIT compiler's diagnostics
   stay visible either way (`python_simple_divide` asserts on the silence).
-* **Missing functions.** Before it generates the linkstub, the auditor imports
-  each stub's Python module and looks up its function. A missing one refuses
-  the load: one line per missing `module.function`, naming the stub's
-  definition, then the process exits with status 1 before `main` runs (or before
-  the `dlopen` returns), with nothing compiled or cached
-  (`python_missing_function`, `python_missing_function_dlopen`). A host that
-  makes its Python reachable only after loading the init library sets
-  `LINKPY_CHECK=0` and meets a missing function at its first call instead.
+* **Missing functions.** Every start, linkstub cache hit or not, the auditor
+  checks that each stub's Python module imports and defines its function. A
+  missing one refuses the load: one line per missing `module.function`, naming
+  the stub's definition and why (no such module, no such function, an exception
+  at import), then the module search path, then the process exits with status 1
+  before `main` runs (or before the `dlopen` returns), with nothing compiled or
+  cached (`python_missing_function`, `python_missing_function_dlopen`,
+  `python_missing_function_warm`). The check runs in a child process, the
+  interpreter `PYTHON` names at configure time (`LINKPY_PYTHON` names another),
+  with the captured environment minus `LD_AUDIT`/`LD_DEBUG`/`LD_PRELOAD` and the
+  search path the linkstub's interpreter gets: `PYTHONPATH`, the defaults, `src`,
+  `.` and the init library's directory. `audit.so` carries no Python of its own:
+  the process has one interpreter, the linkstub's. A check that cannot finish
+  (the interpreter does not run) refuses the load as well. A host that makes its
+  Python reachable only after loading the init library sets `LINKPY_CHECK=0`
+  and meets a missing function at its first call instead.
 * **Signals.** The interpreter is started with `Py_InitializeEx(0)`: Python's
   signal handlers are not installed in the host (`python_no_signal_handlers`).
 * **GIL.** Once the embedded interpreter is up, the linkstub parks the GIL
@@ -410,9 +419,7 @@ and then configure things before calling into it:
   at exit (`python_concurrent_first_call`). An oversized environment entry is
   skipped with a note rather than cutting the snapshot short (`python_environ_huge`). A second process with the
   same inputs (a forked app server, a restarted test) loads the cached file and
-  never runs the compiler (`python_linkstub_cache`). On a hit the auditor also
-  skips its load-time check that the Python module defines every stub function;
-  a missing one surfaces at call time instead.
+  never runs the compiler (`python_linkstub_cache`).
 
 ## Benchmarks
 

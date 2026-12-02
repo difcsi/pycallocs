@@ -214,6 +214,14 @@ foreach(_fixture simple_divide dlopen_divide)
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${_fixture}"
         ENVIRONMENT "${_fixture_env}")
 endforeach()
+# missing_function_warm: the check runs on a linkstub cache hit too, so a
+# function deleted after a run that stored the linkstub is still caught.
+add_test(NAME python_missing_function_warm
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_missing_function_warm.sh"
+            $<TARGET_FILE:python_simple_divide_main>)
+set_tests_properties(python_missing_function_warm PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide"
+    ENVIRONMENT "${_simple_divide_env}")
 
 # linkstub_pch: the JIT compile loads the precompiled header its build command
 # pre-includes (linker/linkstub.cmake), not silently parsing every header

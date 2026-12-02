@@ -18,8 +18,9 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 # ---------------------------------------------------------------------------
-# linkpy: builds `pystubgen` (an executable) and `audit.so` (an LD_AUDIT
-# library), both embedding CPython. Ported from the old hand-written Makefile.
+# linkpy: builds `pystubgen` (an executable, embedding CPython) and `audit.so`
+# (an LD_AUDIT library, which runs the interpreter for its link-time check).
+# Ported from the old hand-written Makefile.
 #
 # Targets the Python given by -DPYTHON=<interpreter> (defaults to python3),
 # querying it via sysconfig so it works against an in-tree (non-installed)
@@ -181,13 +182,18 @@ option(LINKPY_INJECT_STUBS
     "DRAFT: emit a descriptor + consteval injector for the linkstub instead of printed trampolines (P3294)" OFF)
 
 # --- audit.so (LD_AUDIT library) -------------------------------------------
-set(_audit_sources common/auditor.cpp common/hostgen.cpp cpython/pycpputils.cpp common/linkmap.cpp common/dwarfmap.cpp common/linkstub_cache.cpp)
+# No libpython: the link-time check runs the interpreter in a child process
+# (cpython/pycheck.cpp), named by its absolute path (env LINKPY_PYTHON
+# overrides it at runtime).
+set(_audit_sources common/auditor.cpp common/hostgen.cpp cpython/pycheck.cpp common/linkmap.cpp common/dwarfmap.cpp common/linkstub_cache.cpp)
 if(LINKPY_INJECT_STUBS)
     list(APPEND _audit_sources common/codegen_inject.cpp)
 endif()
+find_program(LINKPY_PYTHON_EXE NAMES "${PYTHON}" NO_CACHE REQUIRED)
 add_library(audit MODULE ${_audit_sources})
-target_include_directories(audit PRIVATE common cpython "${PYCALLOCS_COMMON_DIR}" ${PY_INCLUDES})
-target_link_libraries(audit PRIVATE ${PYTHON_LIB} ${PY_SYSLIBS} ${DW_LIB})
+target_include_directories(audit PRIVATE common cpython)
+target_link_libraries(audit PRIVATE ${DW_LIB})
+target_compile_definitions(audit PRIVATE LINKPY_PYTHON_EXE="${LINKPY_PYTHON_EXE}")
 if(LINKPY_INJECT_STUBS)
     target_compile_definitions(audit PRIVATE LINKPY_INJECT_STUBS)
 endif()
