@@ -15,6 +15,7 @@
 #include <cinttypes>
 #include <cstdint>
 #include <cstdio>
+#include <pthread.h>
 // One auditor source, two artifacts: audit.so embeds CPython (default), and
 // audit_lua.so (built with -DLINKPY_LANG_LUA) embeds Lua. The codegen below is
 // language-neutral -- only the embedded interpreter used by init/verify/finalize
@@ -47,8 +48,34 @@ static void lang_finalize() { linkpy::lua::close_lua(); }
 // callee-language marshaller in the (possibly two-marshaller) linkstub TU.
 static const char *CALLEE_NS = "linkpy::lua";
 #else
+// The auditor's interpreter and the program's (the linkstub's) are separate
+// copies of libpython over separate copies of libc, one per link-map
+// namespace, but they run on the same thread, and a thread's pthread
+// thread-specific values live in its thread descriptor, which both libcs
+// share; only the key tables are per libc. CPython up to 3.12 keeps the
+// GIL-state thread state under a pthread key and deletes that key on
+// finalisation without clearing the thread's value. The program's libc,
+// whose key table is fresh, then hands out the same key with a matching
+// sequence number, and the program's PyGILState_Ensure returns the
+// auditor's freed thread state. So after finalising, the slots this libc just
+// freed are overwritten with NULL under a new sequence number: keys are
+// handed out lowest-free first, so creating keys reuses them.
+static void clear_released_thread_specific_slots()
+{
+    constexpr int max_slots = 64;
+    pthread_key_t keys[max_slots];
+    int n = 0;
+    for (; n < max_slots && pthread_key_create(&keys[n], nullptr) == 0; n++)
+        pthread_setspecific(keys[n], nullptr);
+    while (n > 0)
+        pthread_key_delete(keys[--n]);
+}
 static void lang_init() { linkpy::py::init_py(); }
-static void lang_finalize() { Py_Finalize(); }
+static void lang_finalize()
+{
+    Py_Finalize();
+    clear_released_thread_specific_slots();
+}
 [[maybe_unused]] static const char *LANG_NAME = "Python";
 static const char *CALLEE_NS = "linkpy::py";
 #endif
