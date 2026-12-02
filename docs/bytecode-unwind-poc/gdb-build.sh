@@ -28,12 +28,29 @@ if [ ! -e "$dir/.git" ]; then
             https://github.com/difcsi/binutils-gdb.git "$dir"
     fi
 fi
+# Like Ubuntu's own gdb, it finds distro debug symbols: installed -dbg/-dbgsym
+# packages in /usr/lib/debug (the default would be /usr/local/lib/debug), and
+# with --with-debuginfod (needs libdebuginfod-dev) the rest on demand.
+set -- --disable-binutils --disable-ld --disable-gas \
+    --disable-gprof --disable-gprofng --disable-gold --disable-sim \
+    --disable-nls --disable-werror --without-guile --with-debuginfod \
+    --with-separate-debug-dir=/usr/lib/debug \
+    --with-python="${PYTHON:-/usr/bin/python3}" \
+    CFLAGS=-O2 CXXFLAGS=-O2
+# A tree configured with other options is rebuilt from scratch: the
+# subdirectories' own configure results would otherwise be kept.
+if [ -f "$dir/build-pycallocs/configure.args" ] &&
+   [ "$(cat "$dir/build-pycallocs/configure.args")" != "$*" ]; then
+    rm -rf "$dir/build-pycallocs"
+elif [ -f "$dir/build-pycallocs/Makefile" ] &&
+     [ ! -f "$dir/build-pycallocs/configure.args" ]; then
+    rm -rf "$dir/build-pycallocs"    # configured before configure.args was kept
+fi
 mkdir -p "$dir/build-pycallocs"
 cd "$dir/build-pycallocs"
-[ -f Makefile ] || ../configure --disable-binutils --disable-ld --disable-gas \
-    --disable-gprof --disable-gprofng --disable-gold --disable-sim \
-    --disable-nls --disable-werror --without-guile \
-    --with-python="${PYTHON:-/usr/bin/python3}" \
-    CFLAGS=-O2 CXXFLAGS=-O2 > configure.log 2>&1
-make -j"$(nproc)" MAKEINFO=true > make.log 2>&1
+if [ ! -f Makefile ]; then
+    ../configure "$@" > configure.log 2>&1
+    echo "$*" > configure.args
+fi
+make -j"${JOBS:-$(nproc)}" MAKEINFO=true > make.log 2>&1
 echo "built $dir/build-pycallocs/gdb/gdb"
