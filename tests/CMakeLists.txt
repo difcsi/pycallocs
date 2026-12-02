@@ -20,9 +20,9 @@ set(LIBALLOCS_PRELOAD "${LIBALLOCS_DIR}/lib/liballocs_preload.so")
 # Alaska toolchain/runtime locations (used to build the relocate fixture with the
 # Alaska transform, and to load it at run time). Mirrors stackscan's test recipe.
 # The tree is selected by the top-level ALASKA_OPT_TREE cache variable.
-set(_ALASKA_ANCHORAGE "${ALASKA_DIR}/opt/${ALASKA_OPT_TREE}")
-set(_ALASKA_LLVM      "${ALASKA_DIR}/opt/llvm")
-set(_ALASKA_GLLVM     "${ALASKA_DIR}/opt/gllvm")
+set(_ALASKA_ANCHORAGE "${ALASKA_OPT_DIR}/${ALASKA_OPT_TREE}")
+set(_ALASKA_LLVM      "${ALASKA_OPT_DIR}/llvm")
+set(_ALASKA_GLLVM     "${ALASKA_OPT_DIR}/gllvm")
 # liballocs writes per-binary type metadata (-meta.so) under META_BASE; the default
 # /usr/lib/meta is not writable, so keep it in the build tree (set at both compile
 # and run time so the metadata is generated and then found).

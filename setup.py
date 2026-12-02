@@ -59,8 +59,9 @@ if environ.get('SS_HAVE_ALASKA'):
     compile_args.append('-DSS_HAVE_ALASKA')
     ALASKA = Path(environ.get('ALASKA', ROOT / 'contrib/alaska'))
     # Which opt/ tree to link against (must match the tree the fixtures are
-    # compiled with); the CMake build passes ALASKA_OPT_TREE through.
-    alaska_lib = ALASKA / 'opt' / environ.get('ALASKA_OPT_TREE', 'alaska-anchorage') / 'lib'
+    # compiled with); the CMake build passes ALASKA_OPT_TREE and ALASKA_OPT_DIR through.
+    alaska_opt = Path(environ.get('ALASKA_OPT_DIR', ALASKA / 'opt'))
+    alaska_lib = alaska_opt / environ.get('ALASKA_OPT_TREE', 'alaska-anchorage') / 'lib'
     LIBRARY_PATHS.append(str(alaska_lib))
     extra_libraries.append('alaska')
     # alaska_translate()/pin/unpin are inlined by the Alaska transform and thus not

@@ -54,6 +54,21 @@ set(ALASKA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/contrib/alaska"
 #                                  (the Yukon configuration)
 set(ALASKA_OPT_TREE "alaska-anchorage"
     CACHE STRING "alaska opt/ tree to use (e.g. alaska-refcount-gc-anchorage)")
+# The directory holding llvm/, gllvm/ and the alaska-<preset> trees. Alaska's
+# driver takes its LLVM from <tree>/../llvm, so the three always come from one
+# directory. Point it elsewhere to use another LLVM 16 (e.g. an assertions build
+# whose llvm/ and gllvm/ are symlinks there); with BUILD_ALASKA the preset is
+# then built against that LLVM and installed there too.
+set(ALASKA_OPT_DIR "${ALASKA_DIR}/opt"
+    CACHE PATH "directory holding Alaska's llvm/, gllvm/ and alaska-<preset> trees")
+# (The default dir's toolchain is fetched by the Alaska build when missing; see
+# contrib/CMakeLists.txt. Another dir must already have one.)
+if(USE_ALASKA AND NOT ALASKA_OPT_DIR STREQUAL "${ALASKA_DIR}/opt"
+   AND NOT EXISTS "${ALASKA_OPT_DIR}/llvm/bin/clang")
+    message(FATAL_ERROR
+        "ALASKA_OPT_DIR '${ALASKA_OPT_DIR}' has no llvm/bin/clang: it must hold "
+        "(or link to) an LLVM 16 as llvm/ and gllvm as gllvm/.")
+endif()
 
 set(LINKPY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/linker"
     CACHE PATH "linkpy (linker) root")
@@ -123,9 +138,9 @@ set(ALLOCSCC          "${LIBALLOCS_DIR}/tools/lang/c/bin/allocscc")
 # ---------------------------------------------------------------------------
 # alaska (contrib/alaska submodule; ALASKA_OPT_TREE is set with the paths above)
 # ---------------------------------------------------------------------------
-set(ALASKA "${ALASKA_DIR}/opt/${ALASKA_OPT_TREE}/bin/alaska"
+set(ALASKA "${ALASKA_OPT_DIR}/${ALASKA_OPT_TREE}/bin/alaska"
     CACHE FILEPATH "alaska compiler wrapper")
-set(ALASKA_CLANG "${ALASKA_DIR}/opt/llvm/bin/clang"
+set(ALASKA_CLANG "${ALASKA_OPT_DIR}/llvm/bin/clang"
     CACHE FILEPATH "alaska's bundled clang (without alaska transformation passes)")
 
 if(USE_ALASKA)
@@ -217,13 +232,14 @@ if(_ALASKA_ENABLED)
     # extension is still built WITHOUT the transform, by the system compiler.
     list(APPEND _build_env "SS_HAVE_ALASKA=1")
     list(APPEND _build_env "ALASKA_OPT_TREE=${ALASKA_OPT_TREE}")
+    list(APPEND _build_env "ALASKA_OPT_DIR=${ALASKA_OPT_DIR}")
 
     # alaska_translate()/pin/unpin are normally INLINED by the Alaska transform, so
     # libalaska exports no callable symbols for them. The extension is NOT
     # transformed, so it needs native definitions: compile Alaska's shipped
     # alaska_translate.bc (LLVM bitcode) to an object with alaska's clang and link
     # it into the extension (the "translate-native" mechanism in handle_query.h).
-    set(_ALASKA_TRANSLATE_BC "${ALASKA_DIR}/opt/${ALASKA_OPT_TREE}/lib/alaska_translate.bc")
+    set(_ALASKA_TRANSLATE_BC "${ALASKA_OPT_DIR}/${ALASKA_OPT_TREE}/lib/alaska_translate.bc")
     set(_ALASKA_TRANSLATE_OBJ "${CMAKE_CURRENT_BINARY_DIR}/alaska_translate_native.o")
     add_custom_command(
         OUTPUT "${_ALASKA_TRANSLATE_OBJ}"
