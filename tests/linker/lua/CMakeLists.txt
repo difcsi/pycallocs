@@ -19,12 +19,32 @@ add_linkpy_test(struct LANG lua)
 add_linkpy_test(struct_arg LANG lua)
 add_linkpy_test(generated_header LANG lua GENERATE_HEADERS)
 
-# missing_function: the header declares a function the module does not define.
-# With the cache off, the auditor resolves it every run, while the program
-# starts, where it must not throw (glibc bug 30515): main must still run.
-add_linkpy_test(missing_function LANG lua)
-set_property(TEST lua_missing_function APPEND PROPERTY ENVIRONMENT "LINKPY_CACHE_DIR=")
-set_tests_properties(lua_missing_function PROPERTIES PASS_REGULAR_EXPRESSION "Hello from main!")
+# missing_function: a stub whose Lua function does not exist refuses the load,
+# whether the init library is a start-up dependency or dlopen()ed (as
+# python_missing_function*). The check runs while the program starts, where it
+# must not throw (glibc bug 30515).
+foreach(_fixture simple_divide dlopen_divide)
+    if(_fixture STREQUAL simple_divide)
+        set(_t lua_missing_function)
+    else()
+        set(_t lua_missing_function_dlopen)
+    endif()
+    get_test_property(lua_${_fixture} ENVIRONMENT _fixture_env)
+    add_test(NAME ${_t}
+        COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_missing_function.sh"
+                $<TARGET_FILE:lua_${_fixture}_main>)
+    set_tests_properties(${_t} PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${_fixture}"
+        ENVIRONMENT "${_fixture_env}")
+endforeach()
+# missing_function_warm: the check runs on a linkstub cache hit too.
+get_test_property(lua_simple_divide ENVIRONMENT _simple_divide_env)
+add_test(NAME lua_missing_function_warm
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_missing_function_warm.sh"
+            $<TARGET_FILE:lua_simple_divide_main>)
+set_tests_properties(lua_missing_function_warm PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide"
+    ENVIRONMENT "${_simple_divide_env}")
 
 # rebind: each call sees the module as it is at that moment -- a function
 # reassigned in the module's table and a module replaced in package.loaded --

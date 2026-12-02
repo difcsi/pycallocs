@@ -201,11 +201,11 @@ set_target_properties(audit PROPERTIES PREFIX "" OUTPUT_NAME "audit" SUFFIX ".so
 
 # --- audit_lua.so (LD_AUDIT library, Lua) -----------------------------------
 # The Lua sibling of audit.so: the SAME auditor source, compiled with
-# LINKPY_LANG_LUA so init/verify/finalize embed Lua (luacpputils.cpp) instead of
-# CPython. The trampoline codegen is identical. Only built when liblua is found.
+# LINKPY_LANG_LUA so its link-time check embeds Lua (lua/luacheck.cpp). The
+# trampoline codegen is identical. Only built when liblua is found.
 if(LUA_FOUND)
     add_library(audit_lua MODULE
-        common/auditor.cpp common/hostgen.cpp lua/luacpputils.cpp common/linkmap.cpp common/dwarfmap.cpp common/linkstub_cache.cpp)
+        common/auditor.cpp common/hostgen.cpp lua/luacheck.cpp lua/luacpputils.cpp common/linkcheck.cpp common/linkmap.cpp common/dwarfmap.cpp common/linkstub_cache.cpp)
     target_include_directories(audit_lua PRIVATE common lua)
     target_link_libraries(audit_lua PRIVATE PkgConfig::LUA ${DW_LIB})
     target_compile_definitions(audit_lua PRIVATE LINKPY_LANG_LUA)

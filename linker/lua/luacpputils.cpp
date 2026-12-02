@@ -7,7 +7,7 @@
 // marshalling templates (lua_to / push_value / run_function) live in the header
 // so the runtime-generated linkstub can instantiate them; this file holds the
 // non-template glue. One lua_State is created lazily and shared per shared
-// object (the auditor's verify pass and the linkstub each get their own).
+// object; the auditor's link-time check makes its own (new_state).
 
 namespace linkpy::lua {
 
@@ -15,14 +15,12 @@ namespace {
 lua_State *g_L = nullptr;
 }
 
-void init_lua()
+lua_State *new_state()
 {
-    if (g_L != nullptr)
-        return;
-    g_L = luaL_newstate();
-    if (g_L == nullptr)
-        throw std::runtime_error("init_lua: luaL_newstate failed (out of memory)");
-    luaL_openlibs(g_L);
+    lua_State *L = luaL_newstate();
+    if (L == nullptr)
+        return nullptr;
+    luaL_openlibs(L);
 
     // Make the linked Lua modules importable by a bare `require("mod")`. They
     // live in ./src (the test harness symlinks the module directory there),
@@ -30,13 +28,21 @@ void init_lua()
     // templates so require finds ./src/mod.lua.
     static const char *kPathSetup =
         "package.path = 'src/?.lua;src/?/init.lua;./?.lua;' .. package.path";
-    if (luaL_dostring(g_L, kPathSetup) != LUA_OK)
+    if (luaL_dostring(L, kPathSetup) != LUA_OK)
     {
-        std::string msg = lua_tostring(g_L, -1) ? lua_tostring(g_L, -1) : "?";
-        lua_close(g_L);
-        g_L = nullptr;
-        throw std::runtime_error("init_lua: failed to set package.path: " + msg);
+        lua_close(L);
+        return nullptr;
     }
+    return L;
+}
+
+void init_lua()
+{
+    if (g_L != nullptr)
+        return;
+    g_L = new_state();
+    if (g_L == nullptr)
+        throw std::runtime_error("init_lua: cannot create the Lua state");
 }
 
 lua_State *lua_state()
@@ -56,9 +62,7 @@ void close_lua()
 }
 
 // Push module.function and return true, or leave the stack as it was and
-// return false, with the reason in *why when given. Throws nothing: the
-// auditor resolves functions while the program starts, when an exception
-// cannot be unwound on a glibc without the fix for bug 30515.
+// return false, with the reason in *why when given.
 static bool find_module_function(lua_State *L, const char *module,
                                  const char *function, std::string *why)
 {
@@ -117,36 +121,6 @@ void push_module_function(lua_State *L, const char *module, const char *function
     std::string why;
     if (!find_module_function(L, module, function, &why))
         throw std::runtime_error(why);
-}
-
-bool function_exists(lua_State *L, const std::string &module,
-                     const std::string &function)
-{
-    const int base = lua_gettop(L);
-    const bool ok = find_module_function(L, module.c_str(), function.c_str(), nullptr);
-    lua_settop(L, base);   // drop the resolved function
-    return ok;
-}
-
-bool function_source(lua_State *L, const std::string &module,
-                     const std::string &function, std::string &file, int &line)
-{
-    const int base = lua_gettop(L);
-    bool ok = false;
-    if (find_module_function(L, module.c_str(), function.c_str(), nullptr))
-    {
-        lua_Debug ar;
-        // '>' takes the function from the stack top.
-        if (lua_getinfo(L, ">S", &ar) && ar.source != nullptr && ar.source[0] == '@'
-            && ar.linedefined > 0)
-        {
-            file = ar.source + 1;
-            line = ar.linedefined;
-            ok = true;
-        }
-    }
-    lua_settop(L, base);
-    return ok;
 }
 
 // Bridge for by-reference (pointer) arguments: the Lua dual of pycpputils.cpp's

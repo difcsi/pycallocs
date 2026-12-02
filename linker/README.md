@@ -370,9 +370,14 @@ and then configure things before calling into it:
   and the init library's directory, not the working directory
   (`python_missing_function_cwd`). `audit.so` carries no Python of its own:
   the process has one interpreter, the linkstub's. A check that cannot finish
-  (the interpreter does not run) refuses the load as well. A host that makes its
-  Python reachable only after loading the init library sets `LINKPY_CHECK=0`
-  and meets a missing function at its first call instead.
+  (the interpreter does not run) refuses the load as well. A Lua callee is
+  checked the same way by `audit_lua.so`, in a Lua state of its own made for the
+  check and closed after it, which finds modules as the linkstub's state does
+  (`src/?.lua`, `src/?/init.lua`, `./?.lua`, then `LUA_PATH`/`LUA_CPATH` or the
+  defaults), with `print` and `io.write` discarded (`lua_missing_function`,
+  `lua_missing_function_dlopen`, `lua_missing_function_warm`). A host that makes
+  its modules reachable only after loading the init library sets
+  `LINKPY_CHECK=0` and meets a missing function at its first call instead.
 * **Check cache.** A passing check is recorded beside the linkstubs, in
   `<key>.check`, keyed by the interpreter (path, size and modification time),
   the `PYTHON*` variables and `HOME`, the working directory, the search path
