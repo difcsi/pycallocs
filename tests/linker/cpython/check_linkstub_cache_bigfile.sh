@@ -9,8 +9,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 cache=$(mktemp -d)
 work=$(mktemp -d)
 trap 'rm -rf "$cache" "$work"' EXIT
-lib=$(echo "$LINKSTUB_BUILD_CMD" | tr ' ' '\n' | grep '/libpython[0-9.]*\.so$' | head -1)
-[ -n "$lib" ] || { echo "the build command names no libpython*.so"; exit 1; }
+lib=$(echo "$LINKSTUB_BUILD_CMD" | tr ' ' '\n' | grep -E '/libpython[0-9.]*\.(so|a)$' | head -1)
+[ -n "$lib" ] || { echo "the build command names no libpython"; exit 1; }
 cp "$lib" "$work/$(basename "$lib")"
 cmd=$(echo "$LINKSTUB_BUILD_CMD" | sed "s|$lib|$work/$(basename "$lib")|")
 export LINKPY_CACHE_DIR=$cache
