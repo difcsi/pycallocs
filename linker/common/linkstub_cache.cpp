@@ -255,7 +255,12 @@ std::string linkstub_cache_build_id(const void *addr)
     Dl_info info;
     if (dladdr(addr, &info) == 0 || info.dli_fbase == nullptr)
         return "";
-    const auto *base = static_cast<const unsigned char *>(info.dli_fbase);
+    return linkstub_cache_build_id_at(info.dli_fbase);
+}
+
+std::string linkstub_cache_build_id_at(const void *elf_base)
+{
+    const auto *base = static_cast<const unsigned char *>(elf_base);
     const auto *ehdr = reinterpret_cast<const ElfW(Ehdr) *>(base);
     if (std::memcmp(ehdr->e_ident, ELFMAG, SELFMAG) != 0)
         return "";

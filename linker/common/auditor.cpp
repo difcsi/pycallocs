@@ -12,6 +12,9 @@
 #include <iterator>
 #include <sstream>
 #include <climits>
+#include <cinttypes>
+#include <cstdint>
+#include <cstdio>
 // One auditor source, two artifacts: audit.so embeds CPython (default), and
 // audit_lua.so (built with -DLINKPY_LANG_LUA) embeds Lua. The codegen below is
 // language-neutral -- only the embedded interpreter used by init/verify/finalize
@@ -594,6 +597,42 @@ static std::string linkstub_file_material(const std::filesystem::path &p)
     return "stat:" + p.string() + ":" + std::to_string(size) + ":" + std::to_string(written);
 }
 
+// glibc before 2.36 (bug 29078, fixed upstream by "dlfcn: Do not use
+// rtld_active () to determine ld.so state") cannot run dladdr, dlopen and the
+// other dlfcn functions from an audit module while the process is starting:
+// they see ld.so as not yet active, call through a hook that is still NULL and
+// crash. The linkstub is located then (la_objsearch for libinit.so), so there
+// the auditor finds its own image without the loader: through __ehdr_start,
+// the linker-defined symbol at its own ELF header (what dladdr reports as
+// dli_fbase), and through /proc/self/maps for the file that is mapped there.
+// Some 2.35 builds carry the fix as a backport; for them this is merely
+// unnecessary, and gives the same answers.
+#if defined(__GLIBC__) && !__GLIBC_PREREQ(2, 36)
+#define LINKPY_SELF_WITHOUT_DLADDR 1
+extern "C" const ElfW(Ehdr) __ehdr_start;
+
+// The file mapped at `addr`, from /proc/self/maps, or "" when none is.
+static std::string mapped_file_at(const void *addr)
+{
+    const auto where = reinterpret_cast<std::uintptr_t>(addr);
+    std::ifstream maps("/proc/self/maps");
+    std::string line;
+    while (std::getline(maps, line))
+    {
+        // start-end perms offset dev inode [path]
+        std::uintptr_t start = 0, end = 0;
+        int path_at = -1;
+        if (std::sscanf(line.c_str(), "%" SCNxPTR "-%" SCNxPTR " %*s %*s %*s %*s %n", &start, &end, &path_at) < 2
+            || where < start || where >= end)
+            continue;
+        return path_at >= 0 && path_at < static_cast<int>(line.size()) && line[path_at] == '/'
+                   ? line.substr(path_at)
+                   : "";
+    }
+    return "";
+}
+#endif
+
 // Everything the generated linkstub depends on, for the cache key: the
 // auditor itself (its code generator), the VM template(s), the stub library's
 // DWARF (signatures and struct layouts) and the build command.
@@ -605,14 +644,24 @@ static std::vector<std::string> linkstub_cache_material()
     // The auditor itself (its code generator) by its build-id, which the
     // linker derived from its contents; hashing the file instead was most of a
     // cache-hit start once the binary carried debug info.
+#ifdef LINKPY_SELF_WITHOUT_DLADDR
+    const std::string build_id = linkstub_cache_build_id_at(&__ehdr_start);
+#else
     const std::string build_id = linkstub_cache_build_id(reinterpret_cast<void *>(&init));
+#endif
     if (!build_id.empty())
         m.push_back("auditor-build-id:" + build_id);
     else
     {
+#ifdef LINKPY_SELF_WITHOUT_DLADDR
+        const std::string self = mapped_file_at(&__ehdr_start);
+        if (!self.empty())
+            m.push_back("@" + self);
+#else
         Dl_info self;
         if (dladdr(reinterpret_cast<void *>(&init), &self) != 0 && self.dli_fname != nullptr)
             m.push_back(std::string("@") + self.dli_fname);
+#endif
     }
     const char *tmpl = linkpy_getenv("TEMPLATE_PATH");
     m.push_back(std::string("@") + (tmpl != nullptr ? tmpl : TEMPLATE_DEFAULT_PATH));
