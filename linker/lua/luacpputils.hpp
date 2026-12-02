@@ -41,10 +41,12 @@ lua_State *lua_state();
 void init_lua();
 void close_lua();
 
-// Push module.function onto the stack (resolving the module via `require`), or
-// throw std::runtime_error. Used by the run_function templates below.
-void push_module_function(lua_State *L, const std::string &module,
-                          const std::string &function);
+// Push module.function onto the stack, or throw std::runtime_error. The module
+// is the live package.loaded entry, required on the first call (or again if
+// something dropped it), and the function its live field, so a module that
+// reassigns a function is what the next call gets. Used by the run_function
+// templates below.
+void push_module_function(lua_State *L, const char *module, const char *function);
 
 // Non-throwing existence check used by the auditor's verify step: true iff
 // `require(module)[function]` (or a global of that name) is a function.
@@ -210,33 +212,6 @@ void push_arg(lua_State *L, const T &value)
     }
 }
 
-template <typename... Args>
-void run_function_void(const std::string &module, const std::string &function,
-                       int argc, Args... args)
-{
-    (void)argc;
-    lua_State *L = lua_state();
-    push_module_function(L, module, function);   // function now on the stack
-    (push_arg(L, args), ...);                     // then each argument, in order
-    if (lua_pcall(L, static_cast<int>(sizeof...(Args)), 0, 0) != LUA_OK)
-        lua_raise(L, "Failed to call function '" + function + "'");
-}
-
-template <typename T, typename... Args>
-T run_function(const std::string &module, const std::string &function,
-               int argc, Args... args)
-{
-    (void)argc;
-    lua_State *L = lua_state();
-    push_module_function(L, module, function);
-    (push_arg(L, args), ...);
-    if (lua_pcall(L, static_cast<int>(sizeof...(Args)), 1, 0) != LUA_OK)
-        lua_raise(L, "Failed to call function '" + function + "'");
-    T result = lua_to<T>(L, -1);
-    lua_pop(L, 1);                                // keep the stack balanced
-    return result;
-}
-
 // The per-trampoline record gen_code emits for both languages (the shape of
 // linkpy::py::CallSite's leading members); here it only carries the names.
 struct CallSite
@@ -248,13 +223,40 @@ struct CallSite
 template <typename... Args>
 void run_function_void(const CallSite &site, int argc, Args... args)
 {
-    run_function_void(std::string(site.module), std::string(site.function), argc, args...);
+    (void)argc;
+    lua_State *L = lua_state();
+    push_module_function(L, site.module, site.function);   // function now on the stack
+    (push_arg(L, args), ...);                               // then each argument, in order
+    if (lua_pcall(L, static_cast<int>(sizeof...(Args)), 0, 0) != LUA_OK)
+        lua_raise(L, std::string("Failed to call function '") + site.function + "'");
 }
 
 template <typename T, typename... Args>
 T run_function(const CallSite &site, int argc, Args... args)
 {
-    return run_function<T>(std::string(site.module), std::string(site.function), argc, args...);
+    (void)argc;
+    lua_State *L = lua_state();
+    push_module_function(L, site.module, site.function);
+    (push_arg(L, args), ...);
+    if (lua_pcall(L, static_cast<int>(sizeof...(Args)), 1, 0) != LUA_OK)
+        lua_raise(L, std::string("Failed to call function '") + site.function + "'");
+    T result = lua_to<T>(L, -1);
+    lua_pop(L, 1);                                          // keep the stack balanced
+    return result;
+}
+
+template <typename... Args>
+void run_function_void(const std::string &module, const std::string &function,
+                       int argc, Args... args)
+{
+    run_function_void(CallSite{module.c_str(), function.c_str()}, argc, args...);
+}
+
+template <typename T, typename... Args>
+T run_function(const std::string &module, const std::string &function,
+               int argc, Args... args)
+{
+    return run_function<T>(CallSite{module.c_str(), function.c_str()}, argc, args...);
 }
 
 // ---- calls from a Lua host into native code ---------------------------------

@@ -26,6 +26,11 @@ add_linkpy_test(missing_function LANG lua)
 set_property(TEST lua_missing_function APPEND PROPERTY ENVIRONMENT "LINKPY_CACHE_DIR=")
 set_tests_properties(lua_missing_function PROPERTIES PASS_REGULAR_EXPRESSION "Hello from main!")
 
+# rebind: each call sees the module as it is at that moment -- a function
+# reassigned in the module's table and a module replaced in package.loaded --
+# so the function may not be kept across calls (see ../cpython).
+add_linkpy_test(rebind LANG lua)
+
 add_linkpy_typecheck_tests(LANG lua)
 
 # linkstub_pch: the JIT compile loads the Lua flavour's precompiled header

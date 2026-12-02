@@ -59,48 +59,60 @@ void close_lua()
 // return false, with the reason in *why when given. Throws nothing: the
 // auditor resolves functions while the program starts, when an exception
 // cannot be unwound on a glibc without the fix for bug 30515.
-static bool find_module_function(lua_State *L, const std::string &module,
-                                 const std::string &function, std::string *why)
+static bool find_module_function(lua_State *L, const char *module,
+                                 const char *function, std::string *why)
 {
     const int base = lua_gettop(L);
 
-    lua_getglobal(L, "require");              // [require]
-    lua_pushstring(L, module.c_str());        // [require, "module"]
-    if (lua_pcall(L, 1, 1, 0) != LUA_OK)      // -> [errobj] on failure
+    // The live package.loaded entry: two table lookups, no call. Not loaded
+    // (the first call, or something dropped it): require it, which also
+    // reports why when it can't.
+    if (lua_getfield(L, LUA_REGISTRYINDEX, LUA_LOADED_TABLE) == LUA_TTABLE)
+        lua_getfield(L, -1, module);          // [loaded, modval]
+    else
+        lua_pushnil(L);                       // [?, nil]
+    lua_remove(L, -2);                        // [modval]
+    if (!lua_toboolean(L, -1))
     {
-        if (why != nullptr)
-            *why = "Failed to require module '" + module + "': "
-                   + (lua_tostring(L, -1) ? lua_tostring(L, -1) : "?");
-        lua_settop(L, base);
-        return false;
+        lua_pop(L, 1);                        // []
+        lua_getglobal(L, "require");          // [require]
+        lua_pushstring(L, module);            // [require, "module"]
+        if (lua_pcall(L, 1, 1, 0) != LUA_OK)  // -> [errobj] on failure
+        {
+            if (why != nullptr)
+                *why = std::string("Failed to require module '") + module + "': "
+                       + (lua_tostring(L, -1) ? lua_tostring(L, -1) : "?");
+            lua_settop(L, base);
+            return false;
+        }
     }
 
-    // require returned the module value. Idiomatically a table of functions;
-    // index it. Otherwise fall back to a global of that name (modules that just
-    // define globals).
+    // The module value. Idiomatically a table of functions; index it.
+    // Otherwise fall back to a global of that name (modules that just define
+    // globals).
     if (lua_istable(L, -1))
     {
-        lua_getfield(L, -1, function.c_str()); // [modval, fn]
-        lua_remove(L, -2);                     // [fn]
+        lua_getfield(L, -1, function);        // [modval, fn]
+        lua_remove(L, -2);                    // [fn]
     }
     else
     {
-        lua_pop(L, 1);                         // []
-        lua_getglobal(L, function.c_str());    // [fn?]
+        lua_pop(L, 1);                        // []
+        lua_getglobal(L, function);           // [fn?]
     }
 
     if (!lua_isfunction(L, -1))
     {
         if (why != nullptr)
-            *why = "Function '" + function + "' not found in module '" + module + "'";
+            *why = std::string("Function '") + function + "' not found in module '"
+                   + module + "'";
         lua_settop(L, base);
         return false;
     }
     return true;
 }
 
-void push_module_function(lua_State *L, const std::string &module,
-                          const std::string &function)
+void push_module_function(lua_State *L, const char *module, const char *function)
 {
     std::string why;
     if (!find_module_function(L, module, function, &why))
@@ -111,7 +123,7 @@ bool function_exists(lua_State *L, const std::string &module,
                      const std::string &function)
 {
     const int base = lua_gettop(L);
-    const bool ok = find_module_function(L, module, function, nullptr);
+    const bool ok = find_module_function(L, module.c_str(), function.c_str(), nullptr);
     lua_settop(L, base);   // drop the resolved function
     return ok;
 }
@@ -121,7 +133,7 @@ bool function_source(lua_State *L, const std::string &module,
 {
     const int base = lua_gettop(L);
     bool ok = false;
-    if (find_module_function(L, module, function, nullptr))
+    if (find_module_function(L, module.c_str(), function.c_str(), nullptr))
     {
         lua_Debug ar;
         // '>' takes the function from the stack top.
