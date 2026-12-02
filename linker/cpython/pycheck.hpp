@@ -1,8 +1,7 @@
 #pragma once
 #include <string>
-#include <utility>
 #include <vector>
-#include "linkmap.hpp"
+#include "linkcheck.hpp"
 
 // The auditor's link-time check for a Python callee: does every stub's module
 // import, and define the function? It runs in a child process, the configured
@@ -15,21 +14,9 @@
 // still holds runs no interpreter.
 namespace linkpy::py {
 
-struct CheckReport
-{
-    // The child ran to the end and reported on every entry.
-    bool complete = false;
-    // Each missing function: its index in the link map, and why.
-    std::vector<std::pair<std::size_t, std::string>> missing;
-    // sys.path as the check searched it.
-    std::vector<std::string> search_path;
-    // What the interpreter printed on stderr, kept for an incomplete check.
-    std::string errors;
-};
-
 // Marks the entries found (is_loaded, source_file/source_line).
-CheckReport check_functions(std::vector<FunLinkEntry> &linkmap,
-                            const std::vector<std::string> &extra_path);
+check::CheckReport check_functions(std::vector<FunLinkEntry> &linkmap,
+                                   const std::vector<std::string> &extra_path);
 
 // The interpreter the check runs.
 std::string check_interpreter();

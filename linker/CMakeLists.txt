@@ -185,7 +185,7 @@ option(LINKPY_INJECT_STUBS
 # No libpython: the link-time check runs the interpreter in a child process
 # (cpython/pycheck.cpp), named by its absolute path (env LINKPY_PYTHON
 # overrides it at runtime).
-set(_audit_sources common/auditor.cpp common/hostgen.cpp cpython/pycheck.cpp common/linkmap.cpp common/dwarfmap.cpp common/linkstub_cache.cpp)
+set(_audit_sources common/auditor.cpp common/hostgen.cpp cpython/pycheck.cpp common/linkcheck.cpp common/linkmap.cpp common/dwarfmap.cpp common/linkstub_cache.cpp)
 if(LINKPY_INJECT_STUBS)
     list(APPEND _audit_sources common/codegen_inject.cpp)
 endif()

@@ -334,14 +334,9 @@ static bool link_check_enabled()
     return env == nullptr || strcmp(env, "0") != 0;
 }
 
-// Every start checks that each stub's Python function exists, cache hit or
-// not: a missing one would fail at its first call, with the program halfway
-// through its work. The load is refused instead, before anything is compiled
-// or cached.
-static void check_linkmap(std::vector<FunLinkEntry> &linkmap)
+// The Python check, in a child process (cpython/pycheck.hpp).
+static linkpy::check::CheckReport check_functions(std::vector<FunLinkEntry> &linkmap)
 {
-    if (linkmap.empty())
-        return;
     // After PYTHONPATH and the interpreter's defaults: `src` as init_py adds
     // it and the init library's directory. Not the working directory: the
     // linkstub's interpreter does not search it.
@@ -356,14 +351,30 @@ static void check_linkmap(std::vector<FunLinkEntry> &linkmap)
     const std::string init_dir = init_lib_dir();
     if (!init_dir.empty())
         extra_path.push_back(init_dir);
+    return linkpy::py::check_functions(linkmap, extra_path);
+}
 
-    const linkpy::py::CheckReport report = linkpy::py::check_functions(linkmap, extra_path);
+// Where to look when the check could not finish.
+static std::string check_hint()
+{
+    return "interpreter " + linkpy::py::check_interpreter()
+           + "; LINKPY_PYTHON names another, LINKPY_CHECK=0 skips the check";
+}
+
+// Every start checks that each stub's function exists, cache hit or not: a
+// missing one would fail at its first call, with the program halfway through
+// its work. The load is refused instead, before anything is compiled or
+// cached.
+static void check_linkmap(std::vector<FunLinkEntry> &linkmap)
+{
+    if (linkmap.empty())
+        return;
+    const linkpy::check::CheckReport report = check_functions(linkmap);
     if (!report.complete)
     {
         std::cerr << report.errors;
-        std::cerr << "linkpy: ERROR: refusing to load libinit.so: the check of its Python "
-                     "functions did not finish (interpreter " << linkpy::py::check_interpreter()
-                  << "; LINKPY_PYTHON names another, LINKPY_CHECK=0 skips the check)" << std::endl;
+        std::cerr << "linkpy: ERROR: refusing to load libinit.so: the check of its " << LANG_NAME
+                  << " functions did not finish (" << check_hint() << ")" << std::endl;
         exit(1);
     }
     if (report.missing.empty())
