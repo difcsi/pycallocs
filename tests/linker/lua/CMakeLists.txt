@@ -19,6 +19,13 @@ add_linkpy_test(struct LANG lua)
 add_linkpy_test(struct_arg LANG lua)
 add_linkpy_test(generated_header LANG lua GENERATE_HEADERS)
 
+# missing_function: the header declares a function the module does not define.
+# With the cache off, the auditor resolves it every run, while the program
+# starts, where it must not throw (glibc bug 30515): main must still run.
+add_linkpy_test(missing_function LANG lua)
+set_property(TEST lua_missing_function APPEND PROPERTY ENVIRONMENT "LINKPY_CACHE_DIR=")
+set_tests_properties(lua_missing_function PROPERTIES PASS_REGULAR_EXPRESSION "Hello from main!")
+
 add_linkpy_typecheck_tests(LANG lua)
 
 # linkstub_pch: the JIT compile loads the Lua flavour's precompiled header

@@ -55,8 +55,12 @@ void close_lua()
     }
 }
 
-void push_module_function(lua_State *L, const std::string &module,
-                          const std::string &function)
+// Push module.function and return true, or leave the stack as it was and
+// return false, with the reason in *why when given. Throws nothing: the
+// auditor resolves functions while the program starts, when an exception
+// cannot be unwound on a glibc without the fix for bug 30515.
+static bool find_module_function(lua_State *L, const std::string &module,
+                                 const std::string &function, std::string *why)
 {
     const int base = lua_gettop(L);
 
@@ -64,10 +68,11 @@ void push_module_function(lua_State *L, const std::string &module,
     lua_pushstring(L, module.c_str());        // [require, "module"]
     if (lua_pcall(L, 1, 1, 0) != LUA_OK)      // -> [errobj] on failure
     {
-        std::string msg = lua_tostring(L, -1) ? lua_tostring(L, -1) : "?";
+        if (why != nullptr)
+            *why = "Failed to require module '" + module + "': "
+                   + (lua_tostring(L, -1) ? lua_tostring(L, -1) : "?");
         lua_settop(L, base);
-        throw std::runtime_error(
-            "Failed to require module '" + module + "': " + msg);
+        return false;
     }
 
     // require returned the module value. Idiomatically a table of functions;
@@ -86,27 +91,28 @@ void push_module_function(lua_State *L, const std::string &module,
 
     if (!lua_isfunction(L, -1))
     {
+        if (why != nullptr)
+            *why = "Function '" + function + "' not found in module '" + module + "'";
         lua_settop(L, base);
-        throw std::runtime_error(
-            "Function '" + function + "' not found in module '" + module + "'");
+        return false;
     }
+    return true;
+}
+
+void push_module_function(lua_State *L, const std::string &module,
+                          const std::string &function)
+{
+    std::string why;
+    if (!find_module_function(L, module, function, &why))
+        throw std::runtime_error(why);
 }
 
 bool function_exists(lua_State *L, const std::string &module,
                      const std::string &function)
 {
     const int base = lua_gettop(L);
-    bool ok = false;
-    try
-    {
-        push_module_function(L, module, function);
-        ok = true;
-    }
-    catch (const std::exception &)
-    {
-        ok = false;
-    }
-    lua_settop(L, base);   // drop the resolved function (or partial state)
+    const bool ok = find_module_function(L, module, function, nullptr);
+    lua_settop(L, base);   // drop the resolved function
     return ok;
 }
 
@@ -115,9 +121,8 @@ bool function_source(lua_State *L, const std::string &module,
 {
     const int base = lua_gettop(L);
     bool ok = false;
-    try
+    if (find_module_function(L, module, function, nullptr))
     {
-        push_module_function(L, module, function);
         lua_Debug ar;
         // '>' takes the function from the stack top.
         if (lua_getinfo(L, ">S", &ar) && ar.source != nullptr && ar.source[0] == '@'
@@ -127,10 +132,6 @@ bool function_source(lua_State *L, const std::string &module,
             line = ar.linedefined;
             ok = true;
         }
-    }
-    catch (const std::exception &)
-    {
-        ok = false;
     }
     lua_settop(L, base);
     return ok;
