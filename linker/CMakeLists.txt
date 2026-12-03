@@ -181,18 +181,24 @@ target_compile_definitions(lualinkchk PRIVATE
 option(LINKPY_INJECT_STUBS
     "DRAFT: emit a descriptor + consteval injector for the linkstub instead of printed trampolines (P3294)" OFF)
 
+# --- linkgen: the linkstub generator the auditors share ----------------------
+add_library(linkgen STATIC common/linkgen.cpp common/hostgen.cpp common/linkmap.cpp common/dwarfmap.cpp common/linkcheck.cpp common/linkstub_cache.cpp)
+target_include_directories(linkgen PUBLIC common)
+target_link_libraries(linkgen PUBLIC ${DW_LIB})
+set_target_properties(linkgen PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 # --- audit.so (LD_AUDIT library) -------------------------------------------
 # No libpython: the link-time check runs the interpreter in a child process
 # (cpython/pycheck.cpp), named by its absolute path (env LINKPY_PYTHON
 # overrides it at runtime).
-set(_audit_sources common/auditor.cpp common/hostgen.cpp cpython/pycheck.cpp common/linkcheck.cpp common/linkmap.cpp common/dwarfmap.cpp common/linkstub_cache.cpp)
+set(_audit_sources common/auditor.cpp cpython/pycheck.cpp)
 if(LINKPY_INJECT_STUBS)
     list(APPEND _audit_sources common/codegen_inject.cpp)
 endif()
 find_program(LINKPY_PYTHON_EXE NAMES "${PYTHON}" NO_CACHE REQUIRED)
 add_library(audit MODULE ${_audit_sources})
 target_include_directories(audit PRIVATE common cpython)
-target_link_libraries(audit PRIVATE ${DW_LIB})
+target_link_libraries(audit PRIVATE linkgen ${DW_LIB})
 target_compile_definitions(audit PRIVATE LINKPY_PYTHON_EXE="${LINKPY_PYTHON_EXE}")
 if(LINKPY_INJECT_STUBS)
     target_compile_definitions(audit PRIVATE LINKPY_INJECT_STUBS)
@@ -208,9 +214,9 @@ target_link_options(audit PRIVATE "LINKER:--build-id")
 # trampoline codegen is identical. Only built when liblua is found.
 if(LUA_FOUND)
     add_library(audit_lua MODULE
-        common/auditor.cpp common/hostgen.cpp lua/luacheck.cpp lua/luacpputils.cpp common/linkcheck.cpp common/linkmap.cpp common/dwarfmap.cpp common/linkstub_cache.cpp)
+        common/auditor.cpp lua/luacheck.cpp lua/luacpputils.cpp)
     target_include_directories(audit_lua PRIVATE common lua)
-    target_link_libraries(audit_lua PRIVATE PkgConfig::LUA ${DW_LIB})
+    target_link_libraries(audit_lua PRIVATE linkgen PkgConfig::LUA ${DW_LIB})
     target_compile_definitions(audit_lua PRIVATE LINKPY_LANG_LUA)
     set_target_properties(audit_lua PROPERTIES
         PREFIX "" OUTPUT_NAME "audit_lua" SUFFIX ".so")

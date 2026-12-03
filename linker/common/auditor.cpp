@@ -31,6 +31,7 @@
 #include <sys/wait.h>
 #include <algorithm>
 #include "hostgen.hpp"
+#include "linkgen.hpp"
 #ifdef LINKPY_INJECT_STUBS
 #include "codegen_inject.hpp" // DRAFT P3294 token-injection codegen back end
 #endif
@@ -38,30 +39,17 @@
 #define TEMPLATE_DEFAULT_PATH "./template.cpp"
 
 #ifdef LINKPY_LANG_LUA
-[[maybe_unused]] static const char *LANG_NAME = "Lua";
-// Namespace qualifier gen_code emits before run_function[_void], selecting the
-// callee-language marshaller in the (possibly two-marshaller) linkstub TU.
-static const char *CALLEE_NS = "linkpy::lua";
+static const linkpy::gen::Callee CALLEE = linkpy::gen::Callee::Lua;
 #else
-[[maybe_unused]] static const char *LANG_NAME = "Python";
-static const char *CALLEE_NS = "linkpy::py";
+static const linkpy::gen::Callee CALLEE = linkpy::gen::Callee::Python;
 #endif
-
-// The stub decl-file language marker this auditor's callee corresponds to
-// (FunLinkEntry::lang values are "py"/"lua"/"").
-#ifdef LINKPY_LANG_LUA
-static const char *CALLEE_LANG = "lua";
-#else
-static const char *CALLEE_LANG = "py";
-#endif
+[[maybe_unused]] static const char *LANG_NAME = linkpy::gen::lang_name(CALLEE);
 
 // Host language of the audited process (env LINKPY_HOST_LANG): who *calls* the
 // foreign functions. Default "c" keeps today's plain extern "C" surface;
-// "python"/"lua" additionally make process_lmap emit host-language bindings
+// "python"/"lua" additionally make generate() emit host-language bindings
 // (wrapper functions + module registration) into the linkstub so the host VM
 // can call the callee VM through the C-struct ABI pivot.
-enum class HostLang { C, Python, Lua };
-
 // Opt-in for by-reference CROSS-language arguments (env LINKPY_CROSS_BYREF):
 // pointer parameters cross as proxy handoffs -- the host wrapper extracts the
 // raw address from the host VM's proxy, and the callee marshaller re-proxies
@@ -73,15 +61,15 @@ static bool cross_byref_enabled()
     return env != NULL && *env != '\0' && strcmp(env, "0") != 0;
 }
 
-static HostLang host_lang()
+static linkpy::gen::Host host_lang()
 {
     const char *env = linkpy_getenv("LINKPY_HOST_LANG");
     if (env == NULL || *env == '\0' || strcmp(env, "c") == 0)
-        return HostLang::C;
+        return linkpy::gen::Host::C;
     if (strcmp(env, "python") == 0)
-        return HostLang::Python;
+        return linkpy::gen::Host::Python;
     if (strcmp(env, "lua") == 0)
-        return HostLang::Lua;
+        return linkpy::gen::Host::Lua;
     std::cerr << "linkpy: ERROR: unknown LINKPY_HOST_LANG '" << env
               << "' (expected c, python or lua)" << std::endl;
     // Controlled fatal diagnostics exit() rather than abort(): the exit code is
@@ -140,104 +128,15 @@ static const std::string &linkstub_workdir()
     return g_workdir;
 }
 
-// `s` as a C string literal, quotes included.
-static std::string c_string_literal(const std::string &s)
-{
-    std::string lit = "\"";
-    for (char c : s)
-    {
-        if (c == '"' || c == '\\')
-            lit += '\\';
-        lit += c;
-    }
-    return lit + '"';
-}
-
-// Emit one trampoline. `first_line` is the line of the output file it starts
-// on and `stub_file` the name the linkstub is compiled under: a DEBUG build of
-// the linkstub attributes the run_function call to the callee's definition
-// (FunLinkEntry::source_file/source_line) with #line, then hands the lines
-// after it back to the linkstub.
-void gen_code(std::ostream &out, const FunLinkEntry &fun, std::size_t first_line,
-              const std::string &stub_file)
-{
-    const std::size_t paramc = fun.params.size();
-
-    // The trampoline forwards to run_function<T> (or run_function_void for void)
-    // with its call-site record: one static per trampoline holding the module
-    // and function names it was generated with, which the marshaller fills
-    // with what it needs to resolve the callable cheaply on every call.
-    // Build the call expression in a single buffer, appending in place.
-    std::string call;
-    auto it = std::back_inserter(call);
-    if (fun.return_type == "void")
-        std::format_to(it, R"({}::run_function_void(site, {})", CALLEE_NS, paramc);
-    else
-        std::format_to(it, R"(return {}::run_function<{}>(site, {})", CALLEE_NS, fun.return_type, paramc);
-    if (paramc > 0)
-        std::format_to(it, ", {}", fun.params_args());
-    call += ')';
-
-    std::string text = std::format(R"(extern "C" {} {}({})
-{{
-#ifdef DEBUG
-    printf("Hello from {}!\n");
-#endif
-    static {}::CallSite site{{"{}", "{}"}};
-)",
-                                   fun.return_type, fun.name, fun.params_decl(), fun.name,
-                                   CALLEE_NS, fun.module_name, fun.name);
-    if (!fun.source_file.empty() && fun.source_line > 0)
-    {
-        // The call is written twice so the #line directly precedes it: a
-        // directive numbers the line after it. The second #line numbers the
-        // #else line with its own line number in this file.
-        std::format_to(std::back_inserter(text), "#ifdef DEBUG\n#line {} {}\n    {};\n",
-                       fun.source_line, c_string_literal(fun.source_file), call);
-        const std::size_t else_line = first_line + std::ranges::count(text, '\n') + 1;
-        std::format_to(std::back_inserter(text), "#line {} {}\n#else\n    {};\n#endif\n",
-                       else_line, c_string_literal(stub_file), call);
-    }
-    else
-        std::format_to(std::back_inserter(text), "    {};\n", call);
-    text += "}\n\n";
-    out << text;
-}
-
 int compile_stubs()
 {
     const char *build_cmd = linkpy_getenv("LINKSTUB_BUILD_CMD");
-    std::string command = "cd '" + linkstub_workdir() + "' && ";
-    command += (build_cmd != NULL) ? build_cmd : "make liblinkstub";
-
-    // Quiet by default: the compiler's chatter goes away, its diagnostics
-    // (stderr) stay, because a failed JIT compile must be explainable.
-#ifndef DEBUG
-    command += " >/dev/null";
+#ifdef DEBUG
+    const bool quiet = false;
+#else
+    const bool quiet = true;
 #endif
-
-    // The build command shells out to a compiler, which must see neither the
-    // auditor (LD_AUDIT) nor a liballocs LD_PRELOAD (its syscall trapping
-    // crashes cc1plus): the child gets the captured environment without them.
-    std::vector<std::string> env = linkpy_child_environment({"LD_AUDIT", "LD_DEBUG", "LD_PRELOAD"});
-    std::vector<char *> envp;
-    for (auto &entry : env)
-        envp.push_back(entry.data());
-    envp.push_back(nullptr);
-
-    pid_t pid = fork();
-    if (pid < 0)
-        return -1;
-    if (pid == 0)
-    {
-        const char *argv[] = {"/bin/sh", "-c", command.c_str(), nullptr};
-        execve("/bin/sh", const_cast<char **>(argv), envp.data());
-        _exit(127);
-    }
-    int status = 0;
-    if (waitpid(pid, &status, 0) < 0)
-        return -1;
-    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    return linkpy::gen::run_build_command(linkstub_workdir(), build_cmd != NULL ? build_cmd : "make liblinkstub", quiet);
 }
 
 // The directory holding the stub init library (INIT_DWARF_PATH names it), or
@@ -247,33 +146,16 @@ static std::string init_lib_dir()
     const char *dwarf_path = linkpy_getenv("INIT_DWARF_PATH");
     if (dwarf_path == NULL)
         return "";
-    std::error_code ec;
-    std::filesystem::path p = std::filesystem::absolute(dwarf_path, ec);
-    if (ec)
-        return "";
-    return p.parent_path().string();
+    return linkpy::gen::init_lib_dir(dwarf_path);
 }
 
 // Build the link map from the DWARF embedded in the stub init library, whose
 // path is supplied via INIT_DWARF_PATH (set by the build harness, mirroring
-// TEMPLATE_PATH / LINKSTUB_BUILD_CMD). DWARF is the sole source of types; the
-// former signatures.lmap text fallback has been removed.
+// TEMPLATE_PATH / LINKSTUB_BUILD_CMD).
 std::vector<FunLinkEntry> load_linkmap()
 {
-    std::vector<FunLinkEntry> linkmap;
-
     const char *dwarf_path = linkpy_getenv("INIT_DWARF_PATH");
-    std::error_code ec;
-    if (dwarf_path != NULL && std::filesystem::exists(dwarf_path, ec))
-    {
-        linkmap = load_dwarf_map(dwarf_path);
-#ifdef DEBUG
-        std::cout << "Loaded " << linkmap.size()
-                  << " function(s) from DWARF in " << dwarf_path << std::endl;
-#endif
-    }
-
-    return linkmap;
+    return linkpy::gen::load_linkmap(dwarf_path != NULL ? dwarf_path : "");
 }
 
 // The link-time check, on unless LINKPY_CHECK=0: a host that makes its modules
@@ -336,29 +218,10 @@ static void check_linkmap(std::vector<FunLinkEntry> &linkmap)
     if (linkmap.empty())
         return;
     const linkpy::check::CheckReport report = check_functions(linkmap);
-    if (!report.complete)
-    {
-        std::cerr << report.errors;
-        std::cerr << "linkpy: ERROR: refusing to load libinit.so: the check of its " << LANG_NAME
-                  << " functions did not finish (" << check_hint() << ")" << std::endl;
-        exit(1);
-    }
-    if (report.missing.empty())
+    const std::string failure = linkpy::gen::check_failure(report, linkmap, CALLEE, check_hint());
+    if (failure.empty())
         return;
-    for (const auto &[index, why] : report.missing)
-    {
-        const FunLinkEntry &entry = linkmap[index];
-        std::cerr << "linkpy: ERROR: " << entry.module_name << "." << entry.name;
-        if (!entry.decl_file.empty())
-            std::cerr << " (stub " << entry.decl_file << ":" << entry.decl_line << ")";
-        std::cerr << ": " << why << std::endl;
-    }
-    std::cerr << "linkpy: module search path:";
-    for (const auto &dir : report.search_path)
-        std::cerr << " " << dir;
-    std::cerr << std::endl;
-    std::cerr << "linkpy: ERROR: refusing to load libinit.so: " << report.missing.size() << " of "
-              << linkmap.size() << " " << LANG_NAME << " function(s) missing" << std::endl;
+    std::cerr << failure;
     exit(1);
 }
 
@@ -374,139 +237,47 @@ void process_lmap(const std::vector<FunLinkEntry> &linkmap, const std::string &p
     }
 #endif
 
-    // The linkstub is single-callee-language: every DWARF entry must carry this
-    // auditor's marker. A mixed init library would need per-entry marshaller
-    // dispatch, which v1 does not generate.
-    for (const auto &entry : linkmap)
-    {
-        if (!entry.lang.empty() && entry.lang != CALLEE_LANG)
-        {
-            std::cerr << "linkpy: ERROR: " << entry.module_name << "." << entry.name
-                      << " comes from a ." << entry.lang << ". stub but this auditor embeds "
-                      << LANG_NAME << "; mixed-language init libraries are not supported"
-                      << std::endl;
-            exit(1);
-        }
-    }
-
-    const HostLang host = host_lang();
-    if (host != HostLang::C)
-    {
-#ifdef LINKPY_LANG_LUA
-        const bool same_lang = (host == HostLang::Lua);
-#else
-        const bool same_lang = (host == HostLang::Python);
-#endif
-        if (same_lang)
-        {
-            std::cerr << "linkpy: ERROR: LINKPY_HOST_LANG matches the callee language ("
-                      << LANG_NAME << "); a same-language linkstub would alias two "
-                         "interpreters in one process" << std::endl;
-            exit(1);
-        }
-        // Default crossing is by value only (pointer params reject); with
-        // LINKPY_CROSS_BYREF pointer params cross as proxy handoffs instead.
-        // Reject offending signatures up front -- all of them, so the user
-        // sees the full list before the exit.
-        const bool allow_byref = cross_byref_enabled();
-        bool rejected = false;
-        for (const auto &entry : linkmap)
-        {
-            std::string reason = cross_reject_reason(entry, allow_byref);
-            if (!reason.empty())
-            {
-                std::cerr << "linkpy: ERROR: cross-language call "
-                          << entry.module_name << "." << entry.name << ": " << reason
-                          << "; by-reference does not cross language boundaries (v1) -- "
-                             "only scalars, char* strings and by-value structs may cross"
-                          << std::endl;
-                rejected = true;
-            }
-        }
-        if (rejected)
-            exit(1);
-    }
-
-    // The trampolines name struct types by value (e.g. `struct Point`), so their
-    // definitions must precede them. Recover them from the same stub-library
-    // DWARF the link map came from.
-    std::vector<StructDef> structs;
+    linkpy::gen::Options opts{.callee = CALLEE};
+    opts.host = host_lang();
+    opts.cross_byref = cross_byref_enabled();
     const char *dwarf_path = linkpy_getenv("INIT_DWARF_PATH");
-    std::error_code ec;
-    if (dwarf_path != NULL && std::filesystem::exists(dwarf_path, ec))
-        structs = load_dwarf_structs(dwarf_path);
+    if (dwarf_path != NULL)
+        opts.dwarf_path = dwarf_path;
+    opts.template_path = templatepath;
+    const char *host_template = linkpy_getenv("HOST_TEMPLATE_PATH");
+    if (host_template != NULL)
+        opts.host_template_path = host_template;
+    opts.init_dir_path = init_lib_dir();
 
 #ifdef LINKPY_INJECT_STUBS
     // DRAFT alternative: emit a compile-time descriptor + a single consteval
     // block; linkpy::inject_stubs() expands it into the struct definitions and
     // trampolines via P3294 token-sequence injection at linkstub's compile time,
-    // replacing the printed-source codegen below. Downstream is identical.
-    if (host != HostLang::C)
+    // replacing the printed-source codegen. Downstream is identical.
+    const std::string bad = linkpy::gen::validate(linkmap, opts);
+    if (!bad.empty())
+    {
+        std::cerr << bad;
+        exit(1);
+    }
+    if (opts.host != linkpy::gen::Host::C)
     {
         std::cerr << "linkpy: ERROR: LINKPY_INJECT_STUBS does not support "
                      "host-language bindings (LINKPY_HOST_LANG != c)" << std::endl;
         exit(1);
     }
-    (void) gen_code; // unused on this path
+    std::vector<StructDef> structs;
+    std::error_code ec;
+    if (dwarf_path != NULL && std::filesystem::exists(dwarf_path, ec))
+        structs = load_dwarf_structs(dwarf_path);
     write_linkstub_injected(templatepath, outpath, linkmap, structs);
 #else
-    std::ifstream in(templatepath);
-    // Built in memory, so each trampoline knows the line it starts on.
-    std::ostringstream out;
-    // The stub library's directory is on the embedded interpreter's module
-    // search path (like `src`): an installed language module keeps its
-    // scripting half next to its init library, with no PYTHONPATH to set.
-    const std::string init_dir = init_lib_dir();
-    if (!init_dir.empty())
-        out << "#define LINKPY_INIT_LIB_DIR \"" << init_dir << "\"\n";
-    out << in.rdbuf();
-    in.close();
-    out << std::endl;
-
-    // When the host is a VM, splice in the host-language prologue right after
-    // the callee template, so both marshallers are in scope before any
-    // generated code. The prologue must not start a VM or define constructors
-    // (see template_host_py.cpp / template_host_lua.cpp).
-    if (host != HostLang::C)
+    const std::string failure = linkpy::gen::generate(linkmap, opts, outpath);
+    if (!failure.empty())
     {
-        const char *host_template = linkpy_getenv("HOST_TEMPLATE_PATH");
-        if (host_template == NULL || !std::filesystem::exists(host_template, ec))
-        {
-            std::cerr << "linkpy: ERROR: LINKPY_HOST_LANG is set but "
-                         "HOST_TEMPLATE_PATH does not name a readable file"
-                      << std::endl;
-            exit(1);
-        }
-        std::ifstream hin(host_template);
-        out << hin.rdbuf();
-        out << std::endl;
+        std::cerr << failure;
+        exit(1);
     }
-
-    // Emit the recovered struct definitions ahead of the generated trampolines.
-    for (const auto &sd : structs)
-    {
-        out << "struct " << sd.name << "\n{\n";
-        for (const auto &field : sd.fields)
-            out << "    " << field.first << ' ' << field.second << ";\n";
-        out << "};\n\n";
-    }
-
-    // The name the build command compiles the linkstub under (it runs in the
-    // work directory), for the #line directives that hand lines back to it.
-    const std::string stub_file = std::filesystem::path(outpath).filename().string();
-    for (const auto &entry : linkmap)
-    {
-        gen_code(out, entry, 1 + std::ranges::count(out.view(), '\n'), stub_file);
-    }
-
-    // Host-language wrappers + registration come last: they call the extern
-    // "C" trampolines above by name.
-    if (host == HostLang::Python)
-        gen_host_python(out, linkmap);
-    else if (host == HostLang::Lua)
-        gen_host_lua(out, linkmap);
-
-    std::ofstream(outpath) << out.view();
 #endif
 }
 

@@ -1,0 +1,309 @@
+#include <unistd.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <format>
+#include <iterator>
+#include <sstream>
+#include <vector>
+#include "linkgen.hpp"
+#include "dwarfmap.hpp"
+#include "hostgen.hpp"
+#include "linkstub_cache.hpp"
+#ifdef DEBUG
+#include <iostream>
+#endif
+
+namespace linkpy::gen {
+
+const char *lang_name(Callee c) { return c == Callee::Lua ? "Lua" : "Python"; }
+// Namespace qualifier gen_code emits before run_function[_void], selecting the
+// callee-language marshaller in the (possibly two-marshaller) linkstub TU.
+const char *callee_ns(Callee c) { return c == Callee::Lua ? "linkpy::lua" : "linkpy::py"; }
+const char *callee_marker(Callee c) { return c == Callee::Lua ? "lua" : "py"; }
+
+// `s` as a C string literal, quotes included.
+static std::string c_string_literal(const std::string &s)
+{
+    std::string lit = "\"";
+    for (char c : s)
+    {
+        if (c == '"' || c == '\\')
+            lit += '\\';
+        lit += c;
+    }
+    return lit + '"';
+}
+
+// Emit one trampoline. `first_line` is the line of the output file it starts
+// on and `stub_file` the name the linkstub is compiled under: a DEBUG build of
+// the linkstub attributes the run_function call to the callee's definition
+// (FunLinkEntry::source_file/source_line) with #line, then hands the lines
+// after it back to the linkstub.
+static void gen_code(std::ostream &out, const FunLinkEntry &fun, std::size_t first_line,
+                     const std::string &stub_file, const char *CALLEE_NS)
+{
+    const std::size_t paramc = fun.params.size();
+
+    // The trampoline forwards to run_function<T> (or run_function_void for void)
+    // with its call-site record: one static per trampoline holding the module
+    // and function names it was generated with, which the marshaller fills
+    // with what it needs to resolve the callable cheaply on every call.
+    // Build the call expression in a single buffer, appending in place.
+    std::string call;
+    auto it = std::back_inserter(call);
+    if (fun.return_type == "void")
+        std::format_to(it, R"({}::run_function_void(site, {})", CALLEE_NS, paramc);
+    else
+        std::format_to(it, R"(return {}::run_function<{}>(site, {})", CALLEE_NS, fun.return_type, paramc);
+    if (paramc > 0)
+        std::format_to(it, ", {}", fun.params_args());
+    call += ')';
+
+    std::string text = std::format(R"(extern "C" {} {}({})
+{{
+#ifdef DEBUG
+    printf("Hello from {}!\n");
+#endif
+    static {}::CallSite site{{"{}", "{}"}};
+)",
+                                   fun.return_type, fun.name, fun.params_decl(), fun.name,
+                                   CALLEE_NS, fun.module_name, fun.name);
+    if (!fun.source_file.empty() && fun.source_line > 0)
+    {
+        // The call is written twice so the #line directly precedes it: a
+        // directive numbers the line after it. The second #line numbers the
+        // #else line with its own line number in this file.
+        std::format_to(std::back_inserter(text), "#ifdef DEBUG\n#line {} {}\n    {};\n",
+                       fun.source_line, c_string_literal(fun.source_file), call);
+        const std::size_t else_line = first_line + std::ranges::count(text, '\n') + 1;
+        std::format_to(std::back_inserter(text), "#line {} {}\n#else\n    {};\n#endif\n",
+                       else_line, c_string_literal(stub_file), call);
+    }
+    else
+        std::format_to(std::back_inserter(text), "    {};\n", call);
+    text += "}\n\n";
+    out << text;
+}
+
+std::string init_lib_dir(const std::string &dwarf_path)
+{
+    std::error_code ec;
+    std::filesystem::path p = std::filesystem::absolute(dwarf_path, ec);
+    if (ec)
+        return "";
+    return p.parent_path().string();
+}
+
+// Build the link map from the DWARF embedded in the stub init library. DWARF
+// is the sole source of types; the former signatures.lmap text fallback has
+// been removed.
+std::vector<FunLinkEntry> load_linkmap(const std::string &dwarf_path)
+{
+    std::vector<FunLinkEntry> linkmap;
+
+    std::error_code ec;
+    if (!dwarf_path.empty() && std::filesystem::exists(dwarf_path, ec))
+    {
+        linkmap = load_dwarf_map(dwarf_path);
+#ifdef DEBUG
+        std::cout << "Loaded " << linkmap.size()
+                  << " function(s) from DWARF in " << dwarf_path << std::endl;
+#endif
+    }
+
+    return linkmap;
+}
+
+std::string check_failure(const check::CheckReport &report, const std::vector<FunLinkEntry> &linkmap,
+                          Callee callee, const std::string &hint)
+{
+    std::ostringstream err;
+    if (!report.complete)
+    {
+        err << report.errors;
+        err << "linkpy: ERROR: refusing to load libinit.so: the check of its " << lang_name(callee)
+            << " functions did not finish (" << hint << ")" << std::endl;
+        return err.str();
+    }
+    if (report.missing.empty())
+        return "";
+    for (const auto &[index, why] : report.missing)
+    {
+        const FunLinkEntry &entry = linkmap[index];
+        err << "linkpy: ERROR: " << entry.module_name << "." << entry.name;
+        if (!entry.decl_file.empty())
+            err << " (stub " << entry.decl_file << ":" << entry.decl_line << ")";
+        err << ": " << why << std::endl;
+    }
+    err << "linkpy: module search path:";
+    for (const auto &dir : report.search_path)
+        err << " " << dir;
+    err << std::endl;
+    err << "linkpy: ERROR: refusing to load libinit.so: " << report.missing.size() << " of "
+        << linkmap.size() << " " << lang_name(callee) << " function(s) missing" << std::endl;
+    return err.str();
+}
+
+std::string validate(const std::vector<FunLinkEntry> &linkmap, const Options &opts)
+{
+    std::ostringstream err;
+    const char *LANG_NAME = lang_name(opts.callee);
+
+    // The linkstub is single-callee-language: every DWARF entry must carry this
+    // callee's marker. A mixed init library would need per-entry marshaller
+    // dispatch, which v1 does not generate.
+    for (const auto &entry : linkmap)
+    {
+        if (!entry.lang.empty() && entry.lang != callee_marker(opts.callee))
+        {
+            err << "linkpy: ERROR: " << entry.module_name << "." << entry.name
+                << " comes from a ." << entry.lang << ". stub but this auditor embeds "
+                << LANG_NAME << "; mixed-language init libraries are not supported"
+                << std::endl;
+            return err.str();
+        }
+    }
+
+    if (opts.host != Host::C)
+    {
+        const bool same_lang = (opts.host == Host::Lua) == (opts.callee == Callee::Lua);
+        if (same_lang)
+        {
+            err << "linkpy: ERROR: LINKPY_HOST_LANG matches the callee language ("
+                << LANG_NAME << "); a same-language linkstub would alias two "
+                   "interpreters in one process" << std::endl;
+            return err.str();
+        }
+        // Default crossing is by value only (pointer params reject); with
+        // cross_byref pointer params cross as proxy handoffs instead.
+        // Reject offending signatures up front -- all of them, so the user
+        // sees the full list before the exit.
+        bool rejected = false;
+        for (const auto &entry : linkmap)
+        {
+            std::string reason = cross_reject_reason(entry, opts.cross_byref);
+            if (!reason.empty())
+            {
+                err << "linkpy: ERROR: cross-language call "
+                    << entry.module_name << "." << entry.name << ": " << reason
+                    << "; by-reference does not cross language boundaries (v1) -- "
+                       "only scalars, char* strings and by-value structs may cross"
+                    << std::endl;
+                rejected = true;
+            }
+        }
+        if (rejected)
+            return err.str();
+    }
+    return "";
+}
+
+std::string generate(const std::vector<FunLinkEntry> &linkmap, const Options &opts,
+                     const std::string &outpath)
+{
+    std::string bad = validate(linkmap, opts);
+    if (!bad.empty())
+        return bad;
+
+    // The trampolines name struct types by value (e.g. `struct Point`), so their
+    // definitions must precede them. Recover them from the same stub-library
+    // DWARF the link map came from.
+    std::vector<StructDef> structs;
+    std::error_code ec;
+    if (!opts.dwarf_path.empty() && std::filesystem::exists(opts.dwarf_path, ec))
+        structs = load_dwarf_structs(opts.dwarf_path);
+
+    if (opts.init_dir == InitDir::Runtime)
+        return "linkpy: ERROR: runtime init directory not supported yet\n";
+
+    std::ifstream in(opts.template_path);
+    // Built in memory, so each trampoline knows the line it starts on.
+    std::ostringstream out;
+    // The stub library's directory is on the embedded interpreter's module
+    // search path (like `src`): an installed language module keeps its
+    // scripting half next to its init library, with no PYTHONPATH to set.
+    if (opts.init_dir == InitDir::Fixed && !opts.init_dir_path.empty())
+        out << "#define LINKPY_INIT_LIB_DIR \"" << opts.init_dir_path << "\"\n";
+    out << in.rdbuf();
+    in.close();
+    out << std::endl;
+
+    // When the host is a VM, splice in the host-language prologue right after
+    // the callee template, so both marshallers are in scope before any
+    // generated code. The prologue must not start a VM or define constructors
+    // (see template_host_py.cpp / template_host_lua.cpp).
+    if (opts.host != Host::C)
+    {
+        if (opts.host_template_path.empty() || !std::filesystem::exists(opts.host_template_path, ec))
+            return "linkpy: ERROR: LINKPY_HOST_LANG is set but "
+                   "HOST_TEMPLATE_PATH does not name a readable file\n";
+        std::ifstream hin(opts.host_template_path);
+        out << hin.rdbuf();
+        out << std::endl;
+    }
+
+    // Emit the recovered struct definitions ahead of the generated trampolines.
+    for (const auto &sd : structs)
+    {
+        out << "struct " << sd.name << "\n{\n";
+        for (const auto &field : sd.fields)
+            out << "    " << field.first << ' ' << field.second << ";\n";
+        out << "};\n\n";
+    }
+
+    // The name the build command compiles the linkstub under (it runs in the
+    // work directory), for the #line directives that hand lines back to it.
+    const std::string stub_file = std::filesystem::path(outpath).filename().string();
+    for (const auto &entry : linkmap)
+    {
+        gen_code(out, entry, 1 + std::ranges::count(out.view(), '\n'), stub_file, callee_ns(opts.callee));
+    }
+
+    // Host-language wrappers + registration come last: they call the extern
+    // "C" trampolines above by name.
+    if (opts.host == Host::Python)
+        gen_host_python(out, linkmap);
+    else if (opts.host == Host::Lua)
+        gen_host_lua(out, linkmap);
+
+    std::ofstream(outpath) << out.view();
+    return "";
+}
+
+int run_build_command(const std::string &workdir, const std::string &build, bool quiet)
+{
+    std::string command = "cd '" + workdir + "' && " + build;
+
+    // Quiet: the compiler's chatter goes away, its diagnostics (stderr) stay,
+    // because a failed JIT compile must be explainable.
+    if (quiet)
+        command += " >/dev/null";
+
+    // The build command shells out to a compiler, which must see neither the
+    // auditor (LD_AUDIT) nor a liballocs LD_PRELOAD (its syscall trapping
+    // crashes cc1plus): the child gets the captured environment without them.
+    std::vector<std::string> env = linkpy_child_environment({"LD_AUDIT", "LD_DEBUG", "LD_PRELOAD"});
+    std::vector<char *> envp;
+    for (auto &entry : env)
+        envp.push_back(entry.data());
+    envp.push_back(nullptr);
+
+    pid_t pid = fork();
+    if (pid < 0)
+        return -1;
+    if (pid == 0)
+    {
+        const char *argv[] = {"/bin/sh", "-c", command.c_str(), nullptr};
+        execve("/bin/sh", const_cast<char **>(argv), envp.data());
+        _exit(127);
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0)
+        return -1;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+} // namespace linkpy::gen
