@@ -11,13 +11,13 @@
 //             [--init-dir runtime|<dir>] [--check-path <dir>]... [--no-check]
 //             [--keep-source <file>]
 //
-// The linkstub searches the output's directory for modules, as it searches the
-// stub library's under the auditor. Not supported yet: a Lua callee, a VM
-// host, another init directory, and the link-time check (--no-check is all
-// there is).
+// The linkstub searches for modules the directory it is loaded from, found at
+// run time (--init-dir runtime), as it searches the stub library's under the
+// auditor; --init-dir <dir> bakes in <dir> instead. Not supported yet: a Lua
+// callee, a VM host and the link-time check (--no-check is all there is).
 //
 // Exit 0 when the library is written, 1 when it could not be generated or
-// built (nothing is left at -o then), 2 on a usage error.
+// built, 2 on a usage error (nothing is left at -o then, but for a missing -o).
 
 #include <unistd.h>
 #include <cerrno>
@@ -52,6 +52,14 @@ static int unsupported(const std::string &flag)
     return 2;
 }
 
+// Whichever way a run fails, there is no file at -o.
+static void remove_output(const std::string &out)
+{
+    std::error_code ec;
+    if (!out.empty())
+        fs::remove(out, ec);
+}
+
 // A fresh directory under $TMPDIR (or /tmp), "" when none could be made.
 static std::string make_workdir()
 {
@@ -78,7 +86,7 @@ static std::string install(const std::string &built, const std::string &out)
     std::string err;
     if (!fs::copy_file(built, tmp, fs::copy_options::overwrite_existing, ec))
         err = tmp + ": " + ec.message();
-    else if (fs::permissions(tmp, fs::status(built).permissions(), ec); ec)
+    else if (fs::permissions(tmp, fs::status(built, ec).permissions(), ec); ec)
         err = tmp + ": " + ec.message();
     else if (rename(tmp.c_str(), out.c_str()) != 0)
         err = out + ": " + strerror(errno);
@@ -109,7 +117,7 @@ static int build(const std::vector<FunLinkEntry> &linkmap, const gen::Options &o
     // The program's DT_NEEDED and dlopen calls name libinit.so.
     if (gen::run_build_command(work, build_cmd + " -Wl,-soname,libinit.so", /*quiet=*/true) != 0)
     {
-        std::cerr << "linkpy: ERROR: failed to compile the linkstub\n";
+        std::cerr << "linkpy: failed to compile the linkstub\n";
         return 1;
     }
     const std::string err = install(work + "/liblinkstub.so", out);
@@ -127,41 +135,47 @@ int main(int argc, char **argv)
     // from this snapshot, as the auditor's does.
     linkpy_capture_environment(environ);
 
-    std::string callee, init, tmpl, build_cmd, out, keep_source;
+    std::string callee, init, tmpl, build_cmd, out, keep_source, init_dir = "runtime";
+    // A usage error removes the library at -o too, wherever -o stands.
+    for (int i = 1; i + 1 < argc; i++)
+        if (std::string(argv[i]) == "-o")
+            out = argv[i + 1];
+    const auto bail = [&](int status) { remove_output(out); return status; };
     for (int i = 1; i < argc; i++)
     {
         const std::string arg = argv[i];
         if (arg == "--no-check")
             continue; // nothing is checked yet
         if (arg == "--cross-byref")
-            return unsupported(arg);
+            return bail(unsupported(arg));
         std::string *val = arg == "--callee"        ? &callee
                          : arg == "--init"          ? &init
                          : arg == "--template"      ? &tmpl
                          : arg == "--build-cmd"     ? &build_cmd
                          : arg == "-o"              ? &out
                          : arg == "--keep-source"   ? &keep_source
+                         : arg == "--init-dir"      ? &init_dir
                                                     : nullptr;
         if (val == nullptr)
         {
-            if (arg == "--host" || arg == "--host-template" || arg == "--init-dir" || arg == "--check-path")
-                return unsupported(arg);
-            return usage("unknown option " + arg);
+            if (arg == "--host" || arg == "--host-template" || arg == "--check-path")
+                return bail(unsupported(arg));
+            return bail(usage("unknown option " + arg));
         }
         if (++i == argc)
-            return usage(arg + " needs a value");
+            return bail(usage(arg + " needs a value"));
         *val = argv[i];
     }
     if (callee == "lua")
-        return unsupported("--callee lua");
+        return bail(unsupported("--callee lua"));
     if (callee != "python")
-        return usage("--callee must be python or lua");
+        return bail(usage("--callee must be python or lua"));
     if (init.empty() || tmpl.empty() || build_cmd.empty() || out.empty())
-        return usage("--init, --template, --build-cmd and -o are required");
+        return bail(usage("--init, --template, --build-cmd and -o are required"));
 
     // A library already at -o goes first: after a failure there is none.
+    remove_output(out);
     std::error_code ec;
-    fs::remove(out, ec);
 
     const std::vector<FunLinkEntry> linkmap = gen::load_linkmap(init);
     if (linkmap.empty())
@@ -173,8 +187,10 @@ int main(int argc, char **argv)
     gen::Options opts{.callee = gen::Callee::Python};
     opts.dwarf_path = init;
     opts.template_path = tmpl;
-    opts.init_dir = gen::InitDir::Fixed;
-    opts.init_dir_path = fs::absolute(out, ec).lexically_normal().parent_path().string();
+    // Runtime: the build-time directory is what the linkstub falls back to.
+    opts.init_dir_path = fs::absolute(init_dir == "runtime" ? fs::path(out).parent_path() : fs::path(init_dir), ec)
+                             .lexically_normal().string();
+    opts.init_dir = init_dir == "runtime" ? gen::InitDir::Runtime : gen::InitDir::Fixed;
 
     const std::string work = make_workdir();
     if (work.empty())

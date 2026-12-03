@@ -216,9 +216,6 @@ std::string generate(const std::vector<FunLinkEntry> &linkmap, const Options &op
     if (!opts.dwarf_path.empty() && std::filesystem::exists(opts.dwarf_path, ec))
         structs = load_dwarf_structs(opts.dwarf_path);
 
-    if (opts.init_dir == InitDir::Runtime)
-        return "linkpy: ERROR: runtime init directory not supported yet\n";
-
     std::ifstream in(opts.template_path);
     // Built in memory, so each trampoline knows the line it starts on.
     std::ostringstream out;
@@ -226,7 +223,36 @@ std::string generate(const std::vector<FunLinkEntry> &linkmap, const Options &op
     // search path (like `src`): an installed language module keeps its
     // scripting half next to its init library, with no PYTHONPATH to set.
     if (opts.init_dir == InitDir::Fixed && !opts.init_dir_path.empty())
-        out << "#define LINKPY_INIT_LIB_DIR \"" << opts.init_dir_path << "\"\n";
+        out << "#define LINKPY_INIT_LIB_DIR " << c_string_literal(opts.init_dir_path) << "\n";
+    // Found at run time: the directory of the loaded linkstub, wherever it was
+    // installed, computed at the first use (the first call, in the templates).
+    // When it cannot be found, the directory it was built in (init_dir_path).
+    else if (opts.init_dir == InitDir::Runtime)
+        out << "#include <dlfcn.h>\n#include <limits.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string>\n"
+               "static const char *linkpy_init_lib_dir()\n{\n"
+               "    static const std::string dir = []() -> std::string {\n"
+               "        const char *built = " << c_string_literal(opts.init_dir_path) << R"cc(;
+        Dl_info info;
+        if (dladdr((void *) &linkpy_init_lib_dir, &info) == 0 || info.dli_fname == nullptr)
+        {
+            fprintf(stderr, "linkpy: WARNING: dladdr failed for the linkstub; searching %s for modules\n", built);
+            return built;
+        }
+        std::string d = info.dli_fname;
+        const std::size_t slash = d.rfind('/');
+        d = slash == std::string::npos ? "." : slash == 0 ? "/" : d.substr(0, slash);
+        char real[PATH_MAX];
+        if (realpath(d.c_str(), real) == nullptr)
+        {
+            fprintf(stderr, "linkpy: WARNING: cannot resolve the linkstub's directory %s; searching %s for modules\n", d.c_str(), built);
+            return built;
+        }
+        return real;
+    }();
+    return dir.c_str();
+}
+#define LINKPY_INIT_LIB_DIR linkpy_init_lib_dir()
+)cc";
     out << in.rdbuf();
     in.close();
     out << std::endl;

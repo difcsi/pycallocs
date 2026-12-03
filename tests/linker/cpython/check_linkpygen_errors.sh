@@ -5,6 +5,10 @@
 #                    build: exit 1, and nothing written at -o.
 #   compile_failure  a failed compile leaves no file at -o, not even the one
 #                    that was there before.
+#   usage_error      a usage error is exit 2 with its message, and leaves no
+#                    file at -o.
+#   keep_source      --keep-source writes the generated source.
+#   workdir_clean    the work directory under TMPDIR is gone afterwards.
 #   output_space     an output directory with a space in its name; the
 #                    library carries the init library's soname.
 set -e
@@ -36,6 +40,27 @@ compile_failure)
     printf 'exit status: %s\n' "$status"
     [ "$status" -eq 1 ]
     [ ! -e "$tmp/libinit.so" ]
+    ;;
+usage_error)
+    printf 'stale\n' > "$tmp/libinit.so"
+    "$gen" --callee python --init "$init" --template "$template" \
+        --build-cmd "$cmd" --host c -o "$tmp/libinit.so" 2> "$tmp/err" || status=$?
+    cat "$tmp/err"
+    printf 'exit status: %s\n' "$status"
+    [ "$status" -eq 2 ]
+    grep -q '^linkpygen: --host: not supported yet' "$tmp/err"
+    [ ! -e "$tmp/libinit.so" ]
+    ;;
+keep_source)
+    "$gen" --callee python --init "$init" --template "$template" \
+        --build-cmd "$cmd" -o "$tmp/libinit.so" --keep-source "$tmp/kept.cpp"
+    grep -q 'LINKPY_INIT_LIB_DIR' "$tmp/kept.cpp"
+    ;;
+workdir_clean)
+    mkdir "$tmp/t"
+    TMPDIR="$tmp/t" "$gen" --callee python --init "$init" --template "$template" \
+        --build-cmd "$cmd" -o "$tmp/libinit.so"
+    [ -z "$(ls -A "$tmp/t")" ]
     ;;
 output_space)
     mkdir "$tmp/a b"

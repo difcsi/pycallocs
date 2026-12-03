@@ -146,7 +146,7 @@ set_tests_properties(python_simple_divide_prelinked_audited PROPERTIES
 # compile that fails and an output directory with a space in its name.
 linkstub_build_cmd(_simple_divide_cmd CALLEE python
     INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/simple_divide/include")
-foreach(_case no_dwarf compile_failure output_space)
+foreach(_case no_dwarf compile_failure usage_error keep_source workdir_clean output_space)
     add_test(NAME linkpygen_${_case}
         COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_linkpygen_errors.sh" ${_case}
                 $<TARGET_FILE:linkpygen> $<TARGET_FILE:python_simple_divide_init>
@@ -169,9 +169,17 @@ set_property(TEST python_env_after_load APPEND PROPERTY ENVIRONMENT
 # init_lib_dir: the Python module sits next to libinit.so (copied there at
 # configure time), with no PYTHONPATH pointing at it: the init library's
 # directory must be on the module search path.
-add_linkpy_test(init_lib_dir LANG python)
+add_linkpy_test(init_lib_dir LANG python PRELINK)
 file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/init_lib_dir/beside/beside.py"
      DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/init_lib_dir")
+file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/init_lib_dir/beside/beside.py"
+     DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/init_lib_dir_prelinked")
+# prelink_moved: the prelinked linkstub finds its module in the directory it
+# is loaded from, not the one it was built in.
+add_test(NAME python_prelink_moved
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_prelink_moved.sh"
+            $<TARGET_FILE:python_init_lib_dir_prelinked_main>
+            "${CMAKE_CURRENT_BINARY_DIR}/init_lib_dir_prelinked/libinit.so")
 
 # no_signal_handlers: the embedded interpreter leaves the host's signal
 # dispositions alone (Py_InitializeEx(0)).

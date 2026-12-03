@@ -47,7 +47,7 @@ std::string init_lib_dir(const std::string &dwarf_path);
 // the diagnostic lines, each ending in a newline.
 std::string validate(const std::vector<FunLinkEntry> &linkmap, const Options &opts);
 // Write the linkstub source to `outpath`. "" on success, else the diagnostics
-// (see validate; also a missing host template, a runtime init directory).
+// (see validate; also a missing host template).
 std::string generate(const std::vector<FunLinkEntry> &linkmap, const Options &opts,
                      const std::string &outpath);
 
