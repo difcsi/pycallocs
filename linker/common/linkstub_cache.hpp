@@ -41,6 +41,10 @@ std::string linkstub_cache_key(const std::vector<std::string> &material);
 // build this way (its binary runs to megabytes with debug info).
 std::string linkstub_cache_build_id(const void *addr);
 
+// The same, for the object whose ELF header is mapped at `elf_base` (its
+// dladdr dli_fbase), for callers that know it without asking the loader.
+std::string linkstub_cache_build_id_at(const void *elf_base);
+
 // The cached liblinkstub.so for `key`, or "" when there is none.
 std::string linkstub_cache_lookup(const std::string &key);
 
