@@ -55,6 +55,15 @@ typedef struct {
 } ProxyObject;
 extern PyTypeObject Proxy_Type;
 
+// What Proxy_GetOrCreateBase's liballocs query said about the allocation it is
+// creating a base proxy for (start in raw, translated address space).
+struct base_alloc_info {
+    struct allocator *allocator;
+    const void *start;
+    unsigned long size;
+    struct uniqtype *type;
+};
+
 // The ForeignTypeObject struct is the Python-level representation of a uniqtype.
 typedef struct ForeignTypeObject {
     PyObject_HEAD
@@ -74,6 +83,14 @@ typedef struct ForeignTypeObject {
     // Can extend the lifetime of the data if necessary.
     // Same as ft_copyfrom for objects without proxy.
     PyObject *(*ft_getfrom)(void *data, struct ForeignTypeObject *type);
+
+    // Optional (NULL: use ft_getfrom). ft_getfrom for the base proxy of the
+    // allocation starting at data, called only by Proxy_GetOrCreateBase, with
+    // the answer of its query about that allocation, so that the proxy can be
+    // made without asking liballocs again. Every construction site sets it
+    // (PyObject_New does not zero memory).
+    PyObject *(*ft_getfrom_base)(void *data, struct ForeignTypeObject *type,
+                                 const struct base_alloc_info *info);
 
     // Copies the contents inside data into a newly created object.
     // These copies are shallow (i.e. pointers or arrays still refer to their

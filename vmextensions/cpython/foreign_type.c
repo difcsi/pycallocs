@@ -129,6 +129,7 @@ static ForeignTypeObject *ForeignType_New(const struct uniqtype *type)
             ftype->ft_proxy_type = NULL;
             ftype->ft_constructor = NULL;
             ftype->ft_getfrom = void_getfrom;
+            ftype->ft_getfrom_base = NULL;
             ftype->ft_copyfrom = void_getfrom;
             ftype->ft_storeinto = void_storeinto;
             return ftype;

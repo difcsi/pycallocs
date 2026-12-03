@@ -206,6 +206,7 @@ ForeignTypeObject *ForeignBaseType_New(const struct uniqtype *type)
     obj->ft_type = type;
     obj->ft_proxy_type = NULL;
     obj->ft_constructor = NULL;
+    obj->ft_getfrom_base = NULL;
     obj->ft_getdataptr = NULL;
     obj->ft_traverse = NULL;
 
@@ -333,6 +334,7 @@ ForeignTypeObject *ForeignEnumType_New(const struct uniqtype *type)
     obj->ft_type = type;
     obj->ft_proxy_type = NULL;
     obj->ft_constructor = NULL;
+    obj->ft_getfrom_base = NULL;
     obj->ft_getdataptr = NULL;
     obj->ft_traverse = NULL;
 

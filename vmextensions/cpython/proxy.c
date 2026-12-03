@@ -294,11 +294,12 @@ ProxyObject *Proxy_GetOrCreateBase(void *addr)
 
     struct allocator *allocator;
     const void *alloc_start;
+    unsigned long alloc_size;
     struct uniqtype *alloc_type;
     struct liballocs_err* err;
     
     void *raw = ss_translate(addr);
-    err = __liballocs_get_alloc_info(raw, &allocator, &alloc_start, NULL,
+    err = __liballocs_get_alloc_info(raw, &allocator, &alloc_start, &alloc_size,
             &alloc_type, NULL);
     if (err || !ALLOCATOR_HANDLE_LIFETIME_INSERT(allocator) || !alloc_type)
     {
@@ -326,14 +327,28 @@ ProxyObject *Proxy_GetOrCreateBase(void *addr)
         return NULL;
     }
     creating_base = true;
-    proxy = (ProxyObject *) ftyp->ft_getfrom(base_handle, ftyp);
+    if (ftyp->ft_getfrom_base)
+    {
+        // Hand over the query's answer, so that the proxy (an array measuring
+        // its length) need not ask liballocs about this allocation again.
+        struct base_alloc_info info = {
+            .allocator = allocator,
+            .start = alloc_start,
+            .size = alloc_size,
+            .type = alloc_type,
+        };
+        proxy = (ProxyObject *) ftyp->ft_getfrom_base(base_handle, ftyp, &info);
+    }
+    else proxy = (ProxyObject *) ftyp->ft_getfrom(base_handle, ftyp);
     creating_base = false;
     Py_DECREF(ftyp);
     assert(proxy);
 
     // Register the base proxy
     Proxy_Register_To_Dict(proxy);
-    proxy->p_query_base = 1;
+    // Only a proxy of the allocation itself is the fast path's answer for
+    // base_handle: an ADDRESS-kind allocation's getfrom returns its pointee's.
+    if (proxy->p_ptr == base_handle) proxy->p_query_base = 1;
     return proxy;
 }
 
@@ -499,6 +514,7 @@ ForeignTypeObject *Proxy_NewType(const struct uniqtype *type, PyTypeObject *prox
     ftype->ft_proxy_type = proxytype;
     ftype->ft_constructor = NULL;
     ftype->ft_getfrom = Proxy_GetFrom;
+    ftype->ft_getfrom_base = NULL;
     ftype->ft_copyfrom = Proxy_CopyFrom;
     ftype->ft_storeinto = Proxy_StoreInto;
     ftype->ft_getdataptr = Proxy_GetDataPtr;
