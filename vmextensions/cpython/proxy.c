@@ -142,6 +142,9 @@ void Proxy_Register_To_Dict(ProxyObject *proxy)
     PyObject *proxy_key = PyLong_FromVoidPtr(proxy->p_ptr);
     assert(!PyDict_Contains(proxy_dict, proxy_key));
 
+    // Not a query-found base unless Proxy_GetOrCreateBase says so after this.
+    proxy->p_query_base = 0;
+
     // proxy_dict must only have a 'weak' reference
     // So use a PyLong for storing it instead of storing the object
     PyObject *proxy_ptr = PyLong_FromVoidPtr(proxy);
@@ -278,7 +281,17 @@ ProxyObject *Proxy_GetOrCreateBase(void *addr)
     static bool creating_base = false;
     if (creating_base) return NULL;
 
-    
+    // A live base proxy this function registered for exactly `addr` is what the
+    // query below would lead to: it holds the object's lifetime policy (or Alaska
+    // refcount), so the allocation is still the one liballocs typed, and `addr`
+    // is its base (handle), so the base computation below is the identity.
+    ProxyObject *proxy = lookup_proxydict(addr);
+    if (proxy && proxy->p_query_base && proxy->p_ptr == addr)
+    {
+        Py_INCREF(proxy);
+        return proxy;
+    }
+
     struct allocator *allocator;
     const void *alloc_start;
     struct uniqtype *alloc_type;
@@ -296,7 +309,9 @@ ProxyObject *Proxy_GetOrCreateBase(void *addr)
     // Recover the base handle from the pointer results
     void *base_handle = (char *)addr - ((char *)raw - (char *)alloc_start);
 
-    ProxyObject *proxy = lookup_proxydict(base_handle);
+    // The query runs no Python code, so proxy_dict is as the fast path saw it:
+    // when addr is the base, its lookup is already the answer.
+    if (base_handle != addr) proxy = lookup_proxydict(base_handle);
     if (proxy)
     {
         Py_INCREF(proxy);
@@ -318,6 +333,7 @@ ProxyObject *Proxy_GetOrCreateBase(void *addr)
 
     // Register the base proxy
     Proxy_Register_To_Dict(proxy);
+    proxy->p_query_base = 1;
     return proxy;
 }
 

@@ -47,6 +47,11 @@
 typedef struct {
     PyObject_HEAD
     void *p_ptr; // ZMTODO: VERY IMPORTANT: THIS IS THE UNDERLYING ADDRESSLIKE. THIS IS A HANDLE
+    // 1 iff Proxy_GetOrCreateBase registered this proxy as the base proxy of a
+    // liballocs-typed allocation starting at p_ptr; such a proxy is returned for
+    // p_ptr without a liballocs query. Only read on proxies found in proxy_dict:
+    // Proxy_Register_To_Dict clears it (PyObject_New/GC_New do not zero memory).
+    unsigned char p_query_base;
 } ProxyObject;
 extern PyTypeObject Proxy_Type;
 
