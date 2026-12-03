@@ -79,6 +79,14 @@ file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/init_lib_dir/elsewhere")
 set_tests_properties(lua_init_lib_dir PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/init_lib_dir/elsewhere")
 
+# env_after_load: the host sets LUA_PATH only after loading the init library,
+# so the linkstub's state must start at the first call, not at load time (the
+# module is only reachable through that LUA_PATH; see ../cpython). Nothing is
+# reachable at load time, so the link-time check is off.
+add_linkpy_test(env_after_load LANG lua DLOPEN)
+set_property(TEST lua_env_after_load APPEND PROPERTY ENVIRONMENT
+    "LATE_MODULE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/env_after_load/elsewhere" "LINKPY_CHECK=0")
+
 add_linkpy_typecheck_tests(LANG lua)
 
 # linkstub_pch: the JIT compile loads the Lua flavour's precompiled header

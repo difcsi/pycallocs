@@ -336,6 +336,8 @@ and then configure things before calling into it:
   loaded (`ensure_vm` in `template.cpp`), so a host may set `PYTHONPATH` or
   other interpreter settings between loading the library and the first call
   (`python_env_after_load`, which turns the link-time check off, see below).
+  The Lua state does the same (`ensure_vm` in `template_lua.cpp`), so a host
+  may set `LUA_PATH` late (`lua_env_after_load`).
 * **The init library's directory is on the module search path**, like `src`:
   a language module can keep its Python half next to its `libinit.so`, with
   no `PYTHONPATH` to set and none to lose when the host replaces the

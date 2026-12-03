@@ -33,10 +33,14 @@ extern "C" {
 // run_function templates colliding.
 namespace linkpy::lua {
 
+// Starts the linkstub's state on first use (defined by template_lua.cpp; the
+// linkstub does not start it at load time).
+void ensure_vm();
+
 // VM lifecycle + module resolution (defined in src/luacpputils.cpp), mirroring
 // pycpputils.cpp's init_py/import_module. One lua_State is created lazily and
-// shared across calls; template_lua.cpp creates it eagerly in a constructor and
-// closes it on unload.
+// shared across calls; template_lua.cpp starts it at the first call
+// (ensure_vm) and closes it on unload.
 lua_State *lua_state();
 void init_lua();
 void close_lua();
@@ -223,6 +227,7 @@ template <typename... Args>
 void run_function_void(const CallSite &site, int argc, Args... args)
 {
     (void)argc;
+    ensure_vm();
     lua_State *L = lua_state();
     push_module_function(L, site.module, site.function);   // function now on the stack
     (push_arg(L, args), ...);                               // then each argument, in order
@@ -234,6 +239,7 @@ template <typename T, typename... Args>
 T run_function(const CallSite &site, int argc, Args... args)
 {
     (void)argc;
+    ensure_vm();
     lua_State *L = lua_state();
     push_module_function(L, site.module, site.function);
     (push_arg(L, args), ...);
