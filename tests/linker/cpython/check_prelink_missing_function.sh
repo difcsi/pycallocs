@@ -1,9 +1,9 @@
 #!/bin/sh
-# Run from the fixture's work directory (its src). $1 = linkpygen, $2 = the simple_divide stub library, $3 = the Python
-# template, $4 = the linkstub build command. Its fixture's mytest.py has no
-# divide(): the build is refused with the auditor's diagnostic and leaves no
-# file at -o; --no-check builds it anyway; an interpreter the check cannot
-# run refuses the build too.
+# $1 = linkpygen, $2 = the simple_divide stub library, $3 = the Python
+# template, $4 = the linkstub build command; $PWD holds the fixture's src.
+# With a mytest.py that has no divide(), the build is refused with the
+# auditor's diagnostic and leaves no file at -o; --no-check builds it anyway;
+# an interpreter the check cannot run refuses the build too.
 set -e
 gen=$1
 init=$2

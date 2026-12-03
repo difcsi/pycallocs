@@ -11,12 +11,12 @@
 #   lua_generated_header — header derived from ---@ hints by luahgen (no
 #                          hand-written .lua.h): the full Lua pipeline end to end.
 
-add_linkpy_test(simple_divide LANG lua)
+add_linkpy_test(simple_divide LANG lua PRELINK)
 # dlopen_divide: the Lua mirror of the Python dlopen test -- resolves divide() at
 # runtime via dlopen + dlsym instead of load-time linking (see ../cpython).
 add_linkpy_test(dlopen_divide LANG lua DLOPEN)
 add_linkpy_test(struct LANG lua)
-add_linkpy_test(struct_arg LANG lua)
+add_linkpy_test(struct_arg LANG lua PRELINK)
 add_linkpy_test(generated_header LANG lua GENERATE_HEADERS)
 
 # missing_function: a stub whose Lua function does not exist refuses the load,
@@ -37,6 +37,17 @@ foreach(_fixture simple_divide dlopen_divide)
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${_fixture}"
         ENVIRONMENT "${_fixture_env}")
 endforeach()
+# prelink_missing_function: linkpygen checks the Lua functions as the auditor
+# does, unless --no-check.
+linkstub_build_cmd(_simple_divide_cmd CALLEE lua
+    INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/simple_divide/include")
+add_test(NAME lua_prelink_missing_function
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_prelink_missing_function.sh"
+            $<TARGET_FILE:linkpygen> $<TARGET_FILE:lua_simple_divide_init>
+            "${LINKPY_LUA_TEMPLATE}" "${_simple_divide_cmd}")
+set_tests_properties(lua_prelink_missing_function PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide")
+
 # missing_function_warm: the check runs on a linkstub cache hit too.
 get_test_property(lua_simple_divide ENVIRONMENT _simple_divide_env)
 add_test(NAME lua_missing_function_warm
@@ -71,13 +82,16 @@ add_linkpy_test(rebind LANG lua)
 # init_lib_dir: the Lua module sits next to libinit.so (copied there at
 # configure time), with no LUA_PATH pointing at it, and the program runs from
 # another directory (./?.lua would find it otherwise): the init library's
-# directory must be on the module search path (see ../cpython).
-add_linkpy_test(init_lib_dir LANG lua)
-file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/init_lib_dir/beside/beside.lua"
-     DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/init_lib_dir")
-file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/init_lib_dir/elsewhere")
-set_tests_properties(lua_init_lib_dir PROPERTIES
-    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/init_lib_dir/elsewhere")
+# directory must be on the module search path, the prelinked linkstub's too
+# (see ../cpython).
+add_linkpy_test(init_lib_dir LANG lua PRELINK)
+foreach(_t init_lib_dir init_lib_dir_prelinked)
+    file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/init_lib_dir/beside/beside.lua"
+         DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/${_t}")
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${_t}/elsewhere")
+    set_tests_properties(lua_${_t} PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${_t}/elsewhere")
+endforeach()
 
 # env_after_load: the host sets LUA_PATH only after loading the init library,
 # so the linkstub's state must start at the first call, not at load time (the

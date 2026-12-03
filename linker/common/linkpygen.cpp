@@ -13,14 +13,16 @@
 //
 // The linkstub searches for modules the directory it is loaded from, found at
 // run time (--init-dir runtime), as it searches the stub library's under the
-// auditor; --init-dir <dir> bakes in <dir> instead. Not supported yet: a Lua
-// callee and a VM host.
+// auditor; --init-dir <dir> bakes in <dir> instead. Not supported yet: a VM
+// host.
 //
-// Unless --no-check, the Python functions are checked first, as the auditor
-// does at every start: each stub's module must import and define its function,
-// searched on PYTHONPATH, the interpreter's defaults, the --check-path
-// directories and the output directory. LINKPY_PYTHON names another
-// interpreter.
+// Unless --no-check, the functions are checked first, as the auditor does at
+// every start: each stub's module must load and define its function. A Python
+// module is searched on PYTHONPATH, the interpreter's defaults, the
+// --check-path directories and the output directory (LINKPY_PYTHON names
+// another interpreter); a Lua module on the --check-path directories,
+// LUA_PATH, Lua's defaults and the output directory. A Lua callee needs a
+// build with Lua.
 //
 // Exit 0 when the library is written, 1 when it could not be generated or
 // built, 2 on a usage error (nothing is left at -o then, but for a missing -o).
@@ -36,6 +38,13 @@
 #include "linkgen.hpp"
 #include "linkstub_cache.hpp"
 #include "pycheck.hpp"
+#ifdef LINKPYGEN_LUA
+#include "luacheck.hpp"
+
+// lua/luacpputils.cpp needs it; a linkstub has the Lua template's, and the
+// check never calls it.
+namespace linkpy::lua { void ensure_vm() {} }
+#endif
 
 namespace fs = std::filesystem;
 namespace gen = linkpy::gen;
@@ -136,21 +145,29 @@ static int build(const std::vector<FunLinkEntry> &linkmap, const gen::Options &o
     return 0;
 }
 
-int main(int argc, char **argv)
+// The snapshot the shared code reads its settings from (TMPDIR, the compiler's
+// environment, LUA_PATH), as the auditor's does. The check cache is off: a
+// build checks afresh. A non-empty `lua_path` replaces LUA_PATH.
+static void capture_environment(const std::string &lua_path)
 {
-    // The shared code reads its settings (TMPDIR, the compiler's environment)
-    // from this snapshot, as the auditor's does. The check cache is off: a
-    // build checks afresh.
-    std::vector<std::string> env_strings{"LINKPY_CHECK_CACHE=0"};
+    static const char cache_var[] = "LINKPY_CHECK_CACHE=";
+    static const char lua_path_var[] = "LUA_PATH=";
+    std::vector<std::string> env_strings{std::string(cache_var) + "0"};
+    if (!lua_path.empty())
+        env_strings.push_back(lua_path_var + lua_path);
     for (char **e = environ; *e != nullptr; e++)
-        if (strncmp(*e, "LINKPY_CHECK_CACHE=", 19) != 0)
+        if (strncmp(*e, cache_var, sizeof cache_var - 1) != 0
+            && (lua_path.empty() || strncmp(*e, lua_path_var, sizeof lua_path_var - 1) != 0))
             env_strings.push_back(*e);
     std::vector<char *> env;
     for (std::string &e : env_strings)
         env.push_back(e.data());
     env.push_back(nullptr);
     linkpy_capture_environment(env.data());
+}
 
+int main(int argc, char **argv)
+{
     std::string callee, init, tmpl, build_cmd, out, keep_source, init_dir = "runtime";
     std::vector<std::string> check_path;
     bool no_check = false;
@@ -169,6 +186,15 @@ int main(int argc, char **argv)
         }
         if (arg == "--cross-byref")
             return bail(unsupported(arg));
+        if (arg == "--host" || arg == "--host-template")
+            return bail(unsupported(arg));
+        if (arg == "--check-path")
+        {
+            if (++i == argc)
+                return bail(usage(arg + " needs a value"));
+            check_path.push_back(argv[i]);
+            continue;
+        }
         std::string *val = arg == "--callee"        ? &callee
                          : arg == "--init"          ? &init
                          : arg == "--template"      ? &tmpl
@@ -178,25 +204,34 @@ int main(int argc, char **argv)
                          : arg == "--init-dir"      ? &init_dir
                                                     : nullptr;
         if (val == nullptr)
-        {
-            if (arg == "--host" || arg == "--host-template")
-                return bail(unsupported(arg));
-            if (arg != "--check-path")
-                return bail(usage("unknown option " + arg));
-        }
+            return bail(usage("unknown option " + arg));
         if (++i == argc)
             return bail(usage(arg + " needs a value"));
-        if (val != nullptr)
-            *val = argv[i];
-        else
-            check_path.push_back(argv[i]);
+        *val = argv[i];
     }
-    if (callee == "lua")
-        return bail(unsupported("--callee lua"));
-    if (callee != "python")
+    if (callee != "python" && callee != "lua")
         return bail(usage("--callee must be python or lua"));
+#ifndef LINKPYGEN_LUA
+    if (callee == "lua")
+    {
+        std::cerr << "linkpygen: built without Lua\n";
+        return bail(2);
+    }
+#endif
     if (init.empty() || tmpl.empty() || build_cmd.empty() || out.empty())
         return bail(usage("--init, --template, --build-cmd and -o are required"));
+    const gen::Callee lang = callee == "lua" ? gen::Callee::Lua : gen::Callee::Python;
+
+    // The Lua check searches the --check-path directories first.
+    std::string lua_path;
+    if (lang == gen::Callee::Lua && !check_path.empty())
+    {
+        for (const std::string &d : check_path)
+            lua_path += d + "/?.lua;" + d + "/?/init.lua;";
+        const char *now = getenv("LUA_PATH");
+        lua_path += now != nullptr ? now : ";;";
+    }
+    capture_environment(lua_path);
 
     // A library already at -o goes first: after a failure there is none.
     remove_output(out);
@@ -213,11 +248,19 @@ int main(int argc, char **argv)
     const std::string out_dir = fs::absolute(out, ec).parent_path().lexically_normal().string();
     if (!no_check)
     {
-        check_path.push_back(out_dir);
-        const linkpy::check::CheckReport report = linkpy::py::check_functions(linkmap, check_path);
-        const std::string failure = gen::check_failure(report, linkmap, gen::Callee::Python,
-            "interpreter " + linkpy::py::check_interpreter()
-            + "; LINKPY_PYTHON names another, --no-check skips the check");
+        linkpy::check::CheckReport report;
+        std::string hint = "--no-check skips the check";
+#ifdef LINKPYGEN_LUA
+        if (lang == gen::Callee::Lua)
+            report = linkpy::lua::check_functions(linkmap, out_dir);
+        else
+#endif
+        {
+            check_path.push_back(out_dir);
+            report = linkpy::py::check_functions(linkmap, check_path);
+            hint = "interpreter " + linkpy::py::check_interpreter() + "; LINKPY_PYTHON names another, " + hint;
+        }
+        const std::string failure = gen::check_failure(report, linkmap, lang, hint);
         if (!failure.empty())
         {
             std::cerr << failure;
@@ -225,7 +268,7 @@ int main(int argc, char **argv)
         }
     }
 
-    gen::Options opts{.callee = gen::Callee::Python};
+    gen::Options opts{.callee = lang};
     opts.dwarf_path = init;
     opts.template_path = tmpl;
     // Runtime: the build-time directory is what the linkstub falls back to.

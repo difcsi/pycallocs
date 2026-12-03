@@ -196,6 +196,13 @@ add_executable(linkpygen common/linkpygen.cpp cpython/pycheck.cpp)
 target_include_directories(linkpygen PRIVATE cpython)
 target_link_libraries(linkpygen PRIVATE linkgen)
 target_compile_definitions(linkpygen PRIVATE LINKPY_PYTHON_EXE="${LINKPY_PYTHON_EXE}")
+# With Lua, a Lua callee too, checked as audit_lua.so does (lua/luacheck.cpp).
+if(LUA_FOUND)
+    target_sources(linkpygen PRIVATE lua/luacheck.cpp lua/luacpputils.cpp)
+    target_include_directories(linkpygen PRIVATE lua)
+    target_link_libraries(linkpygen PRIVATE PkgConfig::LUA)
+    target_compile_definitions(linkpygen PRIVATE LINKPYGEN_LUA)
+endif()
 
 # --- audit.so (LD_AUDIT library) -------------------------------------------
 # No libpython: the link-time check runs the interpreter in a child process
