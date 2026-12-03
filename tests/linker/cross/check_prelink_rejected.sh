@@ -2,6 +2,7 @@
 # $1 = the regex linkpygen's stderr must match, $2 = the -o file; the rest is
 # the linkpygen command line. The build must be refused: exit status 1, the
 # diagnostic on stderr, and nothing at -o.
+set -e
 re=$1
 out=$2
 shift 2

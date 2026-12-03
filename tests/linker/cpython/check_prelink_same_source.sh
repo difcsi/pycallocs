@@ -22,7 +22,8 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/cache"
 LINKPY_CACHE_DIR=$tmp/cache "$main" > /dev/null
 set -- "$tmp"/cache/*/linkstub.cpp
-[ "$#" -eq 1 ] && [ -f "$1" ]
+[ "$#" -eq 1 ] || { printf '%s\n' "expected one cache entry, got $#"; exit 1; }
+[ -f "$1" ] || { printf '%s\n' "no linkstub.cpp in the cache"; exit 1; }
 "$gen" --callee "$callee" --init "$INIT_DWARF_PATH" --template "$TEMPLATE_PATH" \
     --build-cmd "$LINKSTUB_BUILD_CMD" --init-dir "$(dirname "$INIT_DWARF_PATH")" \
     $check --keep-source "$tmp/linkstub.cpp" -o "$tmp/libinit.so"
