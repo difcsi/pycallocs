@@ -186,5 +186,11 @@ function(linkstub_build_cmd out)
     string(JOIN " " incs_str ${incs})
     string(JOIN " " vm_str ${vm_cflags})
     string(JOIN " " libs_str ${libs})
-    set(${out} "${CMAKE_CXX_COMPILER} ${LINKSTUB_CXXFLAGS_STR} ${pch}-shared -o liblinkstub.so linkstub.cpp ${units_str} ${incs_str} ${vm_str} ${libs_str}" PARENT_SCOPE)
+    # Linked with the configured shared-library link flags, as the build's own
+    # shared libraries are (e.g. an rpath to a non-system compiler's runtime).
+    set(ldflags "")
+    if(NOT CMAKE_SHARED_LINKER_FLAGS STREQUAL "")
+        set(ldflags " ${CMAKE_SHARED_LINKER_FLAGS}")
+    endif()
+    set(${out} "${CMAKE_CXX_COMPILER} ${LINKSTUB_CXXFLAGS_STR} ${pch}-shared${ldflags} -o liblinkstub.so linkstub.cpp ${units_str} ${incs_str} ${vm_str} ${libs_str}" PARENT_SCOPE)
 endfunction()
