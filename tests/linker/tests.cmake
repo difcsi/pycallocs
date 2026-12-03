@@ -532,12 +532,15 @@ function(add_linkpy_cross_test name)
     file(CREATE_LINK "${test_dir}/src" "${prelinked_dir}/src" SYMBOLIC)
     if(ARG_PASS_REGEX)
         add_test(NAME ${test_name}_prelinked
-            COMMAND linkpygen --callee ${ARG_CALLEE} --init $<TARGET_FILE:${test_name}_init>
+            COMMAND sh "${LINKPY_TESTS_DIR}/cross/check_prelink_rejected.sh"
+                    "${ARG_PASS_REGEX}" "${prelinked_dir}/libinit.so"
+                    $<TARGET_FILE:linkpygen> --callee ${ARG_CALLEE}
+                    --init $<TARGET_FILE:${test_name}_init>
                     --template "${template}" --host ${ARG_HOST} --host-template "${host_template}"
                     --check-path "${prelinked_dir}/src" --build-cmd "${linkstub_cmd}"
                     -o "${prelinked_dir}/libinit.so")
         set_tests_properties(${test_name}_prelinked PROPERTIES
-            PASS_REGULAR_EXPRESSION "${ARG_PASS_REGEX}")
+            WORKING_DIRECTORY "${prelinked_dir}")
         return()
     endif()
     set(byref "")
