@@ -228,7 +228,7 @@ static void addrproxy_initlength(AddressProxyObject *self, ForeignTypeObject *ty
     // after the query completes, minicrunch calculates bounds that are relative to the original pointer.
     // we stash the raw pointer to support reallocations after query complete but before minicrunch return
     void *ptr = ss_translate(self->p_base.p_ptr);
-    if (getenv("PYC_DBG"))
+    if (AddressProxy_DebugPrints)
     {
         extern void *alaska_object_base(void *) __attribute__((weak));
         extern unsigned long alaska_object_size(void *) __attribute__((weak));

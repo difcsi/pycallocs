@@ -148,6 +148,9 @@ ForeignTypeObject *CompositeProxy_NewType(const struct uniqtype *type);
 void CompositeProxy_InitType(ForeignTypeObject *self, const struct uniqtype *type);
 
 extern PyTypeObject AddressProxy_Metatype;
+
+// PYC_DBG is set in the environment: read once, in PyInit_allocs.
+extern bool AddressProxy_DebugPrints;
 ForeignTypeObject *AddressProxy_NewType(const struct uniqtype *type);
 void AddressProxy_InitType(ForeignTypeObject *self, const struct uniqtype *type);
 ProxyObject *AddressProxy_MaterializePointee(PyObject *obj, ForeignTypeObject *type);
