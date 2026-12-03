@@ -1,0 +1,188 @@
+// linkpygen -- the linkstub, built ahead of time. The auditor generates and
+// JIT-compiles a linkstub at every start of a program that loads an init
+// library; linkpygen does the same once, when the program is built, with the
+// same generator (linkgen.hpp), template and build command, and writes the
+// result under the stub's name and soname (libinit.so). The program links it
+// in place of the stub init library and runs without LD_AUDIT.
+//
+//   linkpygen --callee python|lua --init <stub libinit.so> --template <file>
+//             --build-cmd <cmd> -o <out-dir>/libinit.so
+//             [--host c|python|lua --host-template <file>] [--cross-byref]
+//             [--init-dir runtime|<dir>] [--check-path <dir>]... [--no-check]
+//             [--keep-source <file>]
+//
+// The linkstub searches the output's directory for modules, as it searches the
+// stub library's under the auditor. Not supported yet: a Lua callee, a VM
+// host, another init directory, and the link-time check (--no-check is all
+// there is).
+//
+// Exit 0 when the library is written, 1 when it could not be generated or
+// built (nothing is left at -o then), 2 on a usage error.
+
+#include <unistd.h>
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <iostream>
+#include <string>
+#include <vector>
+#include "linkgen.hpp"
+#include "linkstub_cache.hpp"
+
+namespace fs = std::filesystem;
+namespace gen = linkpy::gen;
+
+extern char **environ;
+
+static int usage(const std::string &why)
+{
+    std::cerr << "linkpygen: " << why << "\n"
+              << "usage: linkpygen --callee python|lua --init <stub libinit.so> --template <file>\n"
+                 "                 --build-cmd <cmd> -o <out-dir>/libinit.so\n"
+                 "                 [--host c|python|lua --host-template <file>] [--cross-byref]\n"
+                 "                 [--init-dir runtime|<dir>] [--check-path <dir>]... [--no-check]\n"
+                 "                 [--keep-source <file>]\n";
+    return 2;
+}
+
+static int unsupported(const std::string &flag)
+{
+    std::cerr << "linkpygen: " << flag << ": not supported yet\n";
+    return 2;
+}
+
+// A fresh directory under $TMPDIR (or /tmp), "" when none could be made.
+static std::string make_workdir()
+{
+    const char *tmpdir = linkpy_getenv("TMPDIR");
+    std::string tmpl = std::string(tmpdir != nullptr && *tmpdir != '\0' ? tmpdir : "/tmp") + "/linkpygen.XXXXXX";
+    std::vector<char> buf(tmpl.begin(), tmpl.end());
+    buf.push_back('\0');
+    return mkdtemp(buf.data()) != nullptr ? buf.data() : "";
+}
+
+// `built` copied beside `out` under a temporary name and renamed over it, so
+// `out` is either the whole library or absent. "" on success, else the error.
+static std::string install(const std::string &built, const std::string &out)
+{
+    std::string tmp = out + ".XXXXXX";
+    std::vector<char> buf(tmp.begin(), tmp.end());
+    buf.push_back('\0');
+    const int fd = mkstemp(buf.data());
+    if (fd < 0)
+        return tmp + ": " + strerror(errno);
+    close(fd);
+    tmp = buf.data();
+    std::error_code ec;
+    std::string err;
+    if (!fs::copy_file(built, tmp, fs::copy_options::overwrite_existing, ec))
+        err = tmp + ": " + ec.message();
+    else if (fs::permissions(tmp, fs::status(built).permissions(), ec); ec)
+        err = tmp + ": " + ec.message();
+    else if (rename(tmp.c_str(), out.c_str()) != 0)
+        err = out + ": " + strerror(errno);
+    if (!err.empty())
+        fs::remove(tmp, ec);
+    return err;
+}
+
+// Generate the linkstub for `linkmap` in `work`, compile it there and install
+// it at `out`. The exit status.
+static int build(const std::vector<FunLinkEntry> &linkmap, const gen::Options &opts,
+                 const std::string &work, const std::string &build_cmd,
+                 const std::string &out, const std::string &keep_source)
+{
+    const std::string source = work + "/linkstub.cpp";
+    const std::string failure = gen::generate(linkmap, opts, source);
+    if (!failure.empty())
+    {
+        std::cerr << failure;
+        return 1;
+    }
+    std::error_code ec;
+    if (!keep_source.empty() && !fs::copy_file(source, keep_source, fs::copy_options::overwrite_existing, ec))
+    {
+        std::cerr << "linkpygen: " << keep_source << ": " << ec.message() << "\n";
+        return 1;
+    }
+    // The program's DT_NEEDED and dlopen calls name libinit.so.
+    if (gen::run_build_command(work, build_cmd + " -Wl,-soname,libinit.so", /*quiet=*/true) != 0)
+    {
+        std::cerr << "linkpy: ERROR: failed to compile the linkstub\n";
+        return 1;
+    }
+    const std::string err = install(work + "/liblinkstub.so", out);
+    if (!err.empty())
+    {
+        std::cerr << "linkpygen: " << err << "\n";
+        return 1;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    // The shared code reads its settings (TMPDIR, the compiler's environment)
+    // from this snapshot, as the auditor's does.
+    linkpy_capture_environment(environ);
+
+    std::string callee, init, tmpl, build_cmd, out, keep_source;
+    for (int i = 1; i < argc; i++)
+    {
+        const std::string arg = argv[i];
+        if (arg == "--no-check")
+            continue; // nothing is checked yet
+        if (arg == "--cross-byref")
+            return unsupported(arg);
+        std::string *val = arg == "--callee"        ? &callee
+                         : arg == "--init"          ? &init
+                         : arg == "--template"      ? &tmpl
+                         : arg == "--build-cmd"     ? &build_cmd
+                         : arg == "-o"              ? &out
+                         : arg == "--keep-source"   ? &keep_source
+                                                    : nullptr;
+        if (val == nullptr)
+        {
+            if (arg == "--host" || arg == "--host-template" || arg == "--init-dir" || arg == "--check-path")
+                return unsupported(arg);
+            return usage("unknown option " + arg);
+        }
+        if (++i == argc)
+            return usage(arg + " needs a value");
+        *val = argv[i];
+    }
+    if (callee == "lua")
+        return unsupported("--callee lua");
+    if (callee != "python")
+        return usage("--callee must be python or lua");
+    if (init.empty() || tmpl.empty() || build_cmd.empty() || out.empty())
+        return usage("--init, --template, --build-cmd and -o are required");
+
+    // A library already at -o goes first: after a failure there is none.
+    std::error_code ec;
+    fs::remove(out, ec);
+
+    const std::vector<FunLinkEntry> linkmap = gen::load_linkmap(init);
+    if (linkmap.empty())
+    {
+        std::cerr << "linkpy: ERROR: no stub functions in the DWARF of " << init << "\n";
+        return 1;
+    }
+
+    gen::Options opts{.callee = gen::Callee::Python};
+    opts.dwarf_path = init;
+    opts.template_path = tmpl;
+    opts.init_dir = gen::InitDir::Fixed;
+    opts.init_dir_path = fs::absolute(out, ec).lexically_normal().parent_path().string();
+
+    const std::string work = make_workdir();
+    if (work.empty())
+    {
+        std::cerr << "linkpygen: cannot create a work directory: " << strerror(errno) << "\n";
+        return 1;
+    }
+    const int status = build(linkmap, opts, work, build_cmd, out, keep_source);
+    fs::remove_all(work, ec);
+    return status;
+}

@@ -1,0 +1,51 @@
+#!/bin/sh
+# $1 = the case, $2 = linkpygen, $3 = the simple_divide stub library,
+# $4 = the Python template, $5 = the linkstub build command.
+#   no_dwarf         a stub library without DWARF has no stub functions to
+#                    build: exit 1, and nothing written at -o.
+#   compile_failure  a failed compile leaves no file at -o, not even the one
+#                    that was there before.
+#   output_space     an output directory with a space in its name; the
+#                    library carries the init library's soname.
+set -e
+case=$1
+gen=$2
+init=$3
+template=$4
+cmd=$5
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+status=0
+case $case in
+no_dwarf)
+    cp "$init" "$tmp/stripped.so"
+    strip --strip-debug "$tmp/stripped.so"
+    "$gen" --callee python --init "$tmp/stripped.so" --template "$template" \
+        --build-cmd "$cmd" -o "$tmp/libinit.so" 2> "$tmp/err" || status=$?
+    cat "$tmp/err"
+    printf 'exit status: %s\n' "$status"
+    [ "$status" -eq 1 ]
+    grep -q "^linkpy: ERROR: no stub functions in the DWARF of " "$tmp/err"
+    [ ! -e "$tmp/libinit.so" ]
+    ;;
+compile_failure)
+    printf 'stale\n' > "$tmp/libinit.so"
+    "$gen" --callee python --init "$init" --template "$template" \
+        --build-cmd false -o "$tmp/libinit.so" 2> "$tmp/err" || status=$?
+    cat "$tmp/err"
+    printf 'exit status: %s\n' "$status"
+    [ "$status" -eq 1 ]
+    [ ! -e "$tmp/libinit.so" ]
+    ;;
+output_space)
+    mkdir "$tmp/a b"
+    "$gen" --callee python --init "$init" --template "$template" \
+        --build-cmd "$cmd" -o "$tmp/a b/libinit.so"
+    readelf -d "$tmp/a b/libinit.so" | grep -q 'Library soname: \[libinit\.so\]'
+    ;;
+*)
+    printf 'unknown case %s\n' "$case"
+    exit 2
+    ;;
+esac
+printf '%s passed\n' "$case"

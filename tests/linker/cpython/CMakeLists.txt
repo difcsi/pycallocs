@@ -3,17 +3,17 @@
 # defined in ../tests.cmake) with LANG python. Python additionally carries the
 # by-reference and heap-hints tests, which have no Lua analogue (see ../tests.cmake).
 
-add_linkpy_test(simple_divide LANG python)
+add_linkpy_test(simple_divide LANG python PRELINK)
 # dlopen_divide mirrors simple_divide but resolves divide() at RUNTIME via
 # dlopen("./libinit.so") + dlsym instead of linking libinit.so at load time. The
 # auditor's la_objsearch redirects the dlopen to liblinkstub.so (matched by
 # basename), so the dlsym'd trampoline marshals into Python -- covering the
 # runtime-loading path the same auditor already drives for load-time deps.
-add_linkpy_test(dlopen_divide LANG python DLOPEN)
+add_linkpy_test(dlopen_divide LANG python DLOPEN PRELINK)
 add_linkpy_test(struct LANG python)
 # struct_arg passes a struct *argument* from C into Python (exercises
 # T_to_PyObject + the reflexive argument marshalling), the mirror of struct.
-add_linkpy_test(struct_arg LANG python)
+add_linkpy_test(struct_arg LANG python PRELINK)
 # generated_header ships no hand-written .py.h: pyhgen.py derives it from the
 # python type hints (incl. a struct), exercising header generation end to end.
 add_linkpy_test(generated_header LANG python GENERATE_HEADERS)
@@ -65,7 +65,7 @@ endif()
 # bytes_array: fixed-size char/unsigned char arrays inside by-value structs
 # cross as Python bytes in both directions (embedded NULs survive; the
 # Python -> C copy is zero-filled so C sees a NUL-terminated char[N]).
-add_linkpy_test(bytes_array LANG python)
+add_linkpy_test(bytes_array LANG python PRELINK)
 # str_field: char* / const char* FIELDS of a by-value struct arrive in Python
 # as str (NULL -> None), the same mapping top-level char* arguments get.
 add_linkpy_test(str_field LANG python)
@@ -133,6 +133,25 @@ add_test(NAME python_linkstub_cache
 set_tests_properties(python_linkstub_cache PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide"
     ENVIRONMENT "${_simple_divide_env}")
+
+# simple_divide_prelinked_audited: the prelinked program run under the
+# auditor anyway, with the plain test's environment: the auditor matches
+# libinit.so by name and hands the loader its own linkstub.
+add_test(NAME python_simple_divide_prelinked_audited COMMAND python_simple_divide_prelinked_main)
+set_tests_properties(python_simple_divide_prelinked_audited PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide_prelinked"
+    ENVIRONMENT "${_simple_divide_env}")
+
+# linkpygen_*: what linkpygen does with a stub library without DWARF, a
+# compile that fails and an output directory with a space in its name.
+linkstub_build_cmd(_simple_divide_cmd CALLEE python
+    INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/simple_divide/include")
+foreach(_case no_dwarf compile_failure output_space)
+    add_test(NAME linkpygen_${_case}
+        COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_linkpygen_errors.sh" ${_case}
+                $<TARGET_FILE:linkpygen> $<TARGET_FILE:python_simple_divide_init>
+                "${LINKPY_TEMPLATE}" "${_simple_divide_cmd}")
+endforeach()
 
 # environ_moved: the host rewrites its environment strings (process-title
 # style) before loading the init library; the auditor must have captured its

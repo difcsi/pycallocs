@@ -32,7 +32,7 @@ set(LINKPY_LUA_TEMPLATE "${LINKPY_ROOT}/lua/template_lua.cpp")
 set(LINKPY_LMAP_CHECK "${LINKPY_TESTS_DIR}/check_typecheck_lmap.cmake")
 
 # ---------------------------------------------------------------------------
-# add_linkpy_test(<name> LANG <python|lua> [GENERATE_HEADERS] [DLOPEN])
+# add_linkpy_test(<name> LANG <python|lua> [GENERATE_HEADERS] [DLOPEN] [PRELINK])
 #
 # Build a stub library from <name>/include/*.<lang>.h (or, with GENERATE_HEADERS,
 # derive the headers from the sources' type hints via the language's *hgen tool),
@@ -44,9 +44,14 @@ set(LINKPY_LMAP_CHECK "${LINKPY_TESTS_DIR}/check_typecheck_lmap.cmake")
 # foreign functions at runtime with dlopen("libinit.so") + dlsym, which the
 # auditor redirects to liblinkstub.so the same way it redirects a load-time
 # dependency. Used by the dlopen_* fixtures to cover the runtime-loading path.
+#
+# With PRELINK, also <lang>_<name>_prelinked: the same main against the
+# linkstub linkpygen built ahead of time (linkpy_prelink), run without the
+# auditor. The stub library would abort if called, so a pass is the prelinked
+# library's.
 # ---------------------------------------------------------------------------
 function(add_linkpy_test name)
-    cmake_parse_arguments(ARG "GENERATE_HEADERS;DLOPEN" "LANG" "" ${ARGN})
+    cmake_parse_arguments(ARG "GENERATE_HEADERS;DLOPEN;PRELINK" "LANG" "" ${ARGN})
     if(NOT ARG_LANG)
         set(ARG_LANG python)
     endif()
@@ -155,6 +160,35 @@ function(add_linkpy_test name)
     set_tests_properties(${test_name} PROPERTIES
         WORKING_DIRECTORY "${work_dir}"
         ENVIRONMENT "LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache;LD_AUDIT=$<TARGET_FILE:${audit_lib}>;TEMPLATE_PATH=${template};LINKSTUB_BUILD_CMD=${linkstub_cmd};INIT_DWARF_PATH=$<TARGET_FILE:${test_name}_init>")
+
+    if(NOT ARG_PRELINK)
+        return()
+    endif()
+    # Its own work directory: the stub libinit.so sits in ${work_dir}, and a
+    # DLOPEN main loads ./libinit.so.
+    set(prelinked_dir "${work_dir}_prelinked")
+    file(MAKE_DIRECTORY "${prelinked_dir}")
+    file(CREATE_LINK "${test_dir}/src" "${prelinked_dir}/src" SYMBOLIC)
+    linkpy_prelink(${test_name}_prelink INIT ${test_name}_init CALLEE ${ARG_LANG}
+        OUTPUT_DIR "${prelinked_dir}" INCLUDE_DIRS "${include_dir}")
+
+    add_executable(${test_name}_prelinked_main "${test_dir}/src/main.c")
+    target_include_directories(${test_name}_prelinked_main PRIVATE "${include_dir}")
+    if(ARG_DLOPEN)
+        target_link_libraries(${test_name}_prelinked_main PRIVATE ${CMAKE_DL_LIBS})
+        add_dependencies(${test_name}_prelinked_main ${test_name}_prelink)
+    else()
+        target_link_libraries(${test_name}_prelinked_main PRIVATE ${test_name}_prelink_lib)
+    endif()
+    if(ARG_GENERATE_HEADERS)
+        add_dependencies(${test_name}_prelinked_main ${test_name}_headers)
+    endif()
+
+    # No LD_AUDIT, TEMPLATE_PATH, LINKSTUB_BUILD_CMD or INIT_DWARF_PATH.
+    add_test(NAME ${test_name}_prelinked COMMAND ${test_name}_prelinked_main)
+    set_tests_properties(${test_name}_prelinked PROPERTIES
+        WORKING_DIRECTORY "${prelinked_dir}"
+        ENVIRONMENT "LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache-prelinked")
 endfunction()
 
 # ---------------------------------------------------------------------------

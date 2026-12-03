@@ -187,6 +187,12 @@ target_include_directories(linkgen PUBLIC common)
 target_link_libraries(linkgen PUBLIC ${DW_LIB})
 set_target_properties(linkgen PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+# --- linkpygen executable ---------------------------------------------------
+# The same linkstub, generated and compiled at build time into a libinit.so a
+# program links and runs without the auditor (linkpy_prelink in linkstub.cmake).
+add_executable(linkpygen common/linkpygen.cpp)
+target_link_libraries(linkpygen PRIVATE linkgen)
+
 # --- audit.so (LD_AUDIT library) -------------------------------------------
 # No libpython: the link-time check runs the interpreter in a child process
 # (cpython/pycheck.cpp), named by its absolute path (env LINKPY_PYTHON
