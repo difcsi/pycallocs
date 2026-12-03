@@ -2,6 +2,7 @@
 /* Lua C module replicating linkpy::lua::ptr_from_proxy (linker/lua/luacpputils.cpp)
  * step by step, for measuring its parts. Not a fix: a copy for timing.
  *   full(p)        the whole sequence, as the host wrapper runs it per call
+ *                  (stock Lua: package.loaded lookup, address_of via pcall)
  *   require_only(p) getglobal "require" + pushstring + pcall(require "luaproxy") + settop
  *   getfield_only  require as above + getfield address_of + remove (no address_of call)
  *   addr_cached(p) pcall(address_of, p) with address_of looked up once (registry)
@@ -15,8 +16,18 @@ static int ref_addr = LUA_NOREF;
 static int full(lua_State *L)
 {
     int abs_idx = lua_absindex(L, 1), base = lua_gettop(L);
-    lua_getglobal(L, "require"); lua_pushstring(L, "luaproxy");
-    if (lua_pcall(L, 1, 1, 0) != LUA_OK) return lua_error(L);
+    /* package.loaded.luaproxy as ptr_from_proxy finds it now; require only
+     * when that entry is not a table */
+    if (lua_getfield(L, LUA_REGISTRYINDEX, LUA_LOADED_TABLE) == LUA_TTABLE)
+        lua_getfield(L, -1, "luaproxy");
+    else
+        lua_pushnil(L);
+    lua_remove(L, -2);
+    if (!lua_istable(L, -1)) {
+        lua_pop(L, 1);
+        lua_getglobal(L, "require"); lua_pushstring(L, "luaproxy");
+        if (lua_pcall(L, 1, 1, 0) != LUA_OK) return lua_error(L);
+    }
     lua_getfield(L, -1, "address_of"); lua_remove(L, -2);
     if (!lua_isfunction(L, -1)) return luaL_error(L, "no address_of");
     lua_pushvalue(L, abs_idx);

@@ -229,22 +229,40 @@ void push_proxy_from_c_ptr(lua_State *L, const void *ptr)
 }
 
 // Inverse bridge for by-reference arguments arriving FROM a Lua host: the
-// proxy's underlying address via luaproxy's address_of. The stack is restored
+// proxy's underlying address via luaproxy's address_of (or, on the fork, a
+// native foreign value's address directly). The stack is restored
 // to its entry state before returning (or throwing).
 void *ptr_from_proxy(lua_State *L, int idx)
 {
     const int abs_idx = lua_absindex(L, idx);
     const int base = lua_gettop(L);
 
-    lua_getglobal(L, "require");                      // [require]
-    lua_pushstring(L, "luaproxy");                    // [require, "luaproxy"]
-    if (lua_pcall(L, 1, 1, 0) != LUA_OK)              // -> [luaproxy] or [err]
+#ifdef LUA_TFOREIGN
+    // The contrib/lua fork: a native foreign value carries its address.
+    if (lua_isforeign(L, abs_idx))
+        return lua_toforeignaddr(L, abs_idx);
+#endif
+
+    // The live package.loaded entry: two table lookups, no call. Not loaded
+    // (the first call, or something dropped it): require it.
+    if (lua_getfield(L, LUA_REGISTRYINDEX, LUA_LOADED_TABLE) == LUA_TTABLE)
+        lua_getfield(L, -1, "luaproxy");              // [loaded, mod]
+    else
+        lua_pushnil(L);                               // [?, nil]
+    lua_remove(L, -2);                                // [mod]
+    if (!lua_istable(L, -1))
     {
-        std::string msg = lua_tostring(L, -1) ? lua_tostring(L, -1) : "?";
-        lua_settop(L, base);
-        throw std::runtime_error(
-            "ptr_from_proxy: cannot require 'luaproxy' (is LUA_CPATH set and "
-            "the liballocs runtime loaded?): " + msg);
+        lua_pop(L, 1);                                // []
+        lua_getglobal(L, "require");                  // [require]
+        lua_pushstring(L, "luaproxy");                // [require, "luaproxy"]
+        if (lua_pcall(L, 1, 1, 0) != LUA_OK)          // -> [luaproxy] or [err]
+        {
+            std::string msg = lua_tostring(L, -1) ? lua_tostring(L, -1) : "?";
+            lua_settop(L, base);
+            throw std::runtime_error(
+                "ptr_from_proxy: cannot require 'luaproxy' (is LUA_CPATH set and "
+                "the liballocs runtime loaded?): " + msg);
+        }
     }
 
     lua_getfield(L, -1, "address_of");                // [luaproxy, fn]
