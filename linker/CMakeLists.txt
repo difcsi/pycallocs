@@ -198,6 +198,9 @@ if(LINKPY_INJECT_STUBS)
     target_compile_definitions(audit PRIVATE LINKPY_INJECT_STUBS)
 endif()
 set_target_properties(audit PROPERTIES PREFIX "" OUTPUT_NAME "audit" SUFFIX ".so")
+# The linkstub cache keys on the auditor's build-id; without one (a GCC built
+# from source does not ask for it) every start hashes the whole file instead.
+target_link_options(audit PRIVATE "LINKER:--build-id")
 
 # --- audit_lua.so (LD_AUDIT library, Lua) -----------------------------------
 # The Lua sibling of audit.so: the SAME auditor source, compiled with
@@ -211,6 +214,7 @@ if(LUA_FOUND)
     target_compile_definitions(audit_lua PRIVATE LINKPY_LANG_LUA)
     set_target_properties(audit_lua PROPERTIES
         PREFIX "" OUTPUT_NAME "audit_lua" SUFFIX ".so")
+    target_link_options(audit_lua PRIVATE "LINKER:--build-id")
 endif()
 
 # --- the runtime linkstub ---------------------------------------------------
