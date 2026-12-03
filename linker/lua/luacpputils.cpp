@@ -78,6 +78,27 @@ lua_State *new_state(const char *(*env)(const char *))
     return L;
 }
 
+// package[field] with `templates` appended.
+static void append_search_path(lua_State *L, const char *field, const std::string &templates)
+{
+    lua_getglobal(L, "package");
+    lua_getfield(L, -1, field);
+    const char *now = lua_tostring(L, -1);
+    std::string path = now != nullptr && *now != '\0' ? std::string(now) + ";" : "";
+    lua_pop(L, 1);
+    path += templates;
+    lua_pushstring(L, path.c_str());
+    lua_setfield(L, -2, field);
+    lua_pop(L, 1);
+}
+
+void add_module_dir(lua_State *L, const char *dir)
+{
+    const std::string d = dir;
+    append_search_path(L, "path", d + "/?.lua;" + d + "/?/init.lua");
+    append_search_path(L, "cpath", d + "/?.so");
+}
+
 void init_lua()
 {
     if (g_L != nullptr)

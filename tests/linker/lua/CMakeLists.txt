@@ -68,6 +68,17 @@ set_tests_properties(lua_check_cache PROPERTIES
 # so the function may not be kept across calls (see ../cpython).
 add_linkpy_test(rebind LANG lua)
 
+# init_lib_dir: the Lua module sits next to libinit.so (copied there at
+# configure time), with no LUA_PATH pointing at it, and the program runs from
+# another directory (./?.lua would find it otherwise): the init library's
+# directory must be on the module search path (see ../cpython).
+add_linkpy_test(init_lib_dir LANG lua)
+file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/init_lib_dir/beside/beside.lua"
+     DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/init_lib_dir")
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/init_lib_dir/elsewhere")
+set_tests_properties(lua_init_lib_dir PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/init_lib_dir/elsewhere")
+
 add_linkpy_typecheck_tests(LANG lua)
 
 # linkstub_pch: the JIT compile loads the Lua flavour's precompiled header

@@ -13,6 +13,12 @@
 __attribute__((constructor)) void init_vms()
 {
     linkpy::lua::init_lua();
+#ifdef LINKPY_INIT_LIB_DIR
+    // Emitted by the auditor: the stub library's directory, searched for
+    // modules after the defaults, so a language module's Lua half can live
+    // beside its init library.
+    linkpy::lua::add_module_dir(linkpy::lua::lua_state(), LINKPY_INIT_LIB_DIR);
+#endif
 
 #ifdef DEBUG
     std::cout << "LuaVM Initialized from linkstub" << std::endl;

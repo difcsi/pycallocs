@@ -203,7 +203,8 @@ std::string record_of(lua_State *L, const std::vector<FunLinkEntry> &linkmap)
 
 } // namespace
 
-check::CheckReport check_functions(std::vector<FunLinkEntry> &linkmap)
+check::CheckReport check_functions(std::vector<FunLinkEntry> &linkmap,
+                                   const std::string &init_dir)
 {
     check::CheckReport report;
     lua_State *L = new_state(linkpy_getenv);
@@ -212,6 +213,8 @@ check::CheckReport check_functions(std::vector<FunLinkEntry> &linkmap)
         report.errors = "linkpy: cannot create a Lua state for the check\n";
         return report;
     }
+    if (!init_dir.empty())
+        add_module_dir(L, init_dir.c_str());
     const char *use_cache = linkpy_getenv("LINKPY_CHECK_CACHE");
     const std::string key = (use_cache == nullptr || std::strcmp(use_cache, "0") != 0)
                                 && !linkstub_cache_dir().empty()

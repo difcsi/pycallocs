@@ -340,7 +340,9 @@ and then configure things before calling into it:
   a language module can keep its Python half next to its `libinit.so`, with
   no `PYTHONPATH` to set and none to lose when the host replaces the
   environment (`python_init_lib_dir`). The auditor emits the directory into the
-  linkstub as `LINKPY_INIT_LIB_DIR`.
+  linkstub as `LINKPY_INIT_LIB_DIR`. A Lua module's half is found there too,
+  after the defaults (`dir/?.lua`, `dir/?/init.lua`, `dir/?.so`), by the
+  link-time check as by the linkstub (`lua_init_lib_dir`).
 * **The auditor reads its settings from a snapshot taken at process start.**
   The auditor lives in its own link-map namespace with its own libc, whose
   `environ` keeps pointing at the original environment block; a host that

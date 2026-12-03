@@ -286,10 +286,11 @@ static bool link_check_enabled()
 }
 
 #ifdef LINKPY_LANG_LUA
-// The Lua check, in the auditor (lua/luacheck.hpp).
+// The Lua check, in the auditor (lua/luacheck.hpp), searching the init
+// library's directory as the linkstub does.
 static linkpy::check::CheckReport check_functions(std::vector<FunLinkEntry> &linkmap)
 {
-    return linkpy::lua::check_functions(linkmap);
+    return linkpy::lua::check_functions(linkmap, init_lib_dir());
 }
 
 // Where to look when the check could not finish.

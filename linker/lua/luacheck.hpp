@@ -1,4 +1,5 @@
 #pragma once
+#include <string>
 #include <vector>
 #include "linkcheck.hpp"
 
@@ -12,7 +13,9 @@
 // module. Throws nothing.
 namespace linkpy::lua {
 
-// Marks the entries found (is_loaded, source_file/source_line).
-check::CheckReport check_functions(std::vector<FunLinkEntry> &linkmap);
+// Marks the entries found (is_loaded, source_file/source_line). `init_dir`,
+// when not empty, is searched last, as the linkstub does (add_module_dir).
+check::CheckReport check_functions(std::vector<FunLinkEntry> &linkmap,
+                                   const std::string &init_dir);
 
 } // namespace linkpy::lua

@@ -46,6 +46,10 @@ void close_lua();
 // `env`, LUA_PATH and LUA_CPATH come from it instead of getenv (the auditor's
 // libc may see a moved environment, linkstub_cache.hpp).
 lua_State *new_state(const char *(*env)(const char *) = nullptr);
+// Search `dir` for modules too, after everything else, as an init library's
+// directory is on the Python side: dir/?.lua and dir/?/init.lua, dir/?.so.
+// Throws nothing.
+void add_module_dir(lua_State *L, const char *dir);
 
 // Push module.function onto the stack, or throw std::runtime_error. The module
 // is the live package.loaded entry, required on the first call (or again if
