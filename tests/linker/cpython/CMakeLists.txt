@@ -136,8 +136,11 @@ set_tests_properties(python_linkstub_cache PROPERTIES
 
 # simple_divide_prelinked_audited: the prelinked program run under the
 # auditor anyway, with the plain test's environment: the auditor matches
-# libinit.so by name and hands the loader its own linkstub.
-add_test(NAME python_simple_divide_prelinked_audited COMMAND python_simple_divide_prelinked_main)
+# libinit.so by name and hands the loader its own linkstub, which a fresh
+# cache directory then holds.
+add_test(NAME python_simple_divide_prelinked_audited
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_prelinked_audited.sh"
+            $<TARGET_FILE:python_simple_divide_prelinked_main>)
 set_tests_properties(python_simple_divide_prelinked_audited PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide_prelinked"
     ENVIRONMENT "${_simple_divide_env}")
@@ -146,7 +149,7 @@ set_tests_properties(python_simple_divide_prelinked_audited PROPERTIES
 # compile that fails and an output directory with a space in its name.
 linkstub_build_cmd(_simple_divide_cmd CALLEE python
     INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/simple_divide/include")
-foreach(_case no_dwarf compile_failure usage_error keep_source workdir_clean output_space)
+foreach(_case no_dwarf compile_failure usage_error output_is_input no_template no_init keep_source workdir_clean output_space)
     add_test(NAME linkpygen_${_case}
         COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_linkpygen_errors.sh" ${_case}
                 $<TARGET_FILE:linkpygen> $<TARGET_FILE:python_simple_divide_init>

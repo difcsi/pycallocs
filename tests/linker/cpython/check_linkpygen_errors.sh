@@ -9,6 +9,10 @@
 #                    that was there before.
 #   usage_error      a usage error is exit 2 with its message, and leaves no
 #                    file at -o.
+#   output_is_input -o naming the --init library is a usage error (exit 2) that
+#                    leaves the stub library alone.
+#   no_template      a missing --template: exit 1 with a message, nothing at -o.
+#   no_init          a missing --init file: exit 1 with a message, nothing at -o.
 #   keep_source      --keep-source writes the generated source.
 #   workdir_clean    the work directory under TMPDIR is gone afterwards.
 #   output_space     an output directory with a space in its name; the
@@ -51,6 +55,34 @@ usage_error)
     printf 'exit status: %s\n' "$status"
     [ "$status" -eq 2 ]
     grep -q '^linkpygen: --host must be c, python or lua' "$tmp/err"
+    [ ! -e "$tmp/libinit.so" ]
+    ;;
+output_is_input)
+    cp "$init" "$tmp/libinit.so"
+    "$gen" --callee python --init "$tmp/libinit.so" --template "$template" \
+        --build-cmd "$cmd" --no-check -o "$tmp/libinit.so" 2> "$tmp/err" || status=$?
+    cat "$tmp/err"
+    printf 'exit status: %s\n' "$status"
+    [ "$status" -eq 2 ]
+    grep -q '^linkpygen: -o .* is the --init library ' "$tmp/err"
+    cmp "$init" "$tmp/libinit.so"
+    ;;
+no_template)
+    "$gen" --callee python --init "$init" --template "$tmp/nope.cpp" \
+        --build-cmd "$cmd" --no-check -o "$tmp/libinit.so" 2> "$tmp/err" || status=$?
+    cat "$tmp/err"
+    printf 'exit status: %s\n' "$status"
+    [ "$status" -eq 1 ]
+    grep -q '^linkpy: ERROR: cannot read the template ' "$tmp/err"
+    [ ! -e "$tmp/libinit.so" ]
+    ;;
+no_init)
+    "$gen" --callee python --init "$tmp/nope.so" --template "$template" \
+        --build-cmd "$cmd" --no-check -o "$tmp/libinit.so" 2> "$tmp/err" || status=$?
+    cat "$tmp/err"
+    printf 'exit status: %s\n' "$status"
+    [ "$status" -eq 1 ]
+    grep -q '^linkpy: ERROR: cannot read the stub library ' "$tmp/err"
     [ ! -e "$tmp/libinit.so" ]
     ;;
 keep_source)

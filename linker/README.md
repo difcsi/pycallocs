@@ -47,7 +47,11 @@ compiles the stub with the same template and build command, and writes the
 result as `libinit.so`. The program links that library in place of the stub
 init library (or `dlopen`s it) and runs without `LD_AUDIT`. CMake projects use
 `linkpy_prelink()` (`linkstub.cmake`), which runs it as a build step and
-exports an imported target `<name>_lib`:
+exports an imported target `<name>_lib`. It is defined in `linker/` and
+callable from there and its subdirectories (it reads that directory's
+variables), not from any CMake project. `OUTPUT_DIR` must not be the stub
+library's own output directory: `libinit.so` would replace it (`linkpygen`
+refuses `-o` equal to `--init`):
 
 ```text
 linkpy_prelink(app_link INIT app_init CALLEE python OUTPUT_DIR ${CMAKE_BINARY_DIR}/lib
@@ -66,7 +70,9 @@ time:
 - The build-time environment and check replace the run-time ones. The Python
   functions are checked in a child interpreter with the build's `PYTHONPATH`
   (a Lua module in-process with its `LUA_PATH`), plus any `CHECK_PATH`
-  directories and the output directory; `NO_CHECK` skips it. The linkstub's
+  directories and the directory the linkstub searches (the output directory,
+  or `--init-dir`'s); `NO_CHECK` skips it. Editing those modules does not re-run
+  the check: `CHECK_PATH` sources are not build dependencies. The linkstub's
   interpreter still starts from the run-time environment.
 - There is no cache. The stub is compiled once, by the build.
 - The init directory, which the linkstub puts on the module search path, is

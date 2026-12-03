@@ -28,7 +28,6 @@
 #include "dwarfmap.hpp"
 #include "linkstub_cache.hpp"
 #include <dlfcn.h>
-#include <sys/wait.h>
 #include <algorithm>
 #include "hostgen.hpp"
 #include "linkgen.hpp"
@@ -45,11 +44,6 @@ static const linkpy::gen::Callee CALLEE = linkpy::gen::Callee::Python;
 #endif
 [[maybe_unused]] static const char *LANG_NAME = linkpy::gen::lang_name(CALLEE);
 
-// Host language of the audited process (env LINKPY_HOST_LANG): who *calls* the
-// foreign functions. Default "c" keeps today's plain extern "C" surface;
-// "python"/"lua" additionally make generate() emit host-language bindings
-// (wrapper functions + module registration) into the linkstub so the host VM
-// can call the callee VM through the C-struct ABI pivot.
 // Opt-in for by-reference CROSS-language arguments (env LINKPY_CROSS_BYREF):
 // pointer parameters cross as proxy handoffs -- the host wrapper extracts the
 // raw address from the host VM's proxy, and the callee marshaller re-proxies
@@ -61,6 +55,11 @@ static bool cross_byref_enabled()
     return env != NULL && *env != '\0' && strcmp(env, "0") != 0;
 }
 
+// Host language of the audited process (env LINKPY_HOST_LANG): who *calls* the
+// foreign functions. Default "c" keeps today's plain extern "C" surface;
+// "python"/"lua" additionally make generate() emit host-language bindings
+// (wrapper functions + module registration) into the linkstub so the host VM
+// can call the callee VM through the C-struct ABI pivot.
 static linkpy::gen::Host host_lang()
 {
     const char *env = linkpy_getenv("LINKPY_HOST_LANG");

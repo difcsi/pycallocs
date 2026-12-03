@@ -21,10 +21,10 @@
 // Unless --no-check, the functions are checked first, as the auditor does at
 // every start: each stub's module must load and define its function. A Python
 // module is searched on PYTHONPATH, the interpreter's defaults, the
-// --check-path directories and the output directory (LINKPY_PYTHON names
+// --check-path directories and the directory the linkstub searches (LINKPY_PYTHON names
 // another interpreter); a Lua module on src/?.lua;src/?/init.lua;./?.lua (from
 // the working directory, as the linkstub's state), the --check-path
-// directories, LUA_PATH, Lua's defaults and the output directory. A Lua callee
+// directories, LUA_PATH, Lua's defaults and the directory the linkstub searches. A Lua callee
 // needs a build with Lua.
 //
 // Exit 0 when the library is written, 1 when it could not be generated or
@@ -70,6 +70,25 @@ static void remove_output(const std::string &out)
     std::error_code ec;
     if (!out.empty())
         fs::remove(out, ec);
+}
+
+// Whether `a` and `b` name one file, or would once created.
+static bool same_file(const std::string &a, const std::string &b)
+{
+    std::error_code ec;
+    if (a.empty() || b.empty())
+        return false;
+    if (fs::equivalent(a, b, ec))
+        return true;
+    const fs::path pa = fs::weakly_canonical(a, ec);
+    return !ec && pa == fs::weakly_canonical(b, ec) && !ec;
+}
+
+// Whether `path` is a file that can be read.
+static bool readable(const std::string &path)
+{
+    std::error_code ec;
+    return fs::is_regular_file(path, ec) && access(path.c_str(), R_OK) == 0;
 }
 
 // A fresh directory under $TMPDIR (or /tmp), "" when none could be made.
@@ -172,7 +191,16 @@ int main(int argc, char **argv)
     for (int i = 1; i + 1 < argc; i++)
         if (std::string(argv[i]) == "-o")
             out = argv[i + 1];
-    const auto bail = [&](int status) { remove_output(out); return status; };
+    // -o that is the --init library is its input: never removed.
+    std::string init_arg;
+    for (int i = 1; i + 1 < argc; i++)
+        if (std::string(argv[i]) == "--init")
+            init_arg = argv[i + 1];
+    const auto bail = [&](int status) {
+        if (!same_file(init_arg, out))
+            remove_output(out);
+        return status;
+    };
     for (int i = 1; i < argc; i++)
     {
         const std::string arg = argv[i];
@@ -224,6 +252,8 @@ int main(int argc, char **argv)
         return bail(usage("--host must be c, python or lua"));
     if (host != "c" && host_tmpl.empty())
         return bail(usage("--host " + host + " needs --host-template"));
+    if (same_file(init, out))
+        return usage("-o " + out + " is the --init library " + init + ": it would replace its own input");
     const gen::Callee lang = callee == "lua" ? gen::Callee::Lua : gen::Callee::Python;
 
     std::string lua_path;
@@ -249,6 +279,14 @@ int main(int argc, char **argv)
     remove_output(out);
     std::error_code ec;
 
+    for (const auto &[what, path] : {std::pair<const char *, const std::string &>{"the stub library", init},
+                                     {"the template", tmpl}, {"the host template", host != "c" ? host_tmpl : tmpl}})
+        if (!readable(path))
+        {
+            std::cerr << "linkpy: ERROR: cannot read " << what << " " << path << "\n";
+            return 1;
+        }
+
     std::vector<FunLinkEntry> linkmap = gen::load_linkmap(init);
     if (linkmap.empty())
     {
@@ -258,17 +296,19 @@ int main(int argc, char **argv)
 
     // The output's directory, absolute even for a bare file name.
     const std::string out_dir = fs::absolute(out, ec).parent_path().lexically_normal().string();
+    // Where the linkstub looks for modules at run time, so where the check does.
+    const std::string init_dir_path = init_dir == "runtime" ? out_dir : fs::absolute(init_dir, ec).lexically_normal().string();
     if (!no_check)
     {
         linkpy::check::CheckReport report;
         std::string hint = "--no-check skips the check";
 #ifdef LINKPYGEN_LUA
         if (lang == gen::Callee::Lua)
-            report = linkpy::lua::check_functions(linkmap, out_dir);
+            report = linkpy::lua::check_functions(linkmap, init_dir_path);
         else
 #endif
         {
-            check_path.push_back(out_dir);
+            check_path.push_back(init_dir_path);
             report = linkpy::py::check_functions(linkmap, check_path);
             hint = "interpreter " + linkpy::py::check_interpreter() + "; LINKPY_PYTHON names another, " + hint;
         }
@@ -287,7 +327,7 @@ int main(int argc, char **argv)
     opts.dwarf_path = init;
     opts.template_path = tmpl;
     // Runtime: the build-time directory is what the linkstub falls back to.
-    opts.init_dir_path = init_dir == "runtime" ? out_dir : fs::absolute(init_dir, ec).lexically_normal().string();
+    opts.init_dir_path = init_dir_path;
     opts.init_dir = init_dir == "runtime" ? gen::InitDir::Runtime : gen::InitDir::Fixed;
 
     const std::string work = make_workdir();

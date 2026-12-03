@@ -206,11 +206,23 @@ endfunction()
 # place of INIT. A program linking it runs without LD_AUDIT. The build command
 # is linkstub_build_cmd()'s for the same CALLEE, HOST, INCLUDE_DIRS and
 # LUA_HOST_CFLAGS; the library is rebuilt when the stub library, the templates,
-# linkpygen or the prebuilt linkstub parts change.
+# linkpygen or the prebuilt linkstub parts change. OUTPUT_DIR must not be INIT's
+# own output directory (LIBRARY_OUTPUT_DIRECTORY): the output would replace it.
+# Defined here in linker/: call it from this directory or below, it reads that
+# directory's variables.
 # ---------------------------------------------------------------------------
 function(linkpy_prelink name)
     cmake_parse_arguments(A "CROSS_BYREF;NO_CHECK"
         "INIT;CALLEE;OUTPUT_DIR;HOST;LUA_HOST_CFLAGS" "INCLUDE_DIRS;CHECK_PATH" ${ARGN})
+    # The output is the library the program links in INIT's place: not INIT's own file.
+    get_target_property(init_dir ${A_INIT} LIBRARY_OUTPUT_DIRECTORY)
+    if(init_dir AND NOT init_dir MATCHES "\\$<")
+        get_filename_component(init_dir "${init_dir}" REALPATH BASE_DIR "${CMAKE_CURRENT_BINARY_DIR}")
+        get_filename_component(real_out "${A_OUTPUT_DIR}" REALPATH BASE_DIR "${CMAKE_CURRENT_BINARY_DIR}")
+        if(init_dir STREQUAL real_out)
+            message(FATAL_ERROR "linkpy_prelink(${name}): OUTPUT_DIR ${A_OUTPUT_DIR} is ${A_INIT}'s own output directory; libinit.so would replace its input")
+        endif()
+    endif()
     set(fwd "")
     foreach(arg HOST LUA_HOST_CFLAGS)
         if(DEFINED A_${arg})
