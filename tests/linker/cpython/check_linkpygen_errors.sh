@@ -46,11 +46,11 @@ compile_failure)
 usage_error)
     printf 'stale\n' > "$tmp/libinit.so"
     "$gen" --callee python --init "$init" --template "$template" \
-        --build-cmd "$cmd" --host c -o "$tmp/libinit.so" 2> "$tmp/err" || status=$?
+        --build-cmd "$cmd" --host fortran -o "$tmp/libinit.so" 2> "$tmp/err" || status=$?
     cat "$tmp/err"
     printf 'exit status: %s\n' "$status"
     [ "$status" -eq 2 ]
-    grep -q '^linkpygen: --host: not supported yet' "$tmp/err"
+    grep -q '^linkpygen: --host must be c, python or lua' "$tmp/err"
     [ ! -e "$tmp/libinit.so" ]
     ;;
 keep_source)

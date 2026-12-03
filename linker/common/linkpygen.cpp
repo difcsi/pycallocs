@@ -13,16 +13,19 @@
 //
 // The linkstub searches for modules the directory it is loaded from, found at
 // run time (--init-dir runtime), as it searches the stub library's under the
-// auditor; --init-dir <dir> bakes in <dir> instead. Not supported yet: a VM
-// host.
+// auditor; --init-dir <dir> bakes in <dir> instead. --host python|lua adds the
+// bindings of that host VM from its --host-template (LINKPY_HOST_LANG and
+// HOST_TEMPLATE_PATH under the auditor); --cross-byref lets pointer parameters
+// cross to it as proxy handoffs (LINKPY_CROSS_BYREF).
 //
 // Unless --no-check, the functions are checked first, as the auditor does at
 // every start: each stub's module must load and define its function. A Python
 // module is searched on PYTHONPATH, the interpreter's defaults, the
 // --check-path directories and the output directory (LINKPY_PYTHON names
-// another interpreter); a Lua module on the --check-path directories,
-// LUA_PATH, Lua's defaults and the output directory. A Lua callee needs a
-// build with Lua.
+// another interpreter); a Lua module on src/?.lua;src/?/init.lua;./?.lua (from
+// the working directory, as the linkstub's state), the --check-path
+// directories, LUA_PATH, Lua's defaults and the output directory. A Lua callee
+// needs a build with Lua.
 //
 // Exit 0 when the library is written, 1 when it could not be generated or
 // built, 2 on a usage error (nothing is left at -o then, but for a missing -o).
@@ -43,10 +46,6 @@
 extern "C" {
 #include <lualib.h>
 }
-
-// lua/luacpputils.cpp needs it; a linkstub has the Lua template's, and the
-// check never calls it.
-namespace linkpy::lua { void ensure_vm() {} }
 #endif
 
 namespace fs = std::filesystem;
@@ -62,12 +61,6 @@ static int usage(const std::string &why)
                  "                 [--host c|python|lua --host-template <file>] [--cross-byref]\n"
                  "                 [--init-dir runtime|<dir>] [--check-path <dir>]... [--no-check]\n"
                  "                 [--keep-source <file>]\n";
-    return 2;
-}
-
-static int unsupported(const std::string &flag)
-{
-    std::cerr << "linkpygen: " << flag << ": not supported yet\n";
     return 2;
 }
 
@@ -172,8 +165,9 @@ static void capture_environment(const std::string &lua_path)
 int main(int argc, char **argv)
 {
     std::string callee, init, tmpl, build_cmd, out, keep_source, init_dir = "runtime";
+    std::string host = "c", host_tmpl;
     std::vector<std::string> check_path;
-    bool no_check = false;
+    bool no_check = false, cross_byref = false;
     // A usage error removes the library at -o too, wherever -o stands.
     for (int i = 1; i + 1 < argc; i++)
         if (std::string(argv[i]) == "-o")
@@ -188,9 +182,10 @@ int main(int argc, char **argv)
             continue;
         }
         if (arg == "--cross-byref")
-            return bail(unsupported(arg));
-        if (arg == "--host" || arg == "--host-template")
-            return bail(unsupported(arg));
+        {
+            cross_byref = true;
+            continue;
+        }
         if (arg == "--check-path")
         {
             if (++i == argc)
@@ -205,6 +200,8 @@ int main(int argc, char **argv)
                          : arg == "-o"              ? &out
                          : arg == "--keep-source"   ? &keep_source
                          : arg == "--init-dir"      ? &init_dir
+                         : arg == "--host"          ? &host
+                         : arg == "--host-template" ? &host_tmpl
                                                     : nullptr;
         if (val == nullptr)
             return bail(usage("unknown option " + arg));
@@ -223,6 +220,10 @@ int main(int argc, char **argv)
 #endif
     if (init.empty() || tmpl.empty() || build_cmd.empty() || out.empty())
         return bail(usage("--init, --template, --build-cmd and -o are required"));
+    if (host != "c" && host != "python" && host != "lua")
+        return bail(usage("--host must be c, python or lua"));
+    if (host != "c" && host_tmpl.empty())
+        return bail(usage("--host " + host + " needs --host-template"));
     const gen::Callee lang = callee == "lua" ? gen::Callee::Lua : gen::Callee::Python;
 
     std::string lua_path;
@@ -280,6 +281,9 @@ int main(int argc, char **argv)
     }
 
     gen::Options opts{.callee = lang};
+    opts.host = host == "python" ? gen::Host::Python : host == "lua" ? gen::Host::Lua : gen::Host::C;
+    opts.host_template_path = host_tmpl;
+    opts.cross_byref = cross_byref;
     opts.dwarf_path = init;
     opts.template_path = tmpl;
     // Runtime: the build-time directory is what the linkstub falls back to.

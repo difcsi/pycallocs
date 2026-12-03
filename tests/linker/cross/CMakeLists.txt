@@ -4,9 +4,9 @@
 # on one side or the other.
 
 add_linkpy_cross_test(py_calls_lua_divide HOST python CALLEE lua)
-add_linkpy_cross_test(py_calls_lua_point HOST python CALLEE lua)
+add_linkpy_cross_test(py_calls_lua_point HOST python CALLEE lua PRELINK)
 add_linkpy_cross_test(lua_calls_py_divide HOST lua CALLEE python)
-add_linkpy_cross_test(lua_calls_py_point HOST lua CALLEE python)
+add_linkpy_cross_test(lua_calls_py_point HOST lua CALLEE python PRELINK)
 
 # linkstub_pch: the JIT compile loads the cross flavour's precompiled header,
 # both VMs' headers (see python_linkstub_pch).
@@ -80,8 +80,9 @@ add_linkpy_cross_test(bench_lua_py HOST lua CALLEE python)
 
 # Negative: a pointer parameter cannot cross the language boundary by default;
 # the auditor must reject it before spending a JIT compile (asserted on the
-# diagnostic via PASS_REGULAR_EXPRESSION -- the auditor exits nonzero).
-add_linkpy_cross_test(py_calls_lua_reject_ptr HOST python CALLEE lua
+# diagnostic via PASS_REGULAR_EXPRESSION -- the auditor exits nonzero), and
+# linkpygen before building the prelinked twin.
+add_linkpy_cross_test(py_calls_lua_reject_ptr HOST python CALLEE lua PRELINK
     PASS_REGEX "by-reference does not cross language boundaries")
 
 # By-reference crossing (LINKPY_CROSS_BYREF=1): the host VM's proxy hands its

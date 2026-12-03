@@ -350,7 +350,7 @@ endfunction()
 
 # ---------------------------------------------------------------------------
 # add_linkpy_cross_test(<name> HOST <python|lua> CALLEE <python|lua>
-#                       [PASS_REGEX <re>])
+#                       [PASS_REGEX <re>] [PRELINK])
 #
 # Cross-language fixture: <name>/include/*.<callee-ext>.h and
 # <name>/src/*.<callee-ext> exactly as add_linkpy_test, but the caller is a
@@ -375,6 +375,12 @@ endfunction()
 # LINKPY_CROSS_BYREF=1 under the liballocs preload with both proxy extensions
 # reachable. Register BYREF fixtures only under LINKPY_BYREF_TESTS.
 #
+# With PRELINK, also cross_<name>_prelinked: the same app against the linkstub
+# linkpygen built ahead of time (linkpy_prelink, HOST and the callee's check),
+# run without the auditor. With PASS_REGEX, that test runs linkpygen itself,
+# expected to fail with the same diagnostic: a rejected linkstub cannot be a
+# build step.
+#
 # Three optional arguments let one fixture run under a second interpreter (the
 # benchmark fixtures do: the same by-reference app under stock Lua and under
 # the contrib/lua fork). The work directory and the target names always derive
@@ -392,7 +398,7 @@ set(LINKPY_POLYLUA_INTERP "${PYCALLOCS_ROOT}/contrib/lua/lua" CACHE FILEPATH
     "the contrib/lua fork built with LIBALLOCS_CONFIG=1 (native foreign values)")
 
 function(add_linkpy_cross_test name)
-    cmake_parse_arguments(ARG "BYREF"
+    cmake_parse_arguments(ARG "BYREF;PRELINK"
         "HOST;CALLEE;PASS_REGEX;FIXTURE;LUA_INTERP;LUA_HOST_CFLAGS" "" ${ARGN})
     set(fixture "${name}")
     if(ARG_FIXTURE)
@@ -516,4 +522,36 @@ function(add_linkpy_cross_test name)
         set_tests_properties(${test_name} PROPERTIES
             PASS_REGULAR_EXPRESSION "${ARG_PASS_REGEX}")
     endif()
+
+    if(NOT ARG_PRELINK)
+        return()
+    endif()
+    # Its own work directory: the app loads ./libinit.so.
+    set(prelinked_dir "${work_dir}_prelinked")
+    file(MAKE_DIRECTORY "${prelinked_dir}")
+    file(CREATE_LINK "${test_dir}/src" "${prelinked_dir}/src" SYMBOLIC)
+    if(ARG_PASS_REGEX)
+        add_test(NAME ${test_name}_prelinked
+            COMMAND linkpygen --callee ${ARG_CALLEE} --init $<TARGET_FILE:${test_name}_init>
+                    --template "${template}" --host ${ARG_HOST} --host-template "${host_template}"
+                    --check-path "${prelinked_dir}/src" --build-cmd "${linkstub_cmd}"
+                    -o "${prelinked_dir}/libinit.so")
+        set_tests_properties(${test_name}_prelinked PROPERTIES
+            PASS_REGULAR_EXPRESSION "${ARG_PASS_REGEX}")
+        return()
+    endif()
+    set(byref "")
+    if(ARG_BYREF)
+        set(byref CROSS_BYREF)
+    endif()
+    linkpy_prelink(${test_name}_prelink INIT ${test_name}_init CALLEE ${ARG_CALLEE}
+        HOST ${ARG_HOST} ${byref} OUTPUT_DIR "${prelinked_dir}" INCLUDE_DIRS "${include_dir}"
+        LUA_HOST_CFLAGS "${lua_host_cflags}" CHECK_PATH "${prelinked_dir}/src")
+
+    # No LD_AUDIT, TEMPLATE_PATH, HOST_TEMPLATE_PATH, LINKPY_HOST_LANG,
+    # LINKSTUB_BUILD_CMD or INIT_DWARF_PATH.
+    add_test(NAME ${test_name}_prelinked COMMAND ${run_cmd})
+    set_tests_properties(${test_name}_prelinked PROPERTIES
+        WORKING_DIRECTORY "${prelinked_dir}"
+        ENVIRONMENT "LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache-prelinked;${helper_env}${byref_env}")
 endfunction()
