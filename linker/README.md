@@ -234,7 +234,10 @@ Semantics and limits:
 * **By reference with `LINKPY_CROSS_BYREF=1`.** A pointer parameter then
   crosses as a **proxy handoff**: the generated host wrapper extracts the raw
   address from the host VM's proxy (`allocs.address_of` / luaproxy's
-  `address_of`), it crosses the C trampoline as a plain pointer, and the
+  `address_of`, found through `package.loaded`; a native foreign value of the
+  `contrib/lua` fork gives its address with `lua_toforeignaddr`, a path
+  compiled only when the host wrapper is built with `-DLUA_USE_LIBALLOCS`,
+  which the fork's makefile defines under `LIBALLOCS_CONFIG=1`), it crosses the C trampoline as a plain pointer, and the
   callee marshaller re-proxies it (`proxy_from_address` on either side) — one
   live C object, two VMs, writes visible in both. This requires the liballocs
   runtime (preload + base-types provider), the object to be liballocs-typed
@@ -439,7 +442,8 @@ and then configure things before calling into it:
   `-DDEBUG`, say) and parses the headers instead, saying so on stderr
   (`-Winvalid-pch`); `*_linkstub_pch` assert that the default commands use it.
   A Lua host built against other headers (the `contrib/lua` fork) cannot use
-  either part and compiles the sources. The objects are keyed in the cache by
+  either part and compiles the sources (with `-DLUA_USE_LIBALLOCS` for its
+  by-reference fast path, see above). The objects are keyed in the cache by
   path, size and modification time, so a rebuild of them is a cache miss.
 * **`src`.** The `src` directory next to the working directory is searched for
   modules only when it exists, as an absolute path (`python_no_src_dir`).

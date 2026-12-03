@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
 """Cycles per iteration spent inside each liballocs query site, from a perf
 call-graph profile: a sample counts for a site when its stack holds a liballocs
-query entry whose nearest caller is that site. usage: sitecost.py DATA CYC_PER_ITER"""
+query entry whose nearest caller is that site. usage: sitecost.py [--inline] DATA CYC_PER_ITER
+--inline resolves inlined frames with perf script --inline, which takes 30+ min
+on a ~58k-sample profile; the default is --no-inline."""
 import subprocess, sys, os, collections, re
-data, cyc = sys.argv[1], float(sys.argv[2])
-p = subprocess.Popen([os.environ.get('PERF', 'perf'), 'script', '-i', data, '-F', 'ip,sym', '--inline'],
+args = sys.argv[1:]
+inline = '--inline' in args
+args = [a for a in args if a != '--inline']
+data, cyc = args[0], float(args[1])
+p = subprocess.Popen([os.environ.get('PERF', 'perf'), 'script', '-i', data, '-F', 'ip,sym',
+                      '--inline' if inline else '--no-inline'],
                      stdout=subprocess.PIPE, text=True, stderr=subprocess.DEVNULL)
 ENTRY = ('__liballocs_get_alloc_info', '__liballocs_attach_lifetime_policy', '__liballocs_detach_lifetime_policy')
 CALLERS = ('Proxy_GetOrCreateBase', '__fetch_bounds_internal', 'addrproxy_initlength', 'Proxy_Register_To_Dict',

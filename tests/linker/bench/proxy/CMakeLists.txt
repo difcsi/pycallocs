@@ -7,6 +7,9 @@
 # Not run through tests/run_test.cmake: `cmake -P` aborts under the liballocs
 # preload. The script compares its own output with --expect and prints a
 # unified diff on a mismatch.
+if(CMAKE_VERSION VERSION_LESS 3.28)
+    message(STATUS "cross_reproxy_queries skipped: get_test_property(DIRECTORY) needs CMake >= 3.28")
+else()
 get_test_property(cross_bench_lua_py_ref ENVIRONMENT DIRECTORY "${LINKPY_TESTS_DIR}/cross" _reproxy_env)
 get_test_property(cross_bench_lua_py_ref WORKING_DIRECTORY DIRECTORY "${LINKPY_TESTS_DIR}/cross" _reproxy_workdir)
 list(FILTER _reproxy_env EXCLUDE REGEX "^LD_AUDIT=")
@@ -17,6 +20,7 @@ add_test(NAME cross_reproxy_queries
 set_tests_properties(cross_reproxy_queries PROPERTIES
     WORKING_DIRECTORY "${_reproxy_workdir}"
     ENVIRONMENT "${_reproxy_env}")
+endif()
 
 # Tools of proxy_bench.py (what a proxy's life costs, counted in-process; see
 # tests/linker/bench/README.md). Built into <build>/bench/proxy/:

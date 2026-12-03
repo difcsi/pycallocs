@@ -1,5 +1,9 @@
 #include "foreign_library.h"
 
+#if PY_VERSION_HEX < 0x030D0000
+#error "pycallocs needs Python >= 3.13 (PyDict_Pop)"
+#endif
+
 // FIXME: Use more efficient representation than PyDict
 static PyObject *proxy_dict; // Weak reference over values (using PyLong to store refs)
 static PyObject *proxy_pointing_addr_dict; // Strong refs over values
@@ -106,13 +110,15 @@ static void proxy_delref(const void *target, const void **from)
             PyErr_Restore(ptype, pvalue, ptraceback);
         }
     }
-    // PyDict_Pop on an absent key just returns 0: no KeyError is raised, so
+    // PyDict_Pop (Python 3.13+) on an absent key just returns 0: no KeyError is raised, so
     // nothing needs saving.  Only dropping the popped value (which may free
     // the proxy and run arbitrary code) can disturb the caller's pending exception.
     PyObject *popped = NULL;
     int r = PyDict_Pop(proxy_pointing_addr_dict, from_key, &popped);
     if (r < 0)
     {
+        // Unreachable for PyLong keys in this private dict (hashing and
+        // comparing ints cannot fail); cleared defensively.
         PyErr_Clear();
     }
     else if (r > 0)
@@ -282,9 +288,13 @@ ProxyObject *Proxy_GetOrCreateBase(void *addr)
     if (creating_base) return NULL;
 
     // A live base proxy this function registered for exactly `addr` is what the
-    // query below would lead to: it holds the object's lifetime policy (or Alaska
-    // refcount), so the allocation is still the one liballocs typed, and `addr`
-    // is its base (handle), so the base computation below is the identity.
+    // query below would lead to, with one exception: it holds the object's
+    // lifetime policy (or Alaska refcount), so the allocation is still the one
+    // liballocs typed, and `addr` is its base (handle), so the base computation
+    // below is the identity.  The exception: after an in-place realloc of a
+    // proxied object at an untyped allocation site, the query finds no type and
+    // returns NULL, where this returns the still-registered live proxy of that
+    // same address.
     ProxyObject *proxy = lookup_proxydict(addr);
     if (proxy && proxy->p_query_base && proxy->p_ptr == addr)
     {

@@ -109,8 +109,11 @@ object. `figure10.json` has the count of every file, for a different rule.
   callable on every call, so that a reload is seen, and parks the GIL between
   calls (`docs/LINKPY_OVERHEAD_2026-11-02.md`, section 2, prices both).
 * By value against by reference is not "a copy against no copy" alone. On
-  every call the by-reference host wrapper does `require("luaproxy")` and
-  `address_of` through two `lua_pcall`s (`linker/lua/luacpputils.cpp`), the
+  every call the by-reference host wrapper looks `luaproxy` up in
+  `package.loaded` (two table lookups, no `require`) and calls its
+  `address_of` through one `lua_pcall`; on the contrib/lua fork a native
+  foreign value gives its address directly, when the wrapper is built with
+  `-DLUA_USE_LIBALLOCS` (`linker/lua/luacpputils.cpp`), the
   Python side calls `allocs.proxy_from_address`
   (`linker/cpython/pycpputils.cpp`), and the whole process, CPython's
   allocator included, runs under the liballocs preload, which the by-value
@@ -228,7 +231,7 @@ tests/linker/bench/proxy/proxy_bench.py -B build -r 5 --label before
 # ... change ...
 tests/linker/bench/proxy/proxy_bench.py -B build -r 5 --label after
 tests/linker/bench/proxy/proxy_bench.py -B build --compare before after
-#   pfa_fresh: 3202 -> 2100 cycles (-34.4 %), queries 5.00 -> 3.00
+#   pfa_fresh: 3188 -> 1811 cycles (-43.2 %), queries 5.00 -> 3.00   (91e86b4 vs 033bf1f)
 ```
 
 **What the numbers are.** User-mode cycles (and instructions) counted
@@ -255,14 +258,16 @@ none). `--preload SO` replaces the `liballocs_preload.so` entry of every
 | `pfa_cycle1000`, `pfa_hit1000` | the same over 1000 distinct points round-robin, each proxy dead (`cycle`) or alive (`hit`) when its address comes round again: colder caches |
 | `describe_proxy`, `describe_ns` | the callee `describe(p)` on a live proxy and on a namespace of two ints: the cost of reading fields of a proxy |
 | `route_value`, `route_ref`, `route_native` | `app_counted.lua`: the describe loop of the `cross_bench_lua_py*` routes (a struct by value; a `points.so` object by reference through luaproxy; the same through the contrib/lua fork's native value) |
-| `c_full`, `c_noop` | `micro_lua.lua` + `ptrprobe.c`: `linkpy::lua::ptr_from_proxy`, the host wrapper's per-call sequence (`require("luaproxy")`, `address_of`), against a C function that does nothing |
+| `c_full`, `c_noop` | `micro_lua.lua` + `ptrprobe.c`: `linkpy::lua::ptr_from_proxy`, the host wrapper's per-call sequence (the `package.loaded` lookup of `luaproxy`, `address_of`), against a C function that does nothing |
 | `walk_raw_fresh`, `walk_raw_kept` | `walk_py.py`: a depth-first walk of a 1023-node binary search tree owned by C (`bintree.so`, plain allocscc), per node visit. `fresh`: each node's proxy dies after its visit, so every pass re-proxies every node; `kept`: a proxy of every node is held, so pointer reads find a live base proxy |
 | `walk_alaska_fresh`, `walk_alaska_kept` | `walk_elflib.py`: the same walk on the `tests/py` Alaska-transformed bintree, loaded the way the suite loads it (elflib), in that suite's environment, with its cwd a `tests/py` test directory because elflib searches `./` first |
 | `q_*` | `qcost.py`: one liballocs query (`__liballocs_get_alloc_info`, with and without the size), an attach+detach of a lifetime policy, a `getenv` and an empty loop, from C |
 
-The walks need `test-libs` (the Alaska bintree) and the by-reference ctests of
-the build (`LINKPY_BYREF_TESTS=ON`); an item whose ctest or tool is missing is
-reported as not measured and the others still run.
+The `bench_proxy_tools` target and every item that uses the
+`cross_bench_lua_py_ref` spec (the `route_*` and `c_*` items and the
+by-reference probes) need `LINKPY_BYREF_TESTS=ON` and a Lua; the walks also
+need `test-libs` (the Alaska bintree). An item whose ctest or tool is missing
+is reported as not measured and the others still run.
 
 **Tracing and attribution** (not run by `proxy_bench.py`; they stop the
 process, so they give counts and shares, not cycles to compare):
@@ -280,12 +285,14 @@ process, so they give counts and shares, not cycles to compare):
   `PYTHONPATH`, `PROXY_BENCH_LIB=build/bench/proxy` and `META_BASE=build/bench/proxy/meta`).
   Differences of runs with 1 and 3 passes, divided by the visits, give the
   per-visit events.
-* `sitecost.py DATA CYCLES_PER_ITER` splits a `perf record -g` call-graph
+* `sitecost.py [--inline] DATA CYCLES_PER_ITER` splits a `perf record -g` call-graph
   profile into the cycles spent below each liballocs query site
   (`__liballocs_get_alloc_info <- addrproxy_initlength`, ...). Record through
   `perfwrap.sh record -F 20000 -g -- <command>` (same loader-variable rule as
   `gdbwrap.sh`; `PERF` names the perf binary when `perf` is only Ubuntu's
   wrapper) and pass the cycles per iteration `proxy_bench.py` reported.
+  Inlined frames are not resolved by default (`perf script --no-inline`);
+  `--inline` turns that on, at 30+ minutes for a ~58k-sample profile.
 
 The numbers move with the machine's liballocs and Python, so compare labels
 taken on the same build and CPU, and re-take the `before` label after

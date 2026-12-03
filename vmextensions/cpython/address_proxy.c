@@ -228,7 +228,8 @@ static void addrproxy_initlength(AddressProxyObject *self, ForeignTypeObject *ty
         return;
     }
 
-    // HACK: minicrunch starts with a liballocs query. We *hope* the pointer doesn't move mid query (TODO: pin)
+    // HACK: minicrunch starts with a liballocs query unless it is handed the
+    // allocation info (as it is when info is passed). We *hope* the pointer doesn't move mid query (TODO: pin)
     // after the query completes, minicrunch calculates bounds that are relative to the original pointer.
     // we stash the raw pointer to support reallocations after query complete but before minicrunch return
     void *ptr = ss_translate(self->p_base.p_ptr);
