@@ -1,0 +1,6 @@
+reproxy queries: 5.00
+live lookup queries: 1.00
+same proxy while alive: True
+values after re-proxy: 3 4
+interior address: __PTR_Point
+exception kept across proxy death: KeyError

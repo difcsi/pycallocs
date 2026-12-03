@@ -104,6 +104,7 @@ if(LINKPY_BYREF_TESTS)
     else()
         message(STATUS "linkpy: cross_bench_lua_py_native skipped (no ${LINKPY_POLYLUA_INTERP})")
     endif()
+    add_subdirectory("${LINKPY_TESTS_DIR}/bench/proxy" bench_proxy)
 else()
     message(STATUS "linkpy: cross by-reference tests disabled; "
                    "-DLINKPY_BYREF_TESTS=ON (with liballocs paths) to enable")
