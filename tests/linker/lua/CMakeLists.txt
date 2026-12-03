@@ -54,6 +54,15 @@ add_linkpy_test(environ_moved LANG lua DLOPEN)
 set_property(TEST lua_environ_moved APPEND PROPERTY ENVIRONMENT
     "LUA_PATH=${CMAKE_CURRENT_SOURCE_DIR}/environ_moved/elsewhere/?.lua;;")
 
+# check_cache: a start whose check is recorded and unchanged runs no module
+# code in the auditor; a shadowing module invalidates the record.
+add_test(NAME lua_check_cache
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_check_cache.sh"
+            $<TARGET_FILE:lua_simple_divide_main>)
+set_tests_properties(lua_check_cache PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide"
+    ENVIRONMENT "${_simple_divide_env}")
+
 # rebind: each call sees the module as it is at that moment -- a function
 # reassigned in the module's table and a module replaced in package.loaded --
 # so the function may not be kept across calls (see ../cpython).

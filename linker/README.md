@@ -389,7 +389,13 @@ and then configure things before calling into it:
   unchanged runs no interpreter; any change, a module that now shadows one of
   them included, runs the check again (`python_check_cache`). A failed check is
   never recorded. Records get the linkstubs' ownership checks;
-  `LINKPY_CHECK_CACHE=0` bypasses them.
+  `LINKPY_CHECK_CACHE=0` bypasses them. A Lua check is recorded the same way,
+  keyed by the Lua release, the search path the check's state ended up with, the
+  working directory and the checked pairs; its record lists each module the
+  check loaded as `package.searchpath` finds it (the file, and the directory of
+  every template tried before it), so an unchanged program runs no module code in
+  the auditor; a module loaded through `package.preload` or a searcher of its own
+  is checked on every start (`lua_check_cache`).
 * **Signals.** The interpreter is started with `Py_InitializeEx(0)`: Python's
   signal handlers are not installed in the host (`python_no_signal_handlers`).
 * **GIL.** Once the embedded interpreter is up, the linkstub parks the GIL
