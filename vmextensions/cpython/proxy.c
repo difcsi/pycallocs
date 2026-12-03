@@ -89,25 +89,39 @@ static void proxy_delref(const void *target, const void **from)
      * Just ignore them => No check for existing key
      * Deleting the item from dict decref the proxy object and can trigger
      * deletion. */
-    PyObject *type, *value, *traceback;
-    PyErr_Fetch(&type, &value, &traceback); // Save the current exception
     // Inside a foreign-call defer window, park the proxy this slot points at so the
-    // DelItem below doesn't free it mid-call -- the callee may be returning it.
+    // pop below doesn't free it mid-call -- the callee may be returning it.
     if (proxy_defer_depth > 0)
     {
         PyObject *parked = PyDict_GetItem(proxy_pointing_addr_dict, from_key); // borrowed
         if (parked)
         {
+            // List allocation can fail and set an error; keep the caller's pending
+            // exception out of its way.
+            PyObject *ptype, *pvalue, *ptraceback;
+            PyErr_Fetch(&ptype, &pvalue, &ptraceback);
             if (!proxy_deferred_list) proxy_deferred_list = PyList_New(0);
             if (!proxy_deferred_list || PyList_Append(proxy_deferred_list, parked) < 0)
                 PyErr_Clear();
+            PyErr_Restore(ptype, pvalue, ptraceback);
         }
     }
-    if (PyDict_DelItem(proxy_pointing_addr_dict, from_key) < 0)
+    // PyDict_Pop on an absent key just returns 0: no KeyError is raised, so
+    // nothing needs saving.  Only dropping the popped value (which may free
+    // the proxy and run arbitrary code) can disturb the caller's pending exception.
+    PyObject *popped = NULL;
+    int r = PyDict_Pop(proxy_pointing_addr_dict, from_key, &popped);
+    if (r < 0)
     {
         PyErr_Clear();
     }
-    PyErr_Restore(type, value, traceback);
+    else if (r > 0)
+    {
+        PyObject *type, *value, *traceback;
+        PyErr_Fetch(&type, &value, &traceback); // Save the current exception
+        Py_DECREF(popped);
+        PyErr_Restore(type, value, traceback);
+    }
     Py_DECREF(from_key);
 }
 
