@@ -41,10 +41,12 @@ endforeach()
 # does, unless --no-check.
 linkstub_build_cmd(_simple_divide_cmd CALLEE lua
     INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/simple_divide/include")
+# LUA_VERSUFFIX: Lua reads LUA_PATH_<major>_<minor> before LUA_PATH.
+string(REGEX REPLACE "^([0-9]+)\\.([0-9]+).*" "_\\1_\\2" _lua_versuffix "${LUA_VERSION}")
 add_test(NAME lua_prelink_missing_function
     COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_prelink_missing_function.sh"
             $<TARGET_FILE:linkpygen> $<TARGET_FILE:lua_simple_divide_init>
-            "${LINKPY_LUA_TEMPLATE}" "${_simple_divide_cmd}")
+            "${LINKPY_LUA_TEMPLATE}" "${_simple_divide_cmd}" "${_lua_versuffix}")
 set_tests_properties(lua_prelink_missing_function PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide")
 

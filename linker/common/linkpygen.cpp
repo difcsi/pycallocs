@@ -40,6 +40,9 @@
 #include "pycheck.hpp"
 #ifdef LINKPYGEN_LUA
 #include "luacheck.hpp"
+extern "C" {
+#include <lualib.h>
+}
 
 // lua/luacpputils.cpp needs it; a linkstub has the Lua template's, and the
 // check never calls it.
@@ -147,17 +150,17 @@ static int build(const std::vector<FunLinkEntry> &linkmap, const gen::Options &o
 
 // The snapshot the shared code reads its settings from (TMPDIR, the compiler's
 // environment, LUA_PATH), as the auditor's does. The check cache is off: a
-// build checks afresh. A non-empty `lua_path` replaces LUA_PATH.
+// build checks afresh. A non-empty `lua_path` (NAME=value) replaces NAME.
 static void capture_environment(const std::string &lua_path)
 {
     static const char cache_var[] = "LINKPY_CHECK_CACHE=";
-    static const char lua_path_var[] = "LUA_PATH=";
     std::vector<std::string> env_strings{std::string(cache_var) + "0"};
     if (!lua_path.empty())
-        env_strings.push_back(lua_path_var + lua_path);
+        env_strings.push_back(lua_path);
+    const std::size_t lua_name = lua_path.find('=') + 1;
     for (char **e = environ; *e != nullptr; e++)
         if (strncmp(*e, cache_var, sizeof cache_var - 1) != 0
-            && (lua_path.empty() || strncmp(*e, lua_path_var, sizeof lua_path_var - 1) != 0))
+            && (lua_path.empty() || strncmp(*e, lua_path.c_str(), lua_name) != 0))
             env_strings.push_back(*e);
     std::vector<char *> env;
     for (std::string &e : env_strings)
@@ -222,15 +225,23 @@ int main(int argc, char **argv)
         return bail(usage("--init, --template, --build-cmd and -o are required"));
     const gen::Callee lang = callee == "lua" ? gen::Callee::Lua : gen::Callee::Python;
 
-    // The Lua check searches the --check-path directories first.
     std::string lua_path;
+#ifdef LINKPYGEN_LUA
+    // The Lua check searches the --check-path directories first, put before
+    // the path it reads: LUA_PATH_5_x if set, else LUA_PATH (set_search_path
+    // in lua/luacpputils.cpp).
     if (lang == gen::Callee::Lua && !check_path.empty())
     {
+        std::string var = std::string("LUA_PATH") + LUA_VERSUFFIX;
+        const char *now = getenv(var.c_str());
+        if (now == nullptr)
+            now = getenv((var = "LUA_PATH").c_str());
+        lua_path = var + "=";
         for (const std::string &d : check_path)
             lua_path += d + "/?.lua;" + d + "/?/init.lua;";
-        const char *now = getenv("LUA_PATH");
         lua_path += now != nullptr ? now : ";;";
     }
+#endif
     capture_environment(lua_path);
 
     // A library already at -o goes first: after a failure there is none.
