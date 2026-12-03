@@ -344,11 +344,16 @@ ProxyObject *Proxy_GetOrCreateBase(void *addr)
     Py_DECREF(ftyp);
     assert(proxy);
 
-    // Register the base proxy
-    Proxy_Register_To_Dict(proxy);
-    // Only a proxy of the allocation itself is the fast path's answer for
-    // base_handle: an ADDRESS-kind allocation's getfrom returns its pointee's.
-    if (proxy->p_ptr == base_handle) proxy->p_query_base = 1;
+    // Register the base proxy. getfrom need not return a proxy: an ADDRESS-kind
+    // allocation holding NULL gives None, which has no ProxyObject fields to
+    // read or write, so it is returned as it is.
+    if (PyObject_TypeCheck((PyObject *) proxy, &Proxy_Type))
+    {
+        Proxy_Register_To_Dict(proxy);
+        // Only a proxy of the allocation itself is the fast path's answer for
+        // base_handle: an ADDRESS-kind allocation's getfrom returns its pointee's.
+        if (proxy->p_ptr == base_handle) proxy->p_query_base = 1;
+    }
     return proxy;
 }
 
