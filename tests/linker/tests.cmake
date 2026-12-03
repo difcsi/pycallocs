@@ -170,7 +170,8 @@ function(add_linkpy_test name)
     file(MAKE_DIRECTORY "${prelinked_dir}")
     file(CREATE_LINK "${test_dir}/src" "${prelinked_dir}/src" SYMBOLIC)
     linkpy_prelink(${test_name}_prelink INIT ${test_name}_init CALLEE ${ARG_LANG}
-        OUTPUT_DIR "${prelinked_dir}" INCLUDE_DIRS "${include_dir}")
+        OUTPUT_DIR "${prelinked_dir}" INCLUDE_DIRS "${include_dir}"
+        CHECK_PATH "${prelinked_dir}/src")
 
     add_executable(${test_name}_prelinked_main "${test_dir}/src/main.c")
     target_include_directories(${test_name}_prelinked_main PRIVATE "${include_dir}")

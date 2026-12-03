@@ -34,7 +34,7 @@ struct Options
     std::string template_path;
     std::string host_template_path; // needed when host != C
     InitDir init_dir = InitDir::Fixed;
-    std::string init_dir_path;      // for Fixed; empty emits nothing
+    std::string init_dir_path;      // the Fixed directory, the Runtime fallback
 };
 
 // The link map in the DWARF of `dwarf_path`; empty when the file is missing.

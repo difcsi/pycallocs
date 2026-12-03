@@ -153,6 +153,15 @@ foreach(_case no_dwarf compile_failure usage_error keep_source workdir_clean out
                 "${LINKPY_TEMPLATE}" "${_simple_divide_cmd}")
 endforeach()
 
+# prelink_missing_function: linkpygen checks the Python functions as the
+# auditor does, unless --no-check.
+add_test(NAME python_prelink_missing_function
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_prelink_missing_function.sh"
+            $<TARGET_FILE:linkpygen> $<TARGET_FILE:python_simple_divide_init>
+            "${LINKPY_TEMPLATE}" "${_simple_divide_cmd}")
+set_tests_properties(python_prelink_missing_function PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide")
+
 # environ_moved: the host rewrites its environment strings (process-title
 # style) before loading the init library; the auditor must have captured its
 # settings at process start.

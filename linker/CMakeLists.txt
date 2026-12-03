@@ -190,8 +190,12 @@ set_target_properties(linkgen PROPERTIES POSITION_INDEPENDENT_CODE ON)
 # --- linkpygen executable ---------------------------------------------------
 # The same linkstub, generated and compiled at build time into a libinit.so a
 # program links and runs without the auditor (linkpy_prelink in linkstub.cmake).
-add_executable(linkpygen common/linkpygen.cpp)
+# It checks the Python functions as the auditor does (cpython/pycheck.cpp).
+find_program(LINKPY_PYTHON_EXE NAMES "${PYTHON}" NO_CACHE REQUIRED)
+add_executable(linkpygen common/linkpygen.cpp cpython/pycheck.cpp)
+target_include_directories(linkpygen PRIVATE cpython)
 target_link_libraries(linkpygen PRIVATE linkgen)
+target_compile_definitions(linkpygen PRIVATE LINKPY_PYTHON_EXE="${LINKPY_PYTHON_EXE}")
 
 # --- audit.so (LD_AUDIT library) -------------------------------------------
 # No libpython: the link-time check runs the interpreter in a child process
@@ -201,7 +205,6 @@ set(_audit_sources common/auditor.cpp cpython/pycheck.cpp)
 if(LINKPY_INJECT_STUBS)
     list(APPEND _audit_sources common/codegen_inject.cpp)
 endif()
-find_program(LINKPY_PYTHON_EXE NAMES "${PYTHON}" NO_CACHE REQUIRED)
 add_library(audit MODULE ${_audit_sources})
 target_include_directories(audit PRIVATE common cpython)
 target_link_libraries(audit PRIVATE linkgen ${DW_LIB})

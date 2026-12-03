@@ -1,6 +1,8 @@
 #!/bin/sh
 # $1 = the case, $2 = linkpygen, $3 = the simple_divide stub library,
 # $4 = the Python template, $5 = the linkstub build command.
+# Cases that get as far as building run --no-check: the check is
+# check_prelink_missing_function.sh's.
 #   no_dwarf         a stub library without DWARF has no stub functions to
 #                    build: exit 1, and nothing written at -o.
 #   compile_failure  a failed compile leaves no file at -o, not even the one
@@ -35,7 +37,7 @@ no_dwarf)
 compile_failure)
     printf 'stale\n' > "$tmp/libinit.so"
     "$gen" --callee python --init "$init" --template "$template" \
-        --build-cmd false -o "$tmp/libinit.so" 2> "$tmp/err" || status=$?
+        --build-cmd false --no-check -o "$tmp/libinit.so" 2> "$tmp/err" || status=$?
     cat "$tmp/err"
     printf 'exit status: %s\n' "$status"
     [ "$status" -eq 1 ]
@@ -53,19 +55,19 @@ usage_error)
     ;;
 keep_source)
     "$gen" --callee python --init "$init" --template "$template" \
-        --build-cmd "$cmd" -o "$tmp/libinit.so" --keep-source "$tmp/kept.cpp"
+        --build-cmd "$cmd" -o "$tmp/libinit.so" --no-check --keep-source "$tmp/kept.cpp"
     grep -q 'LINKPY_INIT_LIB_DIR' "$tmp/kept.cpp"
     ;;
 workdir_clean)
     mkdir "$tmp/t"
     TMPDIR="$tmp/t" "$gen" --callee python --init "$init" --template "$template" \
-        --build-cmd "$cmd" -o "$tmp/libinit.so"
+        --build-cmd "$cmd" -o "$tmp/libinit.so" --no-check
     [ -z "$(ls -A "$tmp/t")" ]
     ;;
 output_space)
     mkdir "$tmp/a b"
     "$gen" --callee python --init "$init" --template "$template" \
-        --build-cmd "$cmd" -o "$tmp/a b/libinit.so"
+        --build-cmd "$cmd" -o "$tmp/a b/libinit.so" --no-check
     readelf -d "$tmp/a b/libinit.so" | grep -q 'Library soname: \[libinit\.so\]'
     ;;
 *)

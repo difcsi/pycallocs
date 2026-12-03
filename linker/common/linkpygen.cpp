@@ -14,7 +14,13 @@
 // The linkstub searches for modules the directory it is loaded from, found at
 // run time (--init-dir runtime), as it searches the stub library's under the
 // auditor; --init-dir <dir> bakes in <dir> instead. Not supported yet: a Lua
-// callee, a VM host and the link-time check (--no-check is all there is).
+// callee and a VM host.
+//
+// Unless --no-check, the Python functions are checked first, as the auditor
+// does at every start: each stub's module must import and define its function,
+// searched on PYTHONPATH, the interpreter's defaults, the --check-path
+// directories and the output directory. LINKPY_PYTHON names another
+// interpreter.
 //
 // Exit 0 when the library is written, 1 when it could not be generated or
 // built, 2 on a usage error (nothing is left at -o then, but for a missing -o).
@@ -29,6 +35,7 @@
 #include <vector>
 #include "linkgen.hpp"
 #include "linkstub_cache.hpp"
+#include "pycheck.hpp"
 
 namespace fs = std::filesystem;
 namespace gen = linkpy::gen;
@@ -132,10 +139,21 @@ static int build(const std::vector<FunLinkEntry> &linkmap, const gen::Options &o
 int main(int argc, char **argv)
 {
     // The shared code reads its settings (TMPDIR, the compiler's environment)
-    // from this snapshot, as the auditor's does.
-    linkpy_capture_environment(environ);
+    // from this snapshot, as the auditor's does. The check cache is off: a
+    // build checks afresh.
+    std::vector<std::string> env_strings{"LINKPY_CHECK_CACHE=0"};
+    for (char **e = environ; *e != nullptr; e++)
+        if (strncmp(*e, "LINKPY_CHECK_CACHE=", 19) != 0)
+            env_strings.push_back(*e);
+    std::vector<char *> env;
+    for (std::string &e : env_strings)
+        env.push_back(e.data());
+    env.push_back(nullptr);
+    linkpy_capture_environment(env.data());
 
     std::string callee, init, tmpl, build_cmd, out, keep_source, init_dir = "runtime";
+    std::vector<std::string> check_path;
+    bool no_check = false;
     // A usage error removes the library at -o too, wherever -o stands.
     for (int i = 1; i + 1 < argc; i++)
         if (std::string(argv[i]) == "-o")
@@ -145,7 +163,10 @@ int main(int argc, char **argv)
     {
         const std::string arg = argv[i];
         if (arg == "--no-check")
-            continue; // nothing is checked yet
+        {
+            no_check = true;
+            continue;
+        }
         if (arg == "--cross-byref")
             return bail(unsupported(arg));
         std::string *val = arg == "--callee"        ? &callee
@@ -158,13 +179,17 @@ int main(int argc, char **argv)
                                                     : nullptr;
         if (val == nullptr)
         {
-            if (arg == "--host" || arg == "--host-template" || arg == "--check-path")
+            if (arg == "--host" || arg == "--host-template")
                 return bail(unsupported(arg));
-            return bail(usage("unknown option " + arg));
+            if (arg != "--check-path")
+                return bail(usage("unknown option " + arg));
         }
         if (++i == argc)
             return bail(usage(arg + " needs a value"));
-        *val = argv[i];
+        if (val != nullptr)
+            *val = argv[i];
+        else
+            check_path.push_back(argv[i]);
     }
     if (callee == "lua")
         return bail(unsupported("--callee lua"));
@@ -177,19 +202,34 @@ int main(int argc, char **argv)
     remove_output(out);
     std::error_code ec;
 
-    const std::vector<FunLinkEntry> linkmap = gen::load_linkmap(init);
+    std::vector<FunLinkEntry> linkmap = gen::load_linkmap(init);
     if (linkmap.empty())
     {
         std::cerr << "linkpy: ERROR: no stub functions in the DWARF of " << init << "\n";
         return 1;
     }
 
+    // The output's directory, absolute even for a bare file name.
+    const std::string out_dir = fs::absolute(out, ec).parent_path().lexically_normal().string();
+    if (!no_check)
+    {
+        check_path.push_back(out_dir);
+        const linkpy::check::CheckReport report = linkpy::py::check_functions(linkmap, check_path);
+        const std::string failure = gen::check_failure(report, linkmap, gen::Callee::Python,
+            "interpreter " + linkpy::py::check_interpreter()
+            + "; LINKPY_PYTHON names another, --no-check skips the check");
+        if (!failure.empty())
+        {
+            std::cerr << failure;
+            return 1;
+        }
+    }
+
     gen::Options opts{.callee = gen::Callee::Python};
     opts.dwarf_path = init;
     opts.template_path = tmpl;
     // Runtime: the build-time directory is what the linkstub falls back to.
-    opts.init_dir_path = fs::absolute(init_dir == "runtime" ? fs::path(out).parent_path() : fs::path(init_dir), ec)
-                             .lexically_normal().string();
+    opts.init_dir_path = init_dir == "runtime" ? out_dir : fs::absolute(init_dir, ec).lexically_normal().string();
     opts.init_dir = init_dir == "runtime" ? gen::InitDir::Runtime : gen::InitDir::Fixed;
 
     const std::string work = make_workdir();
