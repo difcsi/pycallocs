@@ -42,8 +42,10 @@ void init_lua();
 void close_lua();
 // A new state with the standard libraries and the module search path
 // init_lua gives the shared one, or nullptr when it cannot be made. Throws
-// nothing: the auditor's link-time check (luacheck.hpp) makes its own.
-lua_State *new_state();
+// nothing: the auditor's link-time check (luacheck.hpp) makes its own. With
+// `env`, LUA_PATH and LUA_CPATH come from it instead of getenv (the auditor's
+// libc may see a moved environment, linkstub_cache.hpp).
+lua_State *new_state(const char *(*env)(const char *) = nullptr);
 
 // Push module.function onto the stack, or throw std::runtime_error. The module
 // is the live package.loaded entry, required on the first call (or again if

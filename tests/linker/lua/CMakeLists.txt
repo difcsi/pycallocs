@@ -46,6 +46,14 @@ set_tests_properties(lua_missing_function_warm PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide"
     ENVIRONMENT "${_simple_divide_env}")
 
+# environ_moved: the host moves its environment to the heap and overwrites the
+# original strings before loading the init library; the module is reachable
+# only through LUA_PATH, which the auditor's check takes from its start-up
+# snapshot (see ../cpython).
+add_linkpy_test(environ_moved LANG lua DLOPEN)
+set_property(TEST lua_environ_moved APPEND PROPERTY ENVIRONMENT
+    "LUA_PATH=${CMAKE_CURRENT_SOURCE_DIR}/environ_moved/elsewhere/?.lua;;")
+
 # rebind: each call sees the module as it is at that moment -- a function
 # reassigned in the module's table and a module replaced in package.loaded --
 # so the function may not be kept across calls (see ../cpython).

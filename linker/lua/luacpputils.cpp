@@ -15,12 +15,54 @@ namespace {
 lua_State *g_L = nullptr;
 }
 
-lua_State *new_state()
+// package[field] from the variable `var` as `env` sees it, as luaL_openlibs
+// sets it from getenv: the versioned name first, a ";;" in it standing for
+// the default, which package[field] holds.
+static void set_search_path(lua_State *L, const char *field, const char *var,
+                            const char *(*env)(const char *))
+{
+    const char *value = env((std::string(var) + LUA_VERSUFFIX).c_str());
+    if (value == nullptr)
+        value = env(var);
+    if (value == nullptr)
+        return;
+    std::string path = value;
+    const std::size_t mark = path.find(";;");
+    lua_getglobal(L, "package");
+    if (mark != std::string::npos)
+    {
+        lua_getfield(L, -1, field);
+        const char *dft = lua_tostring(L, -1);
+        std::string with = path.substr(0, mark);
+        if (mark > 0)
+            with += ';';
+        with += dft != nullptr ? dft : "";
+        if (mark + 2 < path.size())
+            with += ";" + path.substr(mark + 2);
+        path = with;
+        lua_pop(L, 1);
+    }
+    lua_pushstring(L, path.c_str());
+    lua_setfield(L, -2, field);
+    lua_pop(L, 1);
+}
+
+lua_State *new_state(const char *(*env)(const char *))
 {
     lua_State *L = luaL_newstate();
     if (L == nullptr)
         return nullptr;
+    if (env != nullptr)
+    {
+        lua_pushboolean(L, 1);
+        lua_setfield(L, LUA_REGISTRYINDEX, "LUA_NOENV");
+    }
     luaL_openlibs(L);
+    if (env != nullptr)
+    {
+        set_search_path(L, "path", "LUA_PATH", env);
+        set_search_path(L, "cpath", "LUA_CPATH", env);
+    }
 
     // Make the linked Lua modules importable by a bare `require("mod")`. They
     // live in ./src (the test harness symlinks the module directory there),

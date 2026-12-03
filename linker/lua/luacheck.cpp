@@ -1,5 +1,6 @@
 #include "luacheck.hpp"
 #include "luacpputils.hpp"
+#include "linkstub_cache.hpp"
 
 #include <climits>
 #include <filesystem>
@@ -86,7 +87,7 @@ void mark_found(FunLinkEntry &fun, const std::string &file, const std::string &l
 check::CheckReport check_functions(std::vector<FunLinkEntry> &linkmap)
 {
     check::CheckReport report;
-    lua_State *L = new_state();
+    lua_State *L = new_state(linkpy_getenv);
     if (L == nullptr)
     {
         report.errors = "linkpy: cannot create a Lua state for the check\n";

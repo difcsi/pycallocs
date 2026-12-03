@@ -373,8 +373,9 @@ and then configure things before calling into it:
   (the interpreter does not run) refuses the load as well. A Lua callee is
   checked the same way by `audit_lua.so`, in a Lua state of its own made for the
   check and closed after it, which finds modules as the linkstub's state does
-  (`src/?.lua`, `src/?/init.lua`, `./?.lua`, then `LUA_PATH`/`LUA_CPATH` or the
-  defaults), with `print` and `io.write` discarded (`lua_missing_function`,
+  (`src/?.lua`, `src/?/init.lua`, `./?.lua`, then `LUA_PATH`/`LUA_CPATH` as the
+  process started with them, or the defaults: `lua_environ_moved`), with
+  `print` and `io.write` discarded (`lua_missing_function`,
   `lua_missing_function_dlopen`, `lua_missing_function_warm`). A host that makes
   its modules reachable only after loading the init library sets
   `LINKPY_CHECK=0` and meets a missing function at its first call instead.

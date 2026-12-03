@@ -6,7 +6,8 @@
 // load, and define the function, as the linkstub would find it
 // (push_module_function)? It runs in the auditor, in a state of its own
 // (new_state) closed afterwards: Lua is small and keeps nothing process-wide.
-// The modules' own output is discarded. Throws nothing.
+// LUA_PATH and LUA_CPATH come from the start-up snapshot (linkpy_getenv). The
+// modules' own output is discarded. Throws nothing.
 namespace linkpy::lua {
 
 // Marks the entries found (is_loaded, source_file/source_line).
