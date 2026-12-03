@@ -17,6 +17,15 @@ add_linkpy_test(simple_divide LANG lua PRELINK)
 add_linkpy_test(dlopen_divide LANG lua DLOPEN)
 add_linkpy_test(struct LANG lua)
 add_linkpy_test(struct_arg LANG lua PRELINK)
+# prelink_same_source: the auditor's cached linkstub.cpp and linkpygen's are
+# byte-identical (see ../cpython/check_prelink_same_source.sh).
+get_test_property(lua_struct_arg ENVIRONMENT _struct_arg_env)
+add_test(NAME lua_prelink_same_source
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/../cpython/check_prelink_same_source.sh"
+            $<TARGET_FILE:linkpygen> $<TARGET_FILE:lua_struct_arg_main> lua)
+set_tests_properties(lua_prelink_same_source PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/struct_arg"
+    ENVIRONMENT "${_struct_arg_env}")
 add_linkpy_test(generated_header LANG lua GENERATE_HEADERS)
 
 # missing_function: a stub whose Lua function does not exist refuses the load,

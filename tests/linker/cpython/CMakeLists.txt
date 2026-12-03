@@ -162,6 +162,16 @@ add_test(NAME python_prelink_missing_function
 set_tests_properties(python_prelink_missing_function PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide")
 
+# prelink_same_source: the auditor's cached linkstub.cpp and linkpygen's are
+# byte-identical, run in struct_arg's work directory with its environment.
+get_test_property(python_struct_arg ENVIRONMENT _struct_arg_env)
+add_test(NAME python_prelink_same_source
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_prelink_same_source.sh"
+            $<TARGET_FILE:linkpygen> $<TARGET_FILE:python_struct_arg_main> python)
+set_tests_properties(python_prelink_same_source PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/struct_arg"
+    ENVIRONMENT "${_struct_arg_env}")
+
 # environ_moved: the host rewrites its environment strings (process-title
 # style) before loading the init library; the auditor must have captured its
 # settings at process start.
