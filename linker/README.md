@@ -407,7 +407,8 @@ and then configure things before calling into it:
   `$LINKPY_CACHE_DIR` (empty disables), else `$XDG_CACHE_HOME/linkpy`, else
   `~/.cache/linkpy`, else (no or unwritable `HOME`, as for a service)
   `$TMPDIR/linkpy-cache-<uid>`, keyed by a SHA-256 of the auditor's build-id
-  (its binary's contents when it carries none), the template(s), the stub
+  (its binary's contents when it carries none, which every start then hashes
+  and warns about: `python_no_build_id`), the template(s), the stub
   library's DWARF, the build command and the init library's directory. An entry is only loaded when it, its directory and the
   cache directory are owned by the current user (or root) and not writable by
   group or others (`python_linkstub_cache_untrusted`); a failed store prints

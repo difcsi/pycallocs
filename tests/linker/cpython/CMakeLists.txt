@@ -238,6 +238,14 @@ add_test(NAME python_check_cache
 set_tests_properties(python_check_cache PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide"
     ENVIRONMENT "${_simple_divide_env};LINKPY_TEST_PYTHON=${PYTHON}")
+# no_build_id: an auditor without a build-id warns, on every start, that it
+# hashes its whole file for the linkstub cache key.
+add_test(NAME python_no_build_id
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_no_build_id.sh"
+            $<TARGET_FILE:python_simple_divide_main> "${CMAKE_OBJCOPY}")
+set_tests_properties(python_no_build_id PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide"
+    ENVIRONMENT "${_simple_divide_env}")
 
 # linkstub_pch: the JIT compile loads the precompiled header its build command
 # pre-includes (linker/linkstub.cmake), not silently parsing every header

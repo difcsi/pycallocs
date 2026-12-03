@@ -617,15 +617,20 @@ static std::vector<std::string> linkstub_cache_material()
         m.push_back("auditor-build-id:" + build_id);
     else
     {
+        std::string self;
 #ifdef LINKPY_SELF_WITHOUT_DLADDR
-        const std::string self = mapped_file_at(&__ehdr_start);
+        self = mapped_file_at(&__ehdr_start);
+#else
+        Dl_info info;
+        if (dladdr(reinterpret_cast<void *>(&init), &info) != 0 && info.dli_fname != nullptr)
+            self = info.dli_fname;
+#endif
         if (!self.empty())
             m.push_back("@" + self);
-#else
-        Dl_info self;
-        if (dladdr(reinterpret_cast<void *>(&init), &self) != 0 && self.dli_fname != nullptr)
-            m.push_back(std::string("@") + self.dli_fname);
-#endif
+        // Hashing it costs more than the rest of a cache-hit start.
+        std::cerr << "linkpy: WARNING: " << (self.empty() ? "the auditor" : self)
+                  << " has no build-id, so every start hashes the whole file for the linkstub "
+                     "cache key; link it with -Wl,--build-id" << std::endl;
     }
     const char *tmpl = linkpy_getenv("TEMPLATE_PATH");
     m.push_back(std::string("@") + (tmpl != nullptr ? tmpl : TEMPLATE_DEFAULT_PATH));
