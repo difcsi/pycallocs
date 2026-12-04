@@ -53,12 +53,10 @@ jobs:
           cmake ${PYCALLOCS_CMAKE_INIT:+-C "$PYCALLOCS_CMAKE_INIT"} -S . -B build-cpython > /dev/null
           cmake --build build-cpython --target build-cpython -j $(nproc)
           rm -rf build-cpython
-      # The image names its machine settings (elfutils, rpaths) in PYCALLOCS_CMAKE_INIT. PYTHON is
-      # explicit: linker/ is configured before the top level picks its default, and would cache python3.
+      # The image names its machine settings (elfutils, rpaths) in PYCALLOCS_CMAKE_INIT.
       - name: Configure
         run: >
           cmake ${PYCALLOCS_CMAKE_INIT:+-C "$PYCALLOCS_CMAKE_INIT"} -S . -B build
-          -DPYTHON="$PWD/contrib/cpython/python"
           -DALASKA_BUILD_JOBS=8 -DLIBALLOCS_BUILD_JOBS=16
       - name: Build
         run: cmake --build build -j $(nproc)

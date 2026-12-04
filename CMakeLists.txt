@@ -82,6 +82,24 @@ set(LINKPY_AUDIT_SO "${LINKPY_DIR}/dist/audit.so")
 add_subdirectory(contrib)
 
 # ---------------------------------------------------------------------------
+# Python interpreter
+# ---------------------------------------------------------------------------
+# Prefer the bundled cpython submodule when present, else the system python3. Before
+# linker/, which would otherwise cache its own default (python3) first.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/contrib/cpython/python")
+    set(_python_default "${CMAKE_CURRENT_SOURCE_DIR}/contrib/cpython/python")
+else()
+    set(_python_default "python3")
+endif()
+set(PYTHON "${_python_default}" CACHE STRING "Python interpreter to use (path or name on PATH)")
+
+execute_process(COMMAND "${PYTHON}" --version
+                RESULT_VARIABLE _py_rc OUTPUT_QUIET ERROR_QUIET)
+if(NOT _py_rc EQUAL 0)
+    message(FATAL_ERROR "Python interpreter '${PYTHON}' not usable. Set -DPYTHON=/path/to/python3")
+endif()
+
+# ---------------------------------------------------------------------------
 # linkpy (linker/ — build from source only when audit.so is absent)
 # ---------------------------------------------------------------------------
 # Decided once per build tree: building linkpy writes audit.so there itself, and a
@@ -159,23 +177,6 @@ if(USE_ALASKA)
             "alaska not found at ${ALASKA}.\n"
             "Build it in ${ALASKA_DIR} first or set -DUSE_ALASKA=OFF.")
     endif()
-endif()
-
-# ---------------------------------------------------------------------------
-# Python interpreter
-# ---------------------------------------------------------------------------
-# Prefer the bundled cpython submodule when present, else the system python3.
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/contrib/cpython/python")
-    set(_python_default "${CMAKE_CURRENT_SOURCE_DIR}/contrib/cpython/python")
-else()
-    set(_python_default "python3")
-endif()
-set(PYTHON "${_python_default}" CACHE STRING "Python interpreter to use (path or name on PATH)")
-
-execute_process(COMMAND "${PYTHON}" --version
-                RESULT_VARIABLE _py_rc OUTPUT_QUIET ERROR_QUIET)
-if(NOT _py_rc EQUAL 0)
-    message(FATAL_ERROR "Python interpreter '${PYTHON}' not usable. Set -DPYTHON=/path/to/python3")
 endif()
 
 # ---------------------------------------------------------------------------
