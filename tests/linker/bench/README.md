@@ -88,6 +88,21 @@ rounds, and `rel_to_hand`: the median over the rounds of the route's time divide
 drift of the machine during the run cancels in the ratio; dividing one
 route's best round by another's does not have that property.
 
+The loop times itself (`benchloop.lua` reads the clock around the timed calls
+only, after 1000 untimed ones), so a per-call time holds nothing the process
+does before or after the loop, on any route. That part is reported on its
+own, as `startup_ms`: the median over the rounds of the wall-clock time of the
+whole process, less its calls at the per-call time it printed. It covers
+starting the interpreters, the auditor loading the cached linkstub, and, on
+the two by-reference routes, the liballocs runtime, which maps its metadata
+and indexes the process's memory when it starts. The time a by-reference
+route takes per call beyond the by-value one is therefore not start-up: it is
+there on every call. How often the liballocs runtime is asked about an object
+per call is counted too, from the summary it prints at exit (the growth of
+its count from the 1000-call run to a full one, over the calls between them):
+the script prints it and keeps it as `queries_per_call` in the json. It was
+4.0 on both by-reference routes when this was written.
+
 Lines of code (`route_loc`) are counted with
 `cloc --by-file --docstring-as-code` over the files that exist for one route
 only, `Route.sources` in the script: its glue and its caller, that is
@@ -153,16 +168,17 @@ python3 -m venv linker/build/bench/venv && linker/build/bench/venv/bin/pip insta
 cmake linker/build && cmake --build linker/build -j
 python3 tests/linker/bench/test_cross_bench.py    # the script's own tests
 tests/linker/bench/cross_bench.py                 # 7 rounds of 200000 calls
-cp linker/build/bench/fig10/figure10.tex <report>/link/fig_call_overhead.tex
+cp linker/build/bench/fig10/figure10.tex <report>/link/figures/call_overhead.tex
 ```
 
 `tests/linker/bench/cross_bench.py -r 2 -n 20000 --allow-missing` is a quick
 look. Output, under `<build>/bench/fig10/`:
 
 * `figure10.csv`, columns
-  `route,label,workload,status,min_us,median_us,spread_pct,rel_to_hand,rounds,calls,route_loc,note`
+  `route,label,workload,status,min_us,median_us,spread_pct,rel_to_hand,rounds,calls,route_loc,startup_ms,note`
   (`label` is the bar's name in the report);
-* `figure10.json`: every sample, the `info` lines, each route's command and
+* `figure10.json`: every sample (per-call times, `startup` and
+  `queries_per_call` of each round), the `info` lines, each route's command and
   environment, the per-file line counts, the commits of this repository and
   of the Lua fork, the build's settings, the machine and its load;
 * `figure10.tex`: the figure itself, a `tikzpicture` the report `\input`s.

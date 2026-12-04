@@ -26,6 +26,16 @@ and that spread over the rounds, and the median over the rounds of the ratio
 to the hand-written bridge in the same round. Lines of code are counted with cloc
 over the files that exist for one route only (Route.sources).
 
+The loop times itself, so a per-call time holds nothing the process does
+before or after the loop. That part is reported on its own, as startup_ms: the
+median over the rounds of the wall-clock time of the whole process less its
+calls. It is where the liballocs runtime of the by-reference routes shows (it
+maps its metadata and indexes the process's memory at start), next to the
+interpreters, the auditor and the cached linkstub. What liballocs costs on
+every call is in the per-call time; how often it is asked about an object per
+call is counted from the summary it prints at exit (queries_per_call in the
+json).
+
 A route that is not in the build is reported as `missing`, one that does not
 produce a checked `describe` time as `failed`, each with the reason; the others
 are still measured. Exit status 0 when every selected route was measured,
@@ -52,6 +62,7 @@ import signal
 import statistics
 import subprocess
 import sys
+import time
 from dataclasses import asdict, dataclass, field
 from typing import Callable
 
@@ -91,8 +102,9 @@ ROUTES = [
 WORKLOADS = ("describe", "divide")
 BASELINE = "hand"
 PRIME_CALLS = 1000
+WARMUP_CALLS = 1000     # the untimed calls benchloop.lua makes before each timed loop (its WARMUP)
 COLUMNS = ["route", "label", "workload", "status", "min_us", "median_us", "spread_pct",
-           "rel_to_hand", "rounds", "calls", "route_loc", "note"]
+           "rel_to_hand", "rounds", "calls", "route_loc", "startup_ms", "note"]
 
 
 @dataclass
@@ -110,6 +122,8 @@ class RunResult:
     times: dict               # workload -> us per call
     info: dict
     note: str                 # why not, when not ok
+    elapsed: object = None    # wall-clock seconds the whole process took, when known
+    queries: object = None    # liballocs_queries() of the run's output
 
 
 @dataclass
@@ -118,6 +132,8 @@ class RouteData:
     note: str
     samples: dict             # workload -> [us per call, one per round]
     info: dict
+    startup: list = field(default_factory=list)   # startup_ms() of each round
+    queries_per_call: list = field(default_factory=list)   # liballocs queries per timed call, each round
 
 
 # --------------------------------------------------------------- reading ctest
@@ -168,6 +184,17 @@ def parse_bench_output(text):
     return times, info
 
 
+_QUERIES = re.compile(r"^queries handled by [a-z ]+:\s+([0-9]+)\s*$", re.M)
+
+
+def liballocs_queries(text):
+    """How many queries the liballocs runtime answered during a run, from the
+    summary it prints when the process exits; None when it printed none (the
+    route does not load it)."""
+    counts = _QUERIES.findall(text)
+    return sum(map(int, counts)) if counts else None
+
+
 def failure_note(text):
     """The one line of a failed run's output that says why."""
     last = None
@@ -200,7 +227,7 @@ def check_run(route, exit_code, text):
     for key, want in route.expect_info.items():
         if info.get(key) != want:
             return RunResult(False, times, info, f"info {key}={info.get(key)}, expected {want}")
-    return RunResult(True, times, info, "")
+    return RunResult(True, times, info, "", queries=liballocs_queries(text))
 
 
 # ----------------------------------------------------------------- measuring
@@ -211,6 +238,18 @@ def spread(samples):
         return 0.0
     q1, _, q3 = statistics.quantiles(samples, n=4, method="inclusive")
     return (q3 - q1) / statistics.median(samples)
+
+
+def startup_ms(elapsed, times, calls):
+    """Milliseconds a run spent outside its loops: the wall-clock time of the
+    whole process less its calls, timed and warm-up, at the per-call time it
+    reported. This is what the process does once (the interpreters, the
+    auditor and the linkstub, the liballocs runtime and its metadata on the
+    routes that load it), and it is in none of the per-call times, which the
+    loop takes around itself. None when the wall-clock time is not known."""
+    if elapsed is None:
+        return None
+    return 1000 * elapsed - sum(times.values()) * (calls + WARMUP_CALLS) / 1000
 
 
 def measure(routes, specs, rounds, calls, runner: Callable, *, precision=None, max_rounds=None):
@@ -234,15 +273,28 @@ def measure(routes, specs, rounds, calls, runner: Callable, *, precision=None, m
     def healthy():
         return [r for r in routes if data[r.id].status == "ok"]
 
+    primed = {}     # route id -> liballocs queries of its priming run
+
     def run(route, n, keep):
         d = data[route.id]
         result = runner(route, specs[route.ctest], n)
         d.info.update(result.info)
         if not result.ok:
             d.status, d.note = "failed", result.note
+        elif n == PRIME_CALLS and not keep:
+            primed[route.id] = result.queries
         elif keep:
+            # Two runs differ in their timed calls only, so the queries one
+            # makes beyond the other are those of the calls between them.
+            before = primed.get(route.id)
+            if result.queries is not None and before is not None and n != PRIME_CALLS:
+                d.queries_per_call.append(
+                    (result.queries - before) / ((n - PRIME_CALLS) * len(result.times)))
             for workload, us in result.times.items():
                 d.samples.setdefault(workload, []).append(us)
+            ms = startup_ms(result.elapsed, result.times, n)
+            if ms is not None:
+                d.startup.append(ms)
 
     for route in healthy():
         run(route, PRIME_CALLS, keep=False)
@@ -285,10 +337,12 @@ def rows(routes, data, calls, loc=None):
         row = {"route": route.id, "label": route.label, "workload": "", "status": d.status,
                "min_us": "", "median_us": "", "spread_pct": "", "rel_to_hand": "", "rounds": "",
                "calls": str(calls), "route_loc": "" if lines is None else str(lines),
-               "note": d.note}
+               "startup_ms": "", "note": d.note}
         if d.status != "ok":
             out.append(row)
             continue
+        if d.startup:
+            row["startup_ms"] = f"{statistics.median(d.startup):.1f}"
         for workload in WORKLOADS:
             samples = d.samples.get(workload)
             if not samples:
@@ -516,6 +570,7 @@ def run_subprocess(route, spec, calls, *, cpu, cache_dir, timeout):
     env["LINKPY_BENCH_CALLS"] = str(calls)
     env["LINKPY_CACHE_DIR"] = cache_dir
     command = ["taskset", "-c", str(cpu)] + spec.command
+    t0 = time.perf_counter()
     try:
         p = subprocess.run(command, cwd=spec.workdir, env=env, capture_output=True,
                            text=True, errors="replace", timeout=timeout)
@@ -523,7 +578,9 @@ def run_subprocess(route, spec, calls, *, cpu, cache_dir, timeout):
         return RunResult(False, {}, {}, f"no result after {timeout} s")
     except OSError as e:
         return RunResult(False, {}, {}, f"cannot run {command[3]}: {e.strerror}")
-    return check_run(route, p.returncode, p.stdout + "\n" + p.stderr)
+    result = check_run(route, p.returncode, p.stdout + "\n" + p.stderr)
+    result.elapsed = time.perf_counter() - t0
+    return result
 
 
 def _git(directory):
@@ -551,7 +608,7 @@ def _cpu_model():
 
 def _print_table(table):
     heads = ["route", "workload", "status", "min_us", "median_us", "spread_pct", "rel_to_hand", "rounds",
-             "route_loc", "note"]
+             "route_loc", "startup_ms", "note"]
     widths = {h: max(len(h), *(len(r[h]) for r in table)) for h in heads[:-1]}
     print("  ".join(h.ljust(widths[h]) for h in heads[:-1]) + "  note")
     for r in table:
@@ -700,6 +757,11 @@ def main(argv=None):
         f.write(render_tikz(figure_bars(routes, data, loc), header))
 
     _print_table(table)
+    for r in routes:
+        per_call = data[r.id].queries_per_call
+        if per_call:
+            print(f"cross_bench: {r.id} makes {statistics.median(per_call):.1f} liballocs queries per call",
+                  file=sys.stderr)
     print(f"written: figure10.csv, figure10.json and figure10.tex in {out}", file=sys.stderr)
     return exit_status(data, allow_missing=args.allow_missing)
 

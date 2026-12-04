@@ -100,7 +100,8 @@ class Rows(unittest.TestCase):
         rs = cb.rows([A, B], self.DATA, 5000, {"hand": 113, "polylink-ref": 31})
         self.assertEqual(rs[0], {"route": "hand", "label": "hand-written bridge", "workload": "describe",
             "status": "ok", "min_us": "0.200", "median_us": "0.250", "spread_pct": "20.0",
-            "rel_to_hand": "1.000", "rounds": "3", "calls": "5000", "route_loc": "113", "note": ""})
+            "rel_to_hand": "1.000", "rounds": "3", "calls": "5000", "route_loc": "113", "startup_ms": "",
+            "note": ""})
         self.assertEqual(rs[1]["status"], "failed"); self.assertEqual(rs[1]["min_us"], "")
         self.assertEqual(rs[1]["note"], "Assertion failed at x")
         self.assertEqual(rs[1]["route_loc"], "31")      # the code exists although the run failed
@@ -123,7 +124,57 @@ class Rows(unittest.TestCase):
             p = os.path.join(t, "f.csv"); cb.write_csv(cb.rows([A, B], self.DATA, 5000), p)
             with open(p) as f:
                 self.assertEqual(f.readline().strip(),
-                    "route,label,workload,status,min_us,median_us,spread_pct,rel_to_hand,rounds,calls,route_loc,note")
+                    "route,label,workload,status,min_us,median_us,spread_pct,rel_to_hand,rounds,calls,route_loc,"
+                    "startup_ms,note")
+
+class Startup(unittest.TestCase):
+    """What a route's process takes outside its timed loops, kept apart from
+    the per-call times."""
+    def test_startup_is_the_wall_time_less_the_loops(self):
+        # 2 workloads of 200000 timed + 1000 warm-up calls: 0.5 and 0.1 us per call.
+        self.assertAlmostEqual(cb.startup_ms(0.5, {"describe": 0.5, "divide": 0.1}, 200000), 500 - 120.6)
+    def test_startup_unknown_without_a_wall_time(self):
+        self.assertIsNone(cb.startup_ms(None, {"describe": 0.5}, 200000))
+    def test_warmup_is_the_loops(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(cb.__file__)), "lua_py", "benchloop.lua")) as f:
+            self.assertIn(f"local WARMUP = {cb.WARMUP_CALLS}\n", f.read())
+    def test_measure_keeps_a_startup_sample_per_kept_round(self):
+        def runner(route, spec, n):
+            return cb.RunResult(True, {"describe": 1.0}, {}, "", elapsed=0.3 + (n + 1000) / 1e6)
+        d = cb.measure([A], {"bench_lua_py_hand": SPEC}, 3, 5000, runner)
+        self.assertEqual(len(d["hand"].startup), 3)
+        for ms in d["hand"].startup: self.assertAlmostEqual(ms, 300.0)
+    def test_measure_without_wall_times_keeps_none(self):
+        runner = lambda route, spec, n: cb.RunResult(True, {"describe": 1.0}, {}, "")
+        self.assertEqual(cb.measure([A], {"bench_lua_py_hand": SPEC}, 2, 10, runner)["hand"].startup, [])
+    def test_rows_report_the_median_startup_of_a_measured_route(self):
+        d = {"hand": cb.RouteData("ok", "", {"describe": [0.2, 0.2, 0.2], "divide": [0.1, 0.1, 0.1]}, {},
+                                  [21.04, 19.0, 350.0]),
+             "polylink-ref": cb.RouteData("failed", "boom", {}, {})}
+        rs = cb.rows([A, B], d, 10)
+        self.assertEqual([r["startup_ms"] for r in rs], ["21.0", "21.0", ""])
+
+
+class Queries(unittest.TestCase):
+    """How often the liballocs runtime is asked about an object, per call: it
+    prints its counts when the process exits."""
+    SUMMARY = "queries handled by static case:    2\nqueries handled by heap case:   {}\nqueries aborted for unknown heap allocsite: 9\n"
+    def test_count_is_the_sum_of_the_handled_cases(self):
+        self.assertEqual(cb.liballocs_queries(self.SUMMARY.format(805045)), 805047)
+    def test_no_summary_no_count(self):
+        self.assertIsNone(cb.liballocs_queries("bench describe: 0.4 us/call (5 calls)\n"))
+    def test_check_run_carries_the_count(self):
+        out = "info view=proxy\nbench describe: 1.1 us/call (5 calls)\n" + self.SUMMARY.format(40)
+        self.assertEqual(cb.check_run(B, 0, out).queries, 42)
+    def test_per_call_is_the_growth_from_the_priming_run(self):
+        def runner(route, spec, n):      # 1047 queries at start, 4 per call, 1000 warm-up calls
+            return cb.RunResult(True, {"describe": 1.0}, {}, "", queries=1047 + 4 * (n + 1000))
+        d = cb.measure([B], {"cross_bench_lua_py_ref": SPEC}, 2, 5000, runner)
+        self.assertEqual(d["polylink-ref"].queries_per_call, [4.0, 4.0])
+    def test_per_call_unknown_without_counts(self):
+        runner = lambda route, spec, n: cb.RunResult(True, {"describe": 1.0}, {}, "")
+        self.assertEqual(cb.measure([A], {"bench_lua_py_hand": SPEC}, 2, 5000, runner)["hand"].queries_per_call, [])
+
 
 class Precision(unittest.TestCase):
     def ok(self, d): return cb.RunResult(True, {"describe": d}, {}, "")
