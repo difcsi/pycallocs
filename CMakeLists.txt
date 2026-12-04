@@ -90,6 +90,12 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/contrib/cpython/python")
     set(_python_default "${CMAKE_CURRENT_SOURCE_DIR}/contrib/cpython/python")
 else()
     set(_python_default "python3")
+    if(NOT DEFINED CACHE{PYTHON} AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/contrib/cpython/configure")
+        message(WARNING
+            "The bundled CPython isn't built, so this build tree targets the system python3. "
+            "Build it (cmake --build <this build dir> --target build-cpython) and configure a "
+            "new build directory, or pass -DPYTHON=<interpreter>.")
+    endif()
 endif()
 set(PYTHON "${_python_default}" CACHE STRING "Python interpreter to use (path or name on PATH)")
 
@@ -97,6 +103,14 @@ execute_process(COMMAND "${PYTHON}" --version
                 RESULT_VARIABLE _py_rc OUTPUT_QUIET ERROR_QUIET)
 if(NOT _py_rc EQUAL 0)
     message(FATAL_ERROR "Python interpreter '${PYTHON}' not usable. Set -DPYTHON=/path/to/python3")
+endif()
+# The extension uses PyErr_GetRaisedException; an older Python builds but can't import it.
+execute_process(COMMAND "${PYTHON}" -c "import sys; print('%d.%d' % sys.version_info[:2])"
+                OUTPUT_VARIABLE _py_version OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(_py_version VERSION_LESS 3.12)
+    message(WARNING
+        "Python ${_py_version} ('${PYTHON}') is too old for the pycallocs extension (3.12 or later): "
+        "it builds, but every test that imports it fails. Pass -DPYTHON=<a newer interpreter>.")
 endif()
 
 # ---------------------------------------------------------------------------
