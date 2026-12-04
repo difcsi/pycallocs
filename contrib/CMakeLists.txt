@@ -24,14 +24,17 @@ if(NOT EXISTS "${_CPYTHON_PYTHON}")
         COMMENT "Configuring CPython"
         VERBATIM)
 
+    # Installed into its prefix as well: an interpreter embedded in another program
+    # (the linker's) finds its stdlib only there, not in the build tree.
     add_custom_command(
         OUTPUT "${_CPYTHON_PYTHON}"
         COMMAND ${CMAKE_MAKE_PROGRAM}
+        COMMAND ${CMAKE_MAKE_PROGRAM} altinstall
         COMMAND "${_CPYTHON_PYTHON}" -m ensurepip --upgrade
         COMMAND "${_CPYTHON_PYTHON}" -m pip install setuptools
         WORKING_DIRECTORY "${_CPYTHON_DIR}"
         DEPENDS "${_CPYTHON_DIR}/Makefile"
-        COMMENT "Building CPython and bootstrapping pip"
+        COMMENT "Building CPython, installing it into local/ and bootstrapping pip"
         VERBATIM)
 
     add_custom_target(build-cpython ALL DEPENDS "${_CPYTHON_PYTHON}")
