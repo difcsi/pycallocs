@@ -38,6 +38,61 @@ with *"forgot to load auditor"*.) See the `*_dlopen_divide` tests
 (`add_linkpy_test(dlopen_divide ... DLOPEN)`) for an end-to-end example in both
 languages.
 
+## Linking ahead of time
+
+`linkpygen` writes the linkstub at build time instead of at every start. It is
+the auditor's generator (`common/linkgen.cpp`) behind a command line: it reads
+the stub init library's DWARF, checks that each function exists, generates and
+compiles the stub with the same template and build command, and writes the
+result as `libinit.so`. The program links that library in place of the stub
+init library (or `dlopen`s it) and runs without `LD_AUDIT`. CMake projects use
+`linkpy_prelink()` (`linkstub.cmake`), which runs it as a build step and
+exports an imported target `<name>_lib`. It is defined in `linker/` and
+callable from there and its subdirectories (it reads that directory's
+variables), not from any CMake project. `OUTPUT_DIR` must not be the stub
+library's own output directory: `libinit.so` would replace it (`linkpygen`
+refuses `-o` equal to `--init`):
+
+```text
+linkpy_prelink(app_link INIT app_init CALLEE python OUTPUT_DIR ${CMAKE_BINARY_DIR}/lib
+               INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(app PRIVATE app_link_lib)
+```
+
+`HOST python|lua` and `CROSS_BYREF` give a cross-language stub the same
+settings as `LINKPY_HOST_LANG` and `LINKPY_CROSS_BYREF`. The library's soname
+is `libinit.so`, as the stub's, so a program built against either loads the
+other's by name.
+
+Fixing the stub at build time gives up three things the auditor does at load
+time:
+
+- The build-time environment and check replace the run-time ones. The Python
+  functions are checked in a child interpreter with the build's `PYTHONPATH`
+  (a Lua module in-process with its `LUA_PATH`), plus any `CHECK_PATH`
+  directories and the directory the linkstub searches (the output directory,
+  or `--init-dir`'s); `NO_CHECK` skips it. Editing those modules does not re-run
+  the check: `CHECK_PATH` sources are not build dependencies. The linkstub's
+  interpreter still starts from the run-time environment.
+- There is no cache. The stub is compiled once, by the build.
+- The init directory, which the linkstub puts on the module search path, is
+  found from the library's own location (`dladdr`), so the pair can be moved
+  together; if that fails it falls back, with a warning, to the directory the
+  library was built in. `linkpygen --init-dir <dir>` bakes in a fixed directory, as the
+  auditor does.
+
+Under `LD_AUDIT` the auditor still wins: it matches `libinit.so` by name and
+hands the loader its own linkstub, so a prelinked program runs unchanged with
+the auditor set (`python_simple_divide_prelinked_audited`).
+
+`linkpygen`'s header comment lists its flags. `PRELINK` on `add_linkpy_test`
+and `add_linkpy_cross_test` registers a `*_prelinked` twin of a test that
+runs the same program against the prelinked library, without the auditor;
+`*_prelink_*` and `linkpygen_*` cover what it adds (a missing function, a moved
+library, bad arguments). `python_prelink_same_source` and
+`lua_prelink_same_source` pin that the two drivers write the same
+`linkstub.cpp`.
+
 ## Generating headers from Python type hints
 
 `cpython/pyhgen.py` derives a C `*.py.h` stub header from the type hints in a
