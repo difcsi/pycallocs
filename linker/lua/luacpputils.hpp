@@ -72,8 +72,11 @@ void push_proxy_from_c_ptr(lua_State *L, const void *ptr);
 
 // The inverse, for by-reference arguments ARRIVING from a Lua host: extract
 // the raw C address from the luaproxy proxy at stack index idx, via
-// luaproxy's address_of. Throws std::runtime_error when the value is not a
-// proxy or luaproxy is unavailable. Defined in luacpputils.cpp.
+// luaproxy's address_of, found through the live package.loaded entry (required
+// only when it is not there). On the contrib/lua fork (built with
+// -DLUA_USE_LIBALLOCS) a native foreign value gives its address directly, with
+// no call. Throws std::runtime_error when the value is not a proxy or luaproxy
+// is unavailable. Defined in luacpputils.cpp.
 void *ptr_from_proxy(lua_State *L, int idx);
 
 // Throw a std::runtime_error built from the Lua error object on the stack top

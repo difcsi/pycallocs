@@ -1,0 +1,7 @@
+same child proxy while alive: True
+child types equal: True
+re-proxied child value: (2, 2)
+address stable across re-proxy: True
+exception kept across proxy death: KeyError
+closure address proxied: raised ValueError
+closure still callable: 5

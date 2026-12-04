@@ -1,5 +1,9 @@
 #include "foreign_library.h"
 
+#if PY_VERSION_HEX < 0x030D0000
+#error "pycallocs needs Python >= 3.13 (PyDict_Pop)"
+#endif
+
 // FIXME: Use more efficient representation than PyDict
 static PyObject *proxy_dict; // Weak reference over values (using PyLong to store refs)
 static PyObject *proxy_pointing_addr_dict; // Strong refs over values
@@ -89,25 +93,41 @@ static void proxy_delref(const void *target, const void **from)
      * Just ignore them => No check for existing key
      * Deleting the item from dict decref the proxy object and can trigger
      * deletion. */
-    PyObject *type, *value, *traceback;
-    PyErr_Fetch(&type, &value, &traceback); // Save the current exception
     // Inside a foreign-call defer window, park the proxy this slot points at so the
-    // DelItem below doesn't free it mid-call -- the callee may be returning it.
+    // pop below doesn't free it mid-call -- the callee may be returning it.
     if (proxy_defer_depth > 0)
     {
         PyObject *parked = PyDict_GetItem(proxy_pointing_addr_dict, from_key); // borrowed
         if (parked)
         {
+            // List allocation can fail and set an error; keep the caller's pending
+            // exception out of its way.
+            PyObject *ptype, *pvalue, *ptraceback;
+            PyErr_Fetch(&ptype, &pvalue, &ptraceback);
             if (!proxy_deferred_list) proxy_deferred_list = PyList_New(0);
             if (!proxy_deferred_list || PyList_Append(proxy_deferred_list, parked) < 0)
                 PyErr_Clear();
+            PyErr_Restore(ptype, pvalue, ptraceback);
         }
     }
-    if (PyDict_DelItem(proxy_pointing_addr_dict, from_key) < 0)
+    // PyDict_Pop (Python 3.13+) on an absent key just returns 0: no KeyError is raised, so
+    // nothing needs saving.  Only dropping the popped value (which may free
+    // the proxy and run arbitrary code) can disturb the caller's pending exception.
+    PyObject *popped = NULL;
+    int r = PyDict_Pop(proxy_pointing_addr_dict, from_key, &popped);
+    if (r < 0)
     {
+        // Unreachable for PyLong keys in this private dict (hashing and
+        // comparing ints cannot fail); cleared defensively.
         PyErr_Clear();
     }
-    PyErr_Restore(type, value, traceback);
+    else if (r > 0)
+    {
+        PyObject *type, *value, *traceback;
+        PyErr_Fetch(&type, &value, &traceback); // Save the current exception
+        Py_DECREF(popped);
+        PyErr_Restore(type, value, traceback);
+    }
     Py_DECREF(from_key);
 }
 
@@ -127,6 +147,9 @@ void Proxy_Register_To_Dict(ProxyObject *proxy)
     // base otherwise (
     PyObject *proxy_key = PyLong_FromVoidPtr(proxy->p_ptr);
     assert(!PyDict_Contains(proxy_dict, proxy_key));
+
+    // Not a query-found base unless Proxy_GetOrCreateBase says so after this.
+    proxy->p_query_base = 0;
 
     // proxy_dict must only have a 'weak' reference
     // So use a PyLong for storing it instead of storing the object
@@ -264,14 +287,29 @@ ProxyObject *Proxy_GetOrCreateBase(void *addr)
     static bool creating_base = false;
     if (creating_base) return NULL;
 
-    
+    // A live base proxy this function registered for exactly `addr` is what the
+    // query below would lead to, with one exception: it holds the object's
+    // lifetime policy (or Alaska refcount), so the allocation is still the one
+    // liballocs typed, and `addr` is its base (handle), so the base computation
+    // below is the identity.  The exception: after an in-place realloc of a
+    // proxied object at an untyped allocation site, the query finds no type and
+    // returns NULL, where this returns the still-registered live proxy of that
+    // same address.
+    ProxyObject *proxy = lookup_proxydict(addr);
+    if (proxy && proxy->p_query_base && proxy->p_ptr == addr)
+    {
+        Py_INCREF(proxy);
+        return proxy;
+    }
+
     struct allocator *allocator;
     const void *alloc_start;
+    unsigned long alloc_size;
     struct uniqtype *alloc_type;
     struct liballocs_err* err;
     
     void *raw = ss_translate(addr);
-    err = __liballocs_get_alloc_info(raw, &allocator, &alloc_start, NULL,
+    err = __liballocs_get_alloc_info(raw, &allocator, &alloc_start, &alloc_size,
             &alloc_type, NULL);
     if (err || !ALLOCATOR_HANDLE_LIFETIME_INSERT(allocator) || !alloc_type)
     {
@@ -282,7 +320,9 @@ ProxyObject *Proxy_GetOrCreateBase(void *addr)
     // Recover the base handle from the pointer results
     void *base_handle = (char *)addr - ((char *)raw - (char *)alloc_start);
 
-    ProxyObject *proxy = lookup_proxydict(base_handle);
+    // The query runs no Python code, so proxy_dict is as the fast path saw it:
+    // when addr is the base, its lookup is already the answer.
+    if (base_handle != addr) proxy = lookup_proxydict(base_handle);
     if (proxy)
     {
         Py_INCREF(proxy);
@@ -297,13 +337,33 @@ ProxyObject *Proxy_GetOrCreateBase(void *addr)
         return NULL;
     }
     creating_base = true;
-    proxy = (ProxyObject *) ftyp->ft_getfrom(base_handle, ftyp);
+    if (ftyp->ft_getfrom_base)
+    {
+        // Hand over the query's answer, so that the proxy (an array measuring
+        // its length) need not ask liballocs about this allocation again.
+        struct base_alloc_info info = {
+            .allocator = allocator,
+            .start = alloc_start,
+            .size = alloc_size,
+            .type = alloc_type,
+        };
+        proxy = (ProxyObject *) ftyp->ft_getfrom_base(base_handle, ftyp, &info);
+    }
+    else proxy = (ProxyObject *) ftyp->ft_getfrom(base_handle, ftyp);
     creating_base = false;
     Py_DECREF(ftyp);
     assert(proxy);
 
-    // Register the base proxy
-    Proxy_Register_To_Dict(proxy);
+    // Register the base proxy. getfrom need not return a proxy: an ADDRESS-kind
+    // allocation holding NULL gives None, which has no ProxyObject fields to
+    // read or write, so it is returned as it is.
+    if (PyObject_TypeCheck((PyObject *) proxy, &Proxy_Type))
+    {
+        Proxy_Register_To_Dict(proxy);
+        // Only a proxy of the allocation itself is the fast path's answer for
+        // base_handle: an ADDRESS-kind allocation's getfrom returns its pointee's.
+        if (proxy->p_ptr == base_handle) proxy->p_query_base = 1;
+    }
     return proxy;
 }
 
@@ -469,6 +529,7 @@ ForeignTypeObject *Proxy_NewType(const struct uniqtype *type, PyTypeObject *prox
     ftype->ft_proxy_type = proxytype;
     ftype->ft_constructor = NULL;
     ftype->ft_getfrom = Proxy_GetFrom;
+    ftype->ft_getfrom_base = NULL;
     ftype->ft_copyfrom = Proxy_CopyFrom;
     ftype->ft_storeinto = Proxy_StoreInto;
     ftype->ft_getdataptr = Proxy_GetDataPtr;

@@ -20,6 +20,12 @@
 cmake_minimum_required(VERSION 3.16)
 project(luaproxy C)
 
+# Same default as linker/CMakeLists.txt: an unconfigured build is optimised,
+# not -O0. An explicit -DCMAKE_BUILD_TYPE still wins.
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
+endif()
+
 # The VM extensions are always built with the system compiler -- never with
 # liballocs' allocscc nor alaska's clang (yukon); those apply to fixtures only.
 if(CMAKE_C_COMPILER MATCHES "allocscc|alaska|yukon")

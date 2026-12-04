@@ -1,0 +1,8 @@
+reproxy queries: 3.00
+live lookup queries: 0.00
+same proxy while alive: True
+values after re-proxy: 3 4
+interior address: __PTR_Point
+exception kept across proxy death: KeyError
+pointer cell holding NULL: [None, None, None]
+point after: 3 4

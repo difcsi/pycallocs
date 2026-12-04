@@ -204,8 +204,12 @@ static PyObject *addrproxy_str_repr(AddressProxyObject *self)
     return repr;
 }
 
-// Compute the length of the pointed array (= 1 for pointer to single cell)
-static void addrproxy_initlength(AddressProxyObject *self, ForeignTypeObject *type)
+// Compute the length of the pointed array (= 1 for pointer to single cell).
+// info, when not NULL, is what Proxy_GetOrCreateBase's query said about the
+// allocation starting at self's pointer: the same answer the two queries below
+// would get, so they are not made.
+static void addrproxy_initlength(AddressProxyObject *self, ForeignTypeObject *type,
+                                 const struct base_alloc_info *info)
 {
     AddressProxyTypeObject *proxy_type = (AddressProxyTypeObject *) type->ft_proxy_type;
     // Defensive: pointee_type is NULL when the pointee's kind has no
@@ -224,11 +228,12 @@ static void addrproxy_initlength(AddressProxyObject *self, ForeignTypeObject *ty
         return;
     }
 
-    // HACK: minicrunch starts with a liballocs query. We *hope* the pointer doesn't move mid query (TODO: pin)
+    // HACK: minicrunch starts with a liballocs query unless it is handed the
+    // allocation info (as it is when info is passed). We *hope* the pointer doesn't move mid query (TODO: pin)
     // after the query completes, minicrunch calculates bounds that are relative to the original pointer.
     // we stash the raw pointer to support reallocations after query complete but before minicrunch return
     void *ptr = ss_translate(self->p_base.p_ptr);
-    if (getenv("PYC_DBG"))
+    if (AddressProxy_DebugPrints)
     {
         extern void *alaska_object_base(void *) __attribute__((weak));
         extern unsigned long alaska_object_size(void *) __attribute__((weak));
@@ -242,7 +247,9 @@ static void addrproxy_initlength(AddressProxyObject *self, ForeignTypeObject *ty
             &alaska_object_base ? alaska_object_base(ptr) : (void*)-1,
             &alaska_object_size ? alaska_object_size(ptr) : 0);
     }
-    Bounds bounds = __fetch_bounds_internal(ptr, ptyp);
+    Bounds bounds = info
+            ? __fetch_bounds_from_info(ptr, ptyp, info->start, info->size, info->type)
+            : __fetch_bounds_internal(ptr, ptyp);
     unsigned long elem_sz = UNIQTYPE_SIZE_IN_BYTES(ptyp);
 
     // The extent of an Alaska object, as a fallback for one that liballocs
@@ -259,6 +266,17 @@ static void addrproxy_initlength(AddressProxyObject *self, ForeignTypeObject *ty
     // is not an error.
     void *ab = NULL;
     unsigned long asz = 0;
+    if (info)
+    {
+        // The query below would succeed too (info's query asked for the type
+        // as well, so it did not fail), with info's owner, start and size.
+        if (info->allocator == &__alaska_heap_allocator)
+        {
+            ab = (void *) info->start;
+            asz = info->size;
+        }
+    }
+    else
     {
         struct allocator *owner = NULL;
         const void *start = NULL;
@@ -372,7 +390,7 @@ static PyObject *addrproxy_getfrom(void *data, ForeignTypeObject *type)
 
         obj->p_base.p_ptr = ptr;
         ss_inc_refcount(ptr); // Keep the pointed object alive while this proxy exists
-        addrproxy_initlength(obj, type);
+        addrproxy_initlength(obj, type, NULL);
 
         // base_proxy == NULL here means liballocs could not type this pointee -- under
         // Alaska, that is a foreign (e.g. fixture-allocated) chunk whose internal
@@ -603,6 +621,9 @@ ForeignTypeObject *AddressProxy_NewType(const struct uniqtype *type)
         // Read the resulting object back out with repo[0].
         ftype->ft_constructor = ForeignType_CellCtorNull;
         ftype->ft_getfrom = addrproxy_getfrom;
+        // Not for an ADDRESS-kind base allocation: its length is the
+        // pointee's, which the query for the pointer object does not describe.
+        ftype->ft_getfrom_base = NULL;
         ftype->ft_copyfrom = addrproxy_getfrom;
         ftype->ft_storeinto = addrproxy_storeinto;
         ftype->ft_getdataptr = addrproxy_getdataptr;
@@ -719,7 +740,9 @@ static PyObject *arrayproxy_ctor(PyObject *args, PyObject *kwargs, ForeignTypeOb
     return (PyObject *) obj;
 }
 
-static PyObject *arrayproxy_getfrom(void *data, ForeignTypeObject *type)
+// ft_getfrom_base: info (see addrproxy_initlength) measures an unknown length.
+static PyObject *arrayproxy_getfrom_base(void *data, ForeignTypeObject *type,
+                                         const struct base_alloc_info *info)
 {
     AddressProxyObject *obj = (AddressProxyObject *) Proxy_GetFrom(data, type);
 
@@ -730,10 +753,15 @@ static PyObject *arrayproxy_getfrom(void *data, ForeignTypeObject *type)
         {
             obj->ap_length = UNIQTYPE_ARRAY_LENGTH(type->ft_type);
         }
-        else addrproxy_initlength(obj, type);
+        else addrproxy_initlength(obj, type, info);
     }
 
     return (PyObject *) obj;
+}
+
+static PyObject *arrayproxy_getfrom(void *data, ForeignTypeObject *type)
+{
+    return arrayproxy_getfrom_base(data, type, NULL);
 }
 
 static int arrayproxy_storeinto(PyObject *obj, void *dest, ForeignTypeObject *type)
@@ -755,7 +783,7 @@ static int arrayproxy_traverse(void *data, visitproc visit, void *arg, ForeignTy
     {
         fake_proxy.ap_length = UNIQTYPE_ARRAY_LENGTH(type->ft_type);
     }
-    else addrproxy_initlength(&fake_proxy, type);
+    else addrproxy_initlength(&fake_proxy, type, NULL);
 
     return addrproxy_traverse(&fake_proxy, visit, arg);
 }
@@ -769,6 +797,7 @@ ForeignTypeObject *ArrayProxy_NewType(const struct uniqtype *type)
         ftype->ft_proxy_type = NULL; // Will be filled in InitType phase
         ftype->ft_constructor = arrayproxy_ctor;
         ftype->ft_getfrom = arrayproxy_getfrom;
+        ftype->ft_getfrom_base = arrayproxy_getfrom_base;
         ftype->ft_copyfrom = NULL;
         ftype->ft_storeinto = arrayproxy_storeinto;
         ftype->ft_getdataptr = NULL;
