@@ -249,6 +249,9 @@ if(_ALASKA_ENABLED)
         COMMENT "Compiling Alaska native translate object (alaska_translate.bc -> .o)"
         VERBATIM)
     add_custom_target(alaska-translate-obj DEPENDS "${_ALASKA_TRANSLATE_OBJ}")
+    if(TARGET alaska)
+        add_dependencies(alaska-translate-obj alaska)  # which installs the bitcode
+    endif()
     list(APPEND _build_env "ALASKA_TRANSLATE_OBJ=${_ALASKA_TRANSLATE_OBJ}")
 endif()
 
