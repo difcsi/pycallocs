@@ -30,3 +30,16 @@ c = m.same_ints(a)
 print(len(c))
 print(c)
 
+
+# An array that compaction moves: a proxy made afterwards still has its type and
+# its exact length, and the contents came along.
+import time
+d = m.make_mover()
+at = m.ints_addr(d)
+deadline = time.monotonic() + 10
+while m.ints_addr(d) == at and time.monotonic() < deadline:
+    time.sleep(0.01)
+print(m.ints_addr(d) != at)
+e = m.same_ints(d)
+print(len(e))
+print(e[0], e[44], sum(e))

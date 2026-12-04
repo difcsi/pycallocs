@@ -55,9 +55,14 @@ owns Alaska's backing heap and answers `get_info` for backing pointers:
 - **type** comes from the **recorded allocsite**. allocscc already stashes each
   halloc call site in liballocs' `__current_allocsite` TLS; Alaska's `halloc`/
   `hfree` call weak hooks (`__liballocs_notify_alaska_alloc/free`) that bind/
-  unbind the site *and the requested size* to the object's backing base in a side
-  table. `get_info` then resolves the site to a `uniqtype` through the ordinary
+  unbind the site *and the requested size* to the object in a side table.
+  `get_info` then resolves the site to a `uniqtype` through the ordinary
   `__liballocs_find_allocsite_entry_at` machinery and the per-binary meta-DSO.
+  The table is keyed by the object's **handle** (found from the backing base
+  with `alaska_handle_for`), not by the base: compaction and `hrealloc` move an
+  object and keep its handle, so the record stays the object's without Alaska
+  telling liballocs of the move. An object without a handle (a huge one, which
+  never moves) is keyed by its base.
 
 The allocator is **not cacheable**: Alaska's GC compacts/relocates objects, so a
 cached base/size could go stale.
@@ -120,11 +125,10 @@ path aliasing.
 
 - **Huge objects** (Alaska's separate-mmap allocations) are not covered: only the
   sized heap is page-claimed. `get_info` returns "unindexed" for them.
-- **Relocation:** the per-object side table is keyed by backing base; GC
-  compaction that moves an object leaves a stale entry. base stays correct
-  (page-table-derived, uncached) and size falls back to the (still-correct) size
-  class, but the exact size and type degrade for moved objects. Re-binding on move
-  is a possible follow-up.
+- **Localization** moves objects into `LocalityPage`s, which implement neither
+  `object_base` nor `mapping_of`: liballocs cannot find such an object at all.
+  (Sized-page compaction and `hrealloc` are covered; `tests/py/relocate` checks
+  both.)
 - The side table is a fixed-size open-addressing map; on overflow it drops new
   records (type degrades to NULL and size to the rounded-up size class), it never
   faults.

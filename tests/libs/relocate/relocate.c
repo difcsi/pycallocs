@@ -72,3 +72,42 @@ int *same_ints(int *arr)
     return arr;
 }
 
+
+// An array that compaction moves. Alaska's periodic barrier compacts every
+// sized page: live objects slide left into free slots, and each handle is
+// pointed at its object's new place. liballocs must still answer for the object
+// afterwards, with its element type and its requested length.
+//
+// Several arrays of one size class are made, filling a page in turn, and all
+// but the one at the highest address are freed, so that one has free slots to
+// its left and the next compaction moves it. 45 ints are 180 bytes, in a
+// 192-byte slot of which 184 are not trailer: a length taken from the slot
+// would be 46.
+#define NB_MOVERS 8
+#define MOVER_LEN 45
+
+extern void alaska_hfree_now(void *ptr);
+
+int *make_mover(void)
+{
+    int *arrs[NB_MOVERS];
+    int keep = 0;
+    for (int i = 0; i < NB_MOVERS; i++)
+    {
+        arrs[i] = malloc(MOVER_LEN * sizeof(int));
+        for (int j = 0; j < MOVER_LEN; j++) arrs[i][j] = j + 1;
+        if ((unsigned long) alaska_translate(arrs[i])
+                > (unsigned long) alaska_translate(arrs[keep]))
+            keep = i;
+    }
+    // A real free: plain hfree() is liballocs' "detach the manual policy",
+    // which leaves the object to a GC that the anchorage-only build lacks.
+    for (int i = 0; i < NB_MOVERS; i++)
+        if (i != keep) alaska_hfree_now(arrs[i]);
+    return arrs[keep];
+}
+
+unsigned long ints_addr(int *arr)
+{
+    return (unsigned long) alaska_translate(arr);
+}
