@@ -9,3 +9,4 @@ __pycache__/
 /exc_ehframe
 /lua/unwtest.so
 /lua/build-lua/
+/threelang/build/

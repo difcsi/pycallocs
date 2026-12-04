@@ -186,6 +186,47 @@ of the Python one; `cross_lua_backtrace` checks the result
 #8  ccall (...) at ldo.c:780
 ```
 
+## Three languages in one stack
+
+The two interpreters need to know nothing of each other for their frames to
+appear together. In `threelang/`, a Python program (`app.py`) calls a Lua
+function (`src/mytest.lua`) through its linkpy binding, and the Lua function
+calls a C function (`lua/unwtest.c`) through the Lua VM's entry point.
+`threelang/setup.sh` builds the patched Lua position-independent and a linker
+tree with the patched CPython as the host and that Lua linked into the stub
+library; `threelang/run.sh` stops in the C function under stock gdb:
+
+```text
+#0  c_function () at unwtest.c:11
+#1  luaW_transitionshim () from liblinkstub.so
+#2  quotient () at mytest.lua:11
+#3  divide () at mytest.lua:19
+#4  ccall (...) at ldo.c:783
+ ...
+#8  lua_pcallk (...) at lapi.c:1142
+#9  linkpy::lua::run_function<double, int, int> (...) at luacpputils.hpp:233
+#10 linkpy::lua::run_function<double, int, int> (...) at luacpputils.hpp:257
+#11 divide (...) at linkstub.cpp:59
+#12 operator() (...) at linkstub.cpp:76
+#13 operator() (...) at pycpputils.hpp:538
+#14 _FUN () at pycpputils.hpp:536
+#15 _PyUnwind_TransitionShim ()
+#16 halve () at app.py:11
+#17 main () at app.py:15
+#18 <module> () at app.py:18
+#19 _PyEval_EvalFrame (...) at pycore_ceval.h:124
+ ...
+#35 _start ()
+```
+
+Frames 2 and 3 are Lua functions and 16 to 18 Python functions; the rest is
+native. Each interpreter brings its own transition frame (1 and 15) and its
+own way back to C at the end of its chain: the Lua rules resume in `ccall`,
+where linkpy entered the VM, and the Python rules in the function that
+entered the outermost interpreter loop. Frames 9 to 14 are linkpy's: the code
+that calls the Lua function, the generated C trampoline `divide`, and the
+closure of the Python binding. Nothing was added for the combination.
+
 ## The patched gdb
 
 Stock gdb is enough for everything above. Three small changes to gdb 17.1
@@ -341,6 +382,7 @@ point of the split.
 | `evalframes.py`, `pyframes.sh`, `anywhere.py` | The interpreter loop as a transition: the post-link tool (for CPython and Lua), a driver, and a program that calls C in several ordinary ways. |
 | `synthetic/` | The mechanism with fake frames and fake bytecode. |
 | `lua-unwind.patch`, `lua/` | The Lua VM change, and its build script, test module and demos; `luaframes.sh` and `anywhere.lua` are the Lua twins of the two above. |
+| `threelang/` | One backtrace with C, Lua and Python frames: a Python host calling Lua through linkpy, and Lua calling C. `setup.sh` sets up the patched Lua and a linker tree, `run.sh` shows the trace. |
 
 ## The exception tests
 
