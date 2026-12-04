@@ -1,31 +1,69 @@
 name: Build
 
+# On the self-hosted runner on er-colo-inf01, in its pycallocs-ci image (GCC 16, OCaml 5.1.0 for
+# Goblint CIL, Alaska's LLVM 16), which is defined and built on that machine. The runner only takes
+# jobs from difcsi or stephenrkell, so pull requests from forks don't run.
 on:
   pull_request:
-    branches:
-      - main
+    branches: [dev, master]
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, pycallocs]
+    container: localhost:5000/pycallocs-ci:1
+    timeout-minutes: 180
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-        with:
-          submodules: recursive
-      - name: Update apt-get
-        run: sudo apt-get update
-      - name: Install dependencies
-        run: sudo DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC apt-get install -y \
-          $(cat .github/workflows/build-dependencies.txt)
-      # The CMake build builds every dependency from source: cpython (when
-      # contrib/cpython/python is absent), linkpy (when linker/dist/audit.so is
-      # absent), and the liballocs / alaska submodules (BUILD_LIBALLOCS /
-      # BUILD_ALASKA, on by default).
-      - name: Configure (CMake)
-        run: cmake -S . -B build
+      # Only the submodules the build uses (not v8, lua or gdb). The runner keeps the checkout between
+      # runs, and their builds too while nothing they were built from changed: the submodule's commit,
+      # contrib/CMakeLists.txt and the image. Otherwise, or if the last run failed, a submodule is
+      # cleaned out and rebuilt. The keys live beside the checkout, which actions/checkout cleans.
+      # Alaska's toolchain is the image's (its preset wants it in alaska's opt/, as links will do).
+      - name: Submodules
+        run: |
+          git submodule sync --recursive
+          git submodule update --init --recursive --depth 1 contrib/cpython contrib/liballocs contrib/alaska
+          cache=$(dirname "$GITHUB_WORKSPACE")/ci-cache; mkdir -p "$cache/keys"
+          tools=$({ echo "${CI_IMAGE_BUILT:-}"; cat "${PYCALLOCS_CMAKE_INIT:-/dev/null}"; gcc --version; g++-16 --version; cmake --version; } | sha256sum)
+          for m in cpython liballocs alaska; do
+            key="$(git -C contrib/$m rev-parse HEAD) $(git rev-parse HEAD:contrib/CMakeLists.txt) ${tools%% *}"
+            echo "$key" > "$cache/keys/$m.want"
+            [ "$(cat "$cache/keys/$m" 2>/dev/null)" = "$key" ] && { echo "$m: keeping its build"; continue; }
+            echo "$m: cleaning out its last build"
+            rm -f "$cache/keys/$m"
+            git -C contrib/$m submodule foreach --recursive -q 'git clean -ffdxq && git reset -q --hard'
+            git -C contrib/$m clean -ffdxq && git -C contrib/$m reset -q --hard
+          done
+          mkdir -p contrib/alaska/opt
+          ln -sfn /opt/alaska-opt/llvm contrib/alaska/opt/llvm; ln -sfn /opt/alaska-opt/gllvm contrib/alaska/opt/gllvm
+          echo "CI_CACHE=$cache" >> "$GITHUB_ENV"
+      # Configuring before contrib/cpython/python exists would target the system python3, so the
+      # bundled CPython is built first, on its own.
+      - name: Build CPython
+        if: hashFiles('contrib/cpython/python') == ''
+        run: |
+          cmake ${PYCALLOCS_CMAKE_INIT:+-C "$PYCALLOCS_CMAKE_INIT"} -S . -B build-cpython > /dev/null
+          cmake --build build-cpython --target build-cpython -j $(nproc)
+          rm -rf build-cpython
+      # The image names its machine settings (elfutils, rpaths) in PYCALLOCS_CMAKE_INIT. PYTHON is
+      # explicit: linker/ is configured before the top level picks its default, and would cache python3.
+      - name: Configure
+        run: >
+          cmake ${PYCALLOCS_CMAKE_INIT:+-C "$PYCALLOCS_CMAKE_INIT"} -S . -B build
+          -DPYTHON="$PWD/contrib/cpython/python"
+          -DALASKA_BUILD_JOBS=8 -DLIBALLOCS_BUILD_JOBS=16
       - name: Build
         run: cmake --build build -j $(nproc)
-      - name: Run tests
+      # Only a finished build is kept for the next run.
+      - name: Keep the submodule builds
+        run: for f in "$CI_CACHE"/keys/*.want; do mv "$f" "${f%.want}"; done
+      - name: Test
         run: ctest --test-dir build --output-on-failure
-
