@@ -45,15 +45,9 @@ jobs:
           mkdir -p contrib/alaska/opt
           ln -sfn /opt/alaska-opt/llvm contrib/alaska/opt/llvm; ln -sfn /opt/alaska-opt/gllvm contrib/alaska/opt/gllvm
           echo "CI_CACHE=$cache" >> "$GITHUB_ENV"
-      # Configuring before contrib/cpython/python exists would target the system python3, so the
-      # bundled CPython is built first, on its own.
-      - name: Build CPython
-        if: hashFiles('contrib/cpython/python') == ''
-        run: |
-          cmake ${PYCALLOCS_CMAKE_INIT:+-C "$PYCALLOCS_CMAKE_INIT"} -S . -B build-cpython > /dev/null
-          cmake --build build-cpython --target build-cpython -j $(nproc)
-          rm -rf build-cpython
-      # The image names its machine settings (elfutils, rpaths) in PYCALLOCS_CMAKE_INIT.
+      # A new build tree is a superbuild: it builds the bundled CPython (unless kept from the last
+      # run), then pycallocs in build/pycallocs. The image names its machine settings (elfutils,
+      # rpaths) in PYCALLOCS_CMAKE_INIT.
       - name: Configure
         run: >
           cmake ${PYCALLOCS_CMAKE_INIT:+-C "$PYCALLOCS_CMAKE_INIT"} -S . -B build
