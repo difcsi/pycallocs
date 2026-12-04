@@ -11,6 +11,8 @@ cmake -S . -B build
 cmake --build build
 ```
 
+A new build directory first builds the bundled CPython (`contrib/cpython`), which configuring pycallocs needs, and then pycallocs itself in `build/pycallocs`; `ctest --test-dir build` runs its tests. Pass `-DPYTHON=<interpreter>` to use another Python instead. A build directory configured before this works as it did.
+
 Please raise an issue if you encounter any problems during the build process.
 
 ### Configurations
