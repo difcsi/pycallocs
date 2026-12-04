@@ -63,5 +63,6 @@ jobs:
       # Only a finished build is kept for the next run.
       - name: Keep the submodule builds
         run: for f in "$CI_CACHE"/keys/*.want; do mv "$f" "${f%.want}"; done
+      # The tests are independent processes: in parallel they take seconds, not minutes.
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --test-dir build --output-on-failure -j 16
