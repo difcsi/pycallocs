@@ -20,3 +20,4 @@
 	url = git@github.com:difcsi/binutils-gdb.git
 	branch = pycallocs-python-frames
 	shallow = true
+	fetchRecurseSubmodules = false
