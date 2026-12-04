@@ -84,8 +84,17 @@ add_subdirectory(contrib)
 # ---------------------------------------------------------------------------
 # linkpy (linker/ — build from source only when audit.so is absent)
 # ---------------------------------------------------------------------------
+# Decided once per build tree: building linkpy writes audit.so there itself, and a
+# later configure must not take that for a pre-built one.
+if(EXISTS "${LINKPY_AUDIT_SO}")
+    set(_linkpy_from_source OFF)
+else()
+    set(_linkpy_from_source ON)
+endif()
+set(LINKPY_FROM_SOURCE ${_linkpy_from_source} CACHE BOOL
+    "Build linker/ from source (default: whether linker/dist/audit.so was missing at the first configure)")
 set(_LINKPY_BUILD_TARGET "")
-if(NOT EXISTS "${LINKPY_AUDIT_SO}")
+if(LINKPY_FROM_SOURCE)
     if(NOT EXISTS "${LINKPY_DIR}/CMakeLists.txt")
         message(FATAL_ERROR
             "linkpy not found at ${LINKPY_DIR} and ${LINKPY_AUDIT_SO} is missing.")
