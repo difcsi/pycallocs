@@ -75,7 +75,7 @@ if(USE_ALASKA)
     # alaska_halloc/.../alaska_hfree on Alaska's dev line, halloc/.../hfree before.
     set(_alaska_h "${ALASKA_OPT_DIR}/${ALASKA_OPT_TREE}/include/alaska.h")
     if(EXISTS "${_alaska_h}")
-        file(STRINGS "${_alaska_h}" _decl REGEX "[^a-z_]alaska_halloc *\\(")
+        file(STRINGS "${_alaska_h}" _decl REGEX "^[ \t]*(extern[ \t]+)?[A-Za-z_][A-Za-z_0-9 ]*\\*[ \t]*alaska_halloc[ \t]*\\(")
         if(_decl)
             target_compile_definitions(luaproxy_common INTERFACE ALASKA_PREFIXED_NAMES)
         endif()
