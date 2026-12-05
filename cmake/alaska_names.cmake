@@ -12,8 +12,14 @@ function(alaska_prefixed_names out)
             if(_decl)
                 set(_prefixed TRUE)
             endif()
-            break()
+            set(${out} ${_prefixed} PARENT_SCOPE)
+            return()
         endif()
     endforeach()
+    string(REPLACE ";" ", " _looked "${ARGN}")
+    message(WARNING "alaska: no alaska.h to tell its allocator's names (looked for ${_looked}); "
+                    "assuming halloc/hcalloc/hrealloc/hfree. If this Alaska has only "
+                    "alaska_halloc/.../alaska_hfree, the fixtures and the extension will not load: "
+                    "build Alaska first, or point ALASKA_OPT_DIR/ALASKA_OPT_TREE at its install.")
     set(${out} ${_prefixed} PARENT_SCOPE)
 endfunction()
