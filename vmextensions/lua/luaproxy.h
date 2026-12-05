@@ -33,7 +33,10 @@
  * calls that may run the Alaska GC. */
 #include <handle_query.h>
 
-#ifdef SS_HAVE_ALASKA
+#if defined(SS_HAVE_ALASKA) && defined(ALASKA_PREFIXED_NAMES)
+#define totally_malloc(x) alaska_halloc(x)
+#define totally_free(ptr) alaska_hfree(ptr)
+#elif defined(SS_HAVE_ALASKA)
 #define totally_malloc(x) halloc(x)
 #define totally_free(ptr) hfree(ptr)
 #else

@@ -72,6 +72,14 @@ if(USE_ALASKA)
     set(ALASKA_OPT_DIR "${ALASKA}/opt" CACHE PATH
         "directory holding Alaska's llvm/, gllvm/ and alaska-<preset> trees")
     target_compile_definitions(luaproxy_common INTERFACE SS_HAVE_ALASKA)
+    # alaska_halloc/.../alaska_hfree on Alaska's dev line, halloc/.../hfree before.
+    set(_alaska_h "${ALASKA_OPT_DIR}/${ALASKA_OPT_TREE}/include/alaska.h")
+    if(EXISTS "${_alaska_h}")
+        file(STRINGS "${_alaska_h}" _decl REGEX "[^a-z_]alaska_halloc *\\(")
+        if(_decl)
+            target_compile_definitions(luaproxy_common INTERFACE ALASKA_PREFIXED_NAMES)
+        endif()
+    endif()
     target_link_directories(luaproxy_common INTERFACE
         "${ALASKA_OPT_DIR}/${ALASKA_OPT_TREE}/lib")
 endif()

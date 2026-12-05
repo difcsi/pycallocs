@@ -57,9 +57,13 @@ endif()
 # build. Without Alaska, plain allocscc (default backend, no transform) as before.
 #
 # LIBALLOCS_ALLOC_FNS/FREE_FNS name Alaska's allocation family to allocscc, on top
-# of its defaults. The fixtures call malloc, which is what CIL types; the Alaska
-# pass then rewrites the call to halloc, and that is the call liballocs has to
-# find in the binary and wrap. Unless it knows halloc allocates it does neither:
+# of its defaults, under the names this Alaska has (halloc, or alaska_halloc on
+# its dev line; see ALASKA_PREFIXED_NAMES) and no others: a name listed gets a
+# wrapper that calls the real function, and a fixture that refers to one the
+# runtime does not define fails to load. The fixtures call
+# malloc, which is what CIL types; the Alaska pass then rewrites the call to
+# halloc, and that is the call liballocs has to find in the binary and wrap.
+# Unless it knows halloc allocates it does neither:
 # the fixture's allocsites table comes out empty and no site is noted at run
 # time, so every fixture allocation is untyped and pycallocs falls back to the
 # pointer's static type and Alaska's rounded chunk size. (malloc itself must not
@@ -72,12 +76,18 @@ endif()
 # create_object, for one -- and every object from them then has one arm's type.
 set(_extra_cc_env)
 set(_cc_label "allocscc")
+set(_h "")
+set(_fixture_defs)
+if(_ALASKA_PREFIXED_NAMES)
+    set(_h "alaska_")
+    set(_fixture_defs "-DALASKA_PREFIXED_NAMES")
+endif()
 if(_ALASKA_ENABLED)
     set(_extra_cc_env
         "ALLOCSCC_CC=${ALASKA}"
         "CC_IS_CLANG=1"
-        "LIBALLOCS_ALLOC_FNS=halloc(Z)p hcalloc(zZ)p hrealloc(pZ)p"
-        "LIBALLOCS_FREE_FNS=hfree(P)"
+        "LIBALLOCS_ALLOC_FNS=${_h}halloc(Z)p ${_h}hcalloc(zZ)p ${_h}hrealloc(pZ)p"
+        "LIBALLOCS_FREE_FNS=${_h}hfree(P)"
         "ALASKA_LLC_FLAGS=--enable-tail-merge=false"
         "ALASKA=${_ALASKA_ANCHORAGE}"
         "ALASKA_CLANG=${_ALASKA_LLVM}/bin/clang"
@@ -134,7 +144,7 @@ foreach(src ${LIB_SOURCES})
                 "ALLOCSCC_TRAP_PTR_WRITES=1"
                 "META_BASE=${_META_BASE}"
                 ${_extra_cc_env}
-                "${ALLOCSCC}" -std=gnu11 -g -fPIC -shared
+                "${ALLOCSCC}" -std=gnu11 -g -fPIC -shared ${_fixture_defs}
                 "-I${LIBALLOCS_DIR}/include" "${src}" -o "${so}"
         # allocscc drops intermediates next to the .so (*.so.allocstubs.{c,i,o},
         # *.so.usedtypes.{c,o}, *.so.linked.o). Only the .so is needed at runtime,

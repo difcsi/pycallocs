@@ -235,6 +235,30 @@ if(USE_ALASKA)
     endif()
 endif()
 
+# Which names Alaska's allocator goes by: halloc/hcalloc/hrealloc/hfree, or
+# (on its dev line) alaska_halloc/.../alaska_hfree. ALASKA_PREFIXED_NAMES tells
+# the extension and the fixtures. The header the opt/ tree will be built from
+# decides, or the installed one when the tree is not built here; a change to it
+# reconfigures.
+set(_ALASKA_PREFIXED_NAMES FALSE)
+if(_ALASKA_ENABLED)
+    if(BUILD_ALASKA)
+        set(_alaska_h "${ALASKA_DIR}/runtime/alaska.h" "${ALASKA_DIR}/runtime/include/alaska.h")
+    else()
+        set(_alaska_h "${ALASKA_OPT_DIR}/${ALASKA_OPT_TREE}/include/alaska.h")
+    endif()
+    foreach(h ${_alaska_h})
+        if(EXISTS "${h}")
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${h}")
+            file(STRINGS "${h}" _decl REGEX "[^a-z_]alaska_halloc *\\(")
+            if(_decl)
+                set(_ALASKA_PREFIXED_NAMES TRUE)
+            endif()
+        endif()
+    endforeach()
+    message(STATUS "alaska: prefixed allocator names: ${_ALASKA_PREFIXED_NAMES}")
+endif()
+
 # ---------------------------------------------------------------------------
 # Environment shared by the extension build and the test run.
 # ---------------------------------------------------------------------------
@@ -275,6 +299,9 @@ if(_ALASKA_ENABLED)
     list(APPEND _build_env "SS_HAVE_ALASKA=1")
     list(APPEND _build_env "ALASKA_OPT_TREE=${ALASKA_OPT_TREE}")
     list(APPEND _build_env "ALASKA_OPT_DIR=${ALASKA_OPT_DIR}")
+    if(_ALASKA_PREFIXED_NAMES)
+        list(APPEND _build_env "ALASKA_PREFIXED_NAMES=1")
+    endif()
 
     # alaska_translate()/pin/unpin are normally INLINED by the Alaska transform, so
     # libalaska exports no callable symbols for them. The extension is NOT
