@@ -74,6 +74,8 @@ endif()
 # allocated it; llc's tail merging folds calls that differ only in their
 # argument into one -- the three malloc(sizeof ...) arms of inheritance.c's
 # create_object, for one -- and every object from them then has one arm's type.
+# ALASKA_OPT_FLAGS does the same for the driver's opt -O3, whose SimplifyCFG
+# sinks such calls into one from LLVM 21 on.
 set(_extra_cc_env)
 set(_cc_label "allocscc")
 set(_h "")
@@ -89,6 +91,7 @@ if(_ALASKA_ENABLED)
         "LIBALLOCS_ALLOC_FNS=${_h}halloc(Z)p ${_h}hcalloc(zZ)p ${_h}hrealloc(pZ)p"
         "LIBALLOCS_FREE_FNS=${_h}hfree(P)"
         "ALASKA_LLC_FLAGS=--enable-tail-merge=false"
+        "ALASKA_OPT_FLAGS=-simplifycfg-sink-common=false"
         "ALASKA=${_ALASKA_ANCHORAGE}"
         "ALASKA_CLANG=${_ALASKA_LLVM}/bin/clang"
         "ALASKA_GCLANG=${_ALASKA_GLLVM}/bin/gclang"
