@@ -72,13 +72,14 @@ if(USE_ALASKA)
     set(ALASKA_OPT_DIR "${ALASKA}/opt" CACHE PATH
         "directory holding Alaska's llvm/, gllvm/ and alaska-<preset> trees")
     target_compile_definitions(luaproxy_common INTERFACE SS_HAVE_ALASKA)
-    # alaska_halloc/.../alaska_hfree on Alaska's dev line, halloc/.../hfree before.
-    set(_alaska_h "${ALASKA_OPT_DIR}/${ALASKA_OPT_TREE}/include/alaska.h")
-    if(EXISTS "${_alaska_h}")
-        file(STRINGS "${_alaska_h}" _decl REGEX "^[ \t]*(extern[ \t]+)?[A-Za-z_][A-Za-z_0-9 ]*\\*[ \t]*alaska_halloc[ \t]*\\(")
-        if(_decl)
-            target_compile_definitions(luaproxy_common INTERFACE ALASKA_PREFIXED_NAMES)
-        endif()
+    # The same choice of allocator names as the top-level build: the installed
+    # header, else the checkout's.
+    include("${PYCALLOCS_ROOT}/cmake/alaska_names.cmake")
+    alaska_prefixed_names(_alaska_prefixed
+        "${ALASKA_OPT_DIR}/${ALASKA_OPT_TREE}/include/alaska.h"
+        "${ALASKA}/runtime/alaska.h" "${ALASKA}/runtime/include/alaska.h")
+    if(_alaska_prefixed)
+        target_compile_definitions(luaproxy_common INTERFACE ALASKA_PREFIXED_NAMES)
     endif()
     target_link_directories(luaproxy_common INTERFACE
         "${ALASKA_OPT_DIR}/${ALASKA_OPT_TREE}/lib")

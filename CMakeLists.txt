@@ -235,27 +235,19 @@ if(USE_ALASKA)
     endif()
 endif()
 
-# Which names Alaska's allocator goes by: halloc/hcalloc/hrealloc/hfree, or
-# (on its dev line) alaska_halloc/.../alaska_hfree. ALASKA_PREFIXED_NAMES tells
-# the extension and the fixtures. The header the opt/ tree will be built from
-# decides, or the installed one when the tree is not built here; a change to it
-# reconfigures.
+# Which names Alaska's allocator goes by (cmake/alaska_names.cmake), for the
+# extension and the fixtures (ALASKA_PREFIXED_NAMES): the header the opt/ tree
+# will be built from decides, or the installed one when it is not built here.
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/alaska_names.cmake")
 set(_ALASKA_PREFIXED_NAMES FALSE)
 if(_ALASKA_ENABLED)
     if(BUILD_ALASKA)
-        set(_alaska_h "${ALASKA_DIR}/runtime/alaska.h" "${ALASKA_DIR}/runtime/include/alaska.h")
+        alaska_prefixed_names(_ALASKA_PREFIXED_NAMES
+            "${ALASKA_DIR}/runtime/alaska.h" "${ALASKA_DIR}/runtime/include/alaska.h")
     else()
-        set(_alaska_h "${ALASKA_OPT_DIR}/${ALASKA_OPT_TREE}/include/alaska.h")
+        alaska_prefixed_names(_ALASKA_PREFIXED_NAMES
+            "${ALASKA_OPT_DIR}/${ALASKA_OPT_TREE}/include/alaska.h")
     endif()
-    foreach(h ${_alaska_h})
-        if(EXISTS "${h}")
-            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${h}")
-            file(STRINGS "${h}" _decl REGEX "^[ \t]*(extern[ \t]+)?[A-Za-z_][A-Za-z_0-9 ]*\\*[ \t]*alaska_halloc[ \t]*\\(")
-            if(_decl)
-                set(_ALASKA_PREFIXED_NAMES TRUE)
-            endif()
-        endif()
-    endforeach()
     message(STATUS "alaska: prefixed allocator names: ${_ALASKA_PREFIXED_NAMES}")
 endif()
 
