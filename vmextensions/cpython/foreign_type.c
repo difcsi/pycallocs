@@ -1,6 +1,6 @@
 #include "foreign_library.h"
 
-static PyObject *foreigntype_call(ForeignTypeObject *self, PyObject *args, PyObject *kwargs)
+SS_SCRUBBED(PyObject *, foreigntype_call, (ForeignTypeObject *self, PyObject *args, PyObject *kwargs), (self, args, kwargs))
 {
     if (!self->ft_constructor)
     {

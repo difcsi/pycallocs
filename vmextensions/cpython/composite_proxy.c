@@ -82,7 +82,7 @@ static PyObject *compositeproxy_getinvalidfield(PyObject *self, void *cb)
     return NULL;
 }
 
-static PyObject *compositeproxy_getfield(ProxyObject *self, struct field_info *field_info)
+SS_SCRUBBED(PyObject *, compositeproxy_getfield, (ProxyObject *self, struct field_info *field_info), (self, field_info))
 {
     // Re-derive the raw backing from the handle at each access (never cache it):
     // under Alaska the GC may have relocated the backing since last time. No-op
@@ -92,14 +92,14 @@ static PyObject *compositeproxy_getfield(ProxyObject *self, struct field_info *f
     return ftype->ft_getfrom(field, ftype);
 }
 
-static int compositeproxy_setfield(ProxyObject *self, PyObject *value, struct field_info *field_info)
+SS_SCRUBBED(int, compositeproxy_setfield, (ProxyObject *self, PyObject *value, struct field_info *field_info), (self, value, field_info))
 {
     void *field = ss_translate(self->p_ptr) + field_info->offset;
     ForeignTypeObject *ftype = field_info->type;
     return ftype->ft_storeinto(value, field, ftype);
 }
 
-static int compositeproxy_init(ProxyObject *self, PyObject *args, PyObject *kwargs)
+SS_SCRUBBED(int, compositeproxy_init, (ProxyObject *self, PyObject *args, PyObject *kwargs), (self, args, kwargs))
 {
     PyTypeObject *type = Py_TYPE(self);
 
@@ -258,7 +258,7 @@ static PyObject *compositeproxy_ctor(PyObject *args, PyObject *kwds, ForeignType
     return (PyObject *) obj;
 }
 
-static PyObject *compositeproxy_repr(ProxyObject *self)
+SS_SCRUBBED(PyObject *, compositeproxy_repr, (ProxyObject *self), (self))
 {
     PyTypeObject *type = Py_TYPE(self);
 

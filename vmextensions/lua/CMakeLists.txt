@@ -98,6 +98,7 @@ set(LUAPROXY_SOURCES
     "${PYCALLOCS_ROOT}/vmextensions/common/minicrunch.c"
     "${PYCALLOCS_ROOT}/vmextensions/common/dlsym_iter.c"
     "${PYCALLOCS_ROOT}/vmextensions/common/ffitypes.c"
+    "${PYCALLOCS_ROOT}/vmextensions/common/stack_scrub.c"
 )
 
 # Compiled once, shared by the module and the host; must be PIC for the module.
