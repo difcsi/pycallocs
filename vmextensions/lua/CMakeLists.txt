@@ -68,7 +68,7 @@ target_compile_options(luaproxy_common INTERFACE
 
 if(USE_ALASKA)
     set(ALASKA "${PYCALLOCS_ROOT}/contrib/alaska" CACHE PATH "Alaska checkout")
-    set(ALASKA_OPT_TREE "alaska-anchorage" CACHE STRING "Alaska opt/ tree to link")
+    set(ALASKA_OPT_TREE "alaska-refcount-gc-anchorage" CACHE STRING "Alaska opt/ tree to link")
     set(ALASKA_OPT_DIR "${ALASKA}/opt" CACHE PATH
         "directory holding Alaska's llvm/, gllvm/ and alaska-<preset> trees")
     target_compile_definitions(luaproxy_common INTERFACE SS_HAVE_ALASKA)

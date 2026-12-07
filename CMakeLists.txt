@@ -69,9 +69,9 @@ set(ALASKA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/contrib/alaska"
 #   alaska-anchorage             compaction only (no refcount API)
 #   alaska-refcount-anchorage    + handle refcounts (no cycle collection)
 #   alaska-refcount-gc-anchorage + refcounts, stack scan and cycle collection
-#                                  (the Yukon configuration)
-set(ALASKA_OPT_TREE "alaska-anchorage"
-    CACHE STRING "alaska opt/ tree to use (e.g. alaska-refcount-gc-anchorage)")
+#                                  (the Yukon configuration, and the default)
+set(ALASKA_OPT_TREE "alaska-refcount-gc-anchorage"
+    CACHE STRING "alaska opt/ tree to use (e.g. alaska-anchorage)")
 # The directory holding llvm/, gllvm/ and the alaska-<preset> trees. Alaska's
 # driver takes its LLVM from <tree>/../llvm, so the three always come from one
 # directory. Point it elsewhere to use another LLVM 16 (e.g. an assertions build

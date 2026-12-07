@@ -22,14 +22,14 @@ Each choice is a configuration with a build directory of its own:
 
 | Configuration | Configure with |
 | --- | --- |
-| Alaska, compaction only (the default) | `-DALASKA_OPT_TREE=alaska-anchorage` |
+| Alaska with refcounts, stack scan and cycle collection ("Yukon", the default) | `-DALASKA_OPT_TREE=alaska-refcount-gc-anchorage` |
 | Alaska with handle refcounts | `-DALASKA_OPT_TREE=alaska-refcount-anchorage` |
-| Alaska with refcounts, stack scan and cycle collection ("Yukon") | `-DALASKA_OPT_TREE=alaska-refcount-gc-anchorage` |
+| Alaska, compaction only | `-DALASKA_OPT_TREE=alaska-anchorage` |
 | No Alaska | `-DUSE_ALASKA=OFF` |
 
 ```bash
-cmake -S . -B build-yukon -DALASKA_OPT_TREE=alaska-refcount-gc-anchorage
-ctest --test-dir build-yukon --output-on-failure
+cmake -S . -B build-anchorage -DALASKA_OPT_TREE=alaska-anchorage
+ctest --test-dir build-anchorage --output-on-failure
 ```
 
 `ctest` first builds what the tests run against, then runs them. A build
