@@ -1,6 +1,24 @@
 cmake_minimum_required(VERSION 3.22)
 project(pycallocs C)
 
+# A new build tree is a superbuild (cmake/superbuild.cmake): it builds the bundled
+# CPython, then this project against it in <build>/pycallocs, as configuring this
+# project needs its Python to exist. Decided once per build tree; one configured
+# before superbuilds existed stays as it was.
+if(NOT DEFINED CACHE{PYCALLOCS_SUPERBUILD})
+    if(EXISTS "${CMAKE_BINARY_DIR}/CMakeFiles/Makefile.cmake" OR EXISTS "${CMAKE_BINARY_DIR}/build.ninja")
+        set(_superbuild OFF)
+    else()
+        set(_superbuild ON)
+    endif()
+    set(PYCALLOCS_SUPERBUILD ${_superbuild} CACHE BOOL
+        "Build the bundled CPython, then this project against it in <build>/pycallocs")
+endif()
+if(PYCALLOCS_SUPERBUILD)
+    include(cmake/superbuild.cmake)
+    return()
+endif()
+
 # ---------------------------------------------------------------------------
 # pycallocs builds a CPython extension module (`allocs`) that provides an
 # invisible FFI on top of liballocs meta-information.
