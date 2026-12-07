@@ -194,3 +194,83 @@ function(linkstub_build_cmd out)
     endif()
     set(${out} "${CMAKE_CXX_COMPILER} ${LINKSTUB_CXXFLAGS_STR} ${pch}-shared${ldflags} -o liblinkstub.so linkstub.cpp ${units_str} ${incs_str} ${vm_str} ${libs_str}" PARENT_SCOPE)
 endfunction()
+
+# ---------------------------------------------------------------------------
+# linkpy_prelink(<name> INIT <init-target> CALLEE <python|lua> OUTPUT_DIR <dir>
+#                [HOST <c|python|lua>] [CROSS_BYREF] [INCLUDE_DIRS <dir>...]
+#                [LUA_HOST_CFLAGS <str>] [CHECK_PATH <dir>...] [NO_CHECK])
+#
+# The linkstub for INIT's stub library, built now by linkpygen instead of by
+# the auditor at every start: <dir>/libinit.so, with that soname, built by the
+# custom target <name> and linked through the imported target <name>_lib in
+# place of INIT. A program linking it runs without LD_AUDIT. The build command
+# is linkstub_build_cmd()'s for the same CALLEE, HOST, INCLUDE_DIRS and
+# LUA_HOST_CFLAGS; the library is rebuilt when the stub library, the templates,
+# linkpygen or the prebuilt linkstub parts change. OUTPUT_DIR must not be INIT's
+# own output directory (LIBRARY_OUTPUT_DIRECTORY): the output would replace it.
+# Defined here in linker/: call it from this directory or below, it reads that
+# directory's variables.
+# ---------------------------------------------------------------------------
+function(linkpy_prelink name)
+    cmake_parse_arguments(A "CROSS_BYREF;NO_CHECK"
+        "INIT;CALLEE;OUTPUT_DIR;HOST;LUA_HOST_CFLAGS" "INCLUDE_DIRS;CHECK_PATH" ${ARGN})
+    # The output is the library the program links in INIT's place: not INIT's own file.
+    get_target_property(init_dir ${A_INIT} LIBRARY_OUTPUT_DIRECTORY)
+    if(init_dir AND NOT init_dir MATCHES "\\$<")
+        get_filename_component(init_dir "${init_dir}" REALPATH BASE_DIR "${CMAKE_CURRENT_BINARY_DIR}")
+        get_filename_component(real_out "${A_OUTPUT_DIR}" REALPATH BASE_DIR "${CMAKE_CURRENT_BINARY_DIR}")
+        if(init_dir STREQUAL real_out)
+            message(FATAL_ERROR "linkpy_prelink(${name}): OUTPUT_DIR ${A_OUTPUT_DIR} is ${A_INIT}'s own output directory; libinit.so would replace its input")
+        endif()
+    endif()
+    set(fwd "")
+    foreach(arg HOST LUA_HOST_CFLAGS)
+        if(DEFINED A_${arg})
+            list(APPEND fwd ${arg} "${A_${arg}}")
+        endif()
+    endforeach()
+    linkstub_build_cmd(cmd CALLEE ${A_CALLEE} INCLUDE_DIRS ${A_INCLUDE_DIRS} ${fwd})
+
+    set(dir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
+    if(A_CALLEE STREQUAL python)
+        set(template "${dir}/cpython/template.cpp")
+    else()
+        set(template "${dir}/lua/template_lua.cpp")
+    endif()
+    set(templates "${template}")
+    set(args --callee ${A_CALLEE} --init $<TARGET_FILE:${A_INIT}> --template "${template}")
+    if(A_HOST STREQUAL python OR A_HOST STREQUAL lua)
+        if(A_HOST STREQUAL python)
+            set(host_template "${dir}/cpython/template_host_py.cpp")
+        else()
+            set(host_template "${dir}/lua/template_host_lua.cpp")
+        endif()
+        list(APPEND args --host ${A_HOST} --host-template "${host_template}")
+        list(APPEND templates "${host_template}")
+    endif()
+    if(A_CROSS_BYREF)
+        list(APPEND args --cross-byref)
+    endif()
+    foreach(d ${A_CHECK_PATH})
+        list(APPEND args --check-path "${d}")
+    endforeach()
+    if(A_NO_CHECK)
+        list(APPEND args --no-check)
+    endif()
+
+    set(out "${A_OUTPUT_DIR}/libinit.so")
+    file(MAKE_DIRECTORY "${A_OUTPUT_DIR}")
+    add_custom_command(
+        OUTPUT "${out}"
+        COMMAND linkpygen ${args} --build-cmd "${cmd}" -o "${out}"
+        DEPENDS ${A_INIT} linkpygen ${templates} linkstub_prebuilt ${_linkstub_outputs}
+        COMMENT "linkpy_prelink ${name}: building ${out}"
+        VERBATIM)
+    add_custom_target(${name} ALL DEPENDS "${out}")
+
+    add_library(${name}_lib SHARED IMPORTED)
+    set_target_properties(${name}_lib PROPERTIES
+        IMPORTED_LOCATION "${out}"
+        IMPORTED_SONAME libinit.so)
+    add_dependencies(${name}_lib ${name})
+endfunction()
