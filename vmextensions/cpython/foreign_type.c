@@ -129,6 +129,7 @@ static ForeignTypeObject *ForeignType_New(const struct uniqtype *type)
             ftype->ft_proxy_type = NULL;
             ftype->ft_constructor = NULL;
             ftype->ft_getfrom = void_getfrom;
+            ftype->ft_getfrom_base = NULL;
             ftype->ft_copyfrom = void_getfrom;
             ftype->ft_storeinto = void_storeinto;
             return ftype;
@@ -180,6 +181,24 @@ ForeignTypeObject *ForeignType_GetOrCreate(const struct uniqtype *type)
     static PyObject *typdict = NULL;
     if (!typdict) typdict = PyDict_New();
 
+    // Pointer cache in front of the name interning below: the same uniqtype
+    // pointer always yields the same ForeignTypeObject, so skip building and
+    // hashing its name. (Uniqtypes are immortal, as noted above.)
+    static PyObject *ftype_by_ptr = NULL;
+    if (!ftype_by_ptr) ftype_by_ptr = PyDict_New();
+    PyObject *ptrkey = PyLong_FromVoidPtr((void *) type);
+    if (ptrkey)
+    {
+        PyObject *hit = PyDict_GetItem(ftype_by_ptr, ptrkey);
+        if (hit)
+        {
+            Py_INCREF(hit);
+            Py_DECREF(ptrkey);
+            return (ForeignTypeObject *) hit;
+        }
+    }
+    else PyErr_Clear();
+
     // Structural kinds (base, pointer, array) can exist as several identical
     // uniqtype instances in one process: each meta-DSO may carry its own copy,
     // __liballocs_get_or_create_*_type synthesizes more, and symbol uniquing
@@ -211,6 +230,10 @@ ForeignTypeObject *ForeignType_GetOrCreate(const struct uniqtype *type)
         }
     }
     Py_DECREF(typkey);
+
+    // Record only a successfully created (and initialised) type.
+    if (ptype && ptrkey) PyDict_SetItem(ftype_by_ptr, ptrkey, ptype);
+    Py_XDECREF(ptrkey);
 
     return (ForeignTypeObject *) ptype;
 }

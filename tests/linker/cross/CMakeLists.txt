@@ -92,6 +92,7 @@ add_linkpy_cross_test(py_calls_lua_reject_ptr HOST python CALLEE lua PRELINK
 if(LINKPY_BYREF_TESTS)
     add_linkpy_cross_test(py_calls_lua_bump HOST python CALLEE lua BYREF)
     add_linkpy_cross_test(lua_calls_py_bump HOST lua CALLEE python BYREF)
+    add_linkpy_cross_test(lua_calls_py_byref_edges HOST lua CALLEE python BYREF)
 
     # Benchmarks (tests/linker/bench/cross_bench.py): one by-reference app,
     # run under stock Lua with the luaproxy extension and under the contrib/lua
@@ -101,10 +102,11 @@ if(LINKPY_BYREF_TESTS)
         add_linkpy_cross_test(bench_lua_py_native HOST lua CALLEE python BYREF
             FIXTURE bench_lua_py_ref
             LUA_INTERP "${LINKPY_POLYLUA_INTERP}"
-            LUA_HOST_CFLAGS "-I${PYCALLOCS_ROOT}/contrib/lua")
+            LUA_HOST_CFLAGS "-I${PYCALLOCS_ROOT}/contrib/lua -DLUA_USE_LIBALLOCS")
     else()
         message(STATUS "linkpy: cross_bench_lua_py_native skipped (no ${LINKPY_POLYLUA_INTERP})")
     endif()
+    add_subdirectory("${LINKPY_TESTS_DIR}/bench/proxy" bench_proxy)
 else()
     message(STATUS "linkpy: cross by-reference tests disabled; "
                    "-DLINKPY_BYREF_TESTS=ON (with liballocs paths) to enable")

@@ -47,8 +47,22 @@
 typedef struct {
     PyObject_HEAD
     void *p_ptr; // ZMTODO: VERY IMPORTANT: THIS IS THE UNDERLYING ADDRESSLIKE. THIS IS A HANDLE
+    // 1 iff Proxy_GetOrCreateBase registered this proxy as the base proxy of a
+    // liballocs-typed allocation starting at p_ptr; such a proxy is returned for
+    // p_ptr without a liballocs query. Only read on proxies found in proxy_dict:
+    // Proxy_Register_To_Dict clears it (PyObject_New/GC_New do not zero memory).
+    unsigned char p_query_base;
 } ProxyObject;
 extern PyTypeObject Proxy_Type;
+
+// What Proxy_GetOrCreateBase's liballocs query said about the allocation it is
+// creating a base proxy for (start in raw, translated address space).
+struct base_alloc_info {
+    struct allocator *allocator;
+    const void *start;
+    unsigned long size;
+    struct uniqtype *type;
+};
 
 // The ForeignTypeObject struct is the Python-level representation of a uniqtype.
 typedef struct ForeignTypeObject {
@@ -69,6 +83,14 @@ typedef struct ForeignTypeObject {
     // Can extend the lifetime of the data if necessary.
     // Same as ft_copyfrom for objects without proxy.
     PyObject *(*ft_getfrom)(void *data, struct ForeignTypeObject *type);
+
+    // Optional (NULL: use ft_getfrom). ft_getfrom for the base proxy of the
+    // allocation starting at data, called only by Proxy_GetOrCreateBase, with
+    // the answer of its query about that allocation, so that the proxy can be
+    // made without asking liballocs again. Every construction site sets it
+    // (PyObject_New does not zero memory).
+    PyObject *(*ft_getfrom_base)(void *data, struct ForeignTypeObject *type,
+                                 const struct base_alloc_info *info);
 
     // Copies the contents inside data into a newly created object.
     // These copies are shallow (i.e. pointers or arrays still refer to their
@@ -148,6 +170,9 @@ ForeignTypeObject *CompositeProxy_NewType(const struct uniqtype *type);
 void CompositeProxy_InitType(ForeignTypeObject *self, const struct uniqtype *type);
 
 extern PyTypeObject AddressProxy_Metatype;
+
+// PYC_DBG is set in the environment: read once, in PyInit_allocs.
+extern bool AddressProxy_DebugPrints;
 ForeignTypeObject *AddressProxy_NewType(const struct uniqtype *type);
 void AddressProxy_InitType(ForeignTypeObject *self, const struct uniqtype *type);
 ProxyObject *AddressProxy_MaterializePointee(PyObject *obj, ForeignTypeObject *type);

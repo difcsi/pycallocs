@@ -387,9 +387,12 @@ endfunction()
 # from <name>:
 #   FIXTURE <dir>            source directory, default <name>
 #   LUA_INTERP <path>        the Lua HOST interpreter, default LINKPY_LUA_INTERP
-#   LUA_HOST_CFLAGS <flags>  include flags of that interpreter's headers, which
+#   LUA_HOST_CFLAGS <flags>  compile flags of that interpreter's headers, which
 #                            the host wrappers compile against; default the
-#                            system Lua's (LUA_CFLAGS_STR)
+#                            system Lua's (LUA_CFLAGS_STR). For the contrib/lua
+#                            fork add -DLUA_USE_LIBALLOCS: without it the
+#                            wrapper's native-foreign-value fast path
+#                            (lua_toforeignaddr) is not compiled
 # ---------------------------------------------------------------------------
 find_program(LINKPY_LUA_INTERP NAMES lua5.5 lua5.4 lua5.3 lua
     HINTS "${LINKPY_ROOT}/../contrib/lua"

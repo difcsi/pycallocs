@@ -5,9 +5,11 @@
 --   "PolyLua native view":   the contrib/lua fork, whose built-in `allocs`
 --                            library makes the object a native foreign value.
 --
--- The generated host wrapper asks require("luaproxy") for the address of its
--- argument; the fork's `allocs` has the same surface, so on the fork it stands
--- in for luaproxy and luaproxy.so is never loaded. Which of the two ran is
+-- The generated host wrapper takes the address of its argument from the live
+-- package.loaded.luaproxy (or, for a native foreign value on the fork built
+-- with -DLUA_USE_LIBALLOCS, directly); the fork's `allocs` has the same
+-- surface, so on the fork it stands in for luaproxy and luaproxy.so is never
+-- loaded. Which of the two ran is
 -- printed (`info view=...`) for the driver to check against the route label.
 package.path = arg[0]:match("^(.*/)") .. "../../../bench/lua_py/?.lua;" .. package.path
 local bench = require("benchloop")

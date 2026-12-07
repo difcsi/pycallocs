@@ -83,8 +83,11 @@ static struct PyModuleDef allocsmodule =
     NULL
 };
 
+bool AddressProxy_DebugPrints;
+
 PyMODINIT_FUNC PyInit_allocs(void)
 {
+    AddressProxy_DebugPrints = getenv("PYC_DBG") != NULL;
     if (PyType_Ready(&LibraryLoader_Type) < 0) return NULL;
     if (PyType_Ready(&Proxy_Type) < 0) return NULL;
     if (PyType_Ready(&ForeignType_Type) < 0) return NULL;

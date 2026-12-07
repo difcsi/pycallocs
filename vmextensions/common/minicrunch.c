@@ -147,27 +147,26 @@ Bounds __make_bounds(unsigned long base, unsigned long limit)
 }
 
 
-Bounds __fetch_bounds_internal(const void *obj, const struct uniqtype *t)
+/* The diagnostic printed when bounds cannot be had. err is liballocs' error
+ * when the query failed, NULL when it succeeded but the answer does not span
+ * obj; alloc_site is the query's, NULL when the caller supplied the answer. */
+static Bounds abort_returning_max_bounds(const void *obj, struct liballocs_err *err,
+                                         const void *alloc_site)
+{
+    fprintf(stderr, "minicrunch: failed to fetch bounds for pointer %p; liballocs said %s (alloc site %p)\n", obj,
+                  err ? __liballocs_errstring(err) : "no allocation found spanning queried pointer", alloc_site);
+
+    return __make_bounds((unsigned long) 0, (unsigned long) -1); // MAX_BOUNDS
+}
+
+/* Everything __fetch_bounds_internal does after its query, given the query's
+ * answer (alloc_site only feeds the diagnostic). */
+static Bounds bounds_from_answer(const void *obj, const struct uniqtype *t,
+                                 const void *alloc_start, unsigned long alloc_size_bytes,
+                                 struct uniqtype *alloc_uniqtype, const void *alloc_site)
 {
     if (!obj)
         goto return_min_bounds;
-
-    // DO QUERY -- which allocation is obj in, and what type does it have?
-    // Nothing here is minicrunch-specific; it is the standard liballocs
-    // query, and the interesting part is what we do with the answer.
-    struct allocator *a = NULL;
-    const void *alloc_start;
-    unsigned long alloc_size_bytes;
-    struct uniqtype *alloc_uniqtype = (struct uniqtype *)0;
-    const void *alloc_site;
-    struct liballocs_err *err = __liballocs_get_alloc_info(obj,
-                                                           &a,
-                                                           &alloc_start,
-                                                           &alloc_size_bytes,
-                                                           &alloc_uniqtype,
-                                                           &alloc_site);
-    if (__builtin_expect(err != NULL, 0))
-        goto out; /* liballocs has already counted this abort */
 
     // SUBOBJ SEARCH
     unsigned target_offset_within_uniqtype = (char *)obj - (char *)alloc_start;
@@ -178,14 +177,16 @@ Bounds __fetch_bounds_internal(const void *obj, const struct uniqtype *t)
     unsigned cumulative_offset_searched = 0;
 
     /* NB: an unrecognised allocation *site* is reported as an error by
-     * __liballocs_get_alloc_info, so the bail above catches it and it never
-     * reaches here. There used to be a second, unreachable copy of that
+     * __liballocs_get_alloc_info, so the bail after the query in
+     * __fetch_bounds_internal catches it and it never reaches here (and a
+     * caller of __fetch_bounds_from_info must hand over only an answer that
+     * was not an error). There used to be a second, unreachable copy of that
      * test at this point, reading as though site-less allocations were
      * handled when they were not; it is gone.
      *
      * If you do want site-less allocations usable for bounds -- they do
-     * carry a start and a size -- the place to relax is the bail above,
-     * not here. The walk then needs *some* type to walk, which is what the
+     * carry a start and a size -- the place to relax is that bail, not
+     * here. The walk then needs *some* type to walk, which is what the
      * "pretend it's a char allocation" fallback below supplies; but a
      * char-typed walk will not match a non-char passed-in type, so such
      * allocations come out with the object's own extent, not an array run.
@@ -263,17 +264,42 @@ return_alloc_bounds:
 
     /* CHECK: do the bounds include the derived-from pointer? If not, we abort. */
     if ((unsigned long)obj - (unsigned long)base > size)
-        goto abort_returning_max_bounds;
+        return abort_returning_max_bounds(obj, NULL, alloc_site);
 
     return __make_bounds(
         (unsigned long)base,
         (unsigned long)limit);
 }
+}
 
-out:
-abort_returning_max_bounds:
-    fprintf(stderr, "minicrunch: failed to fetch bounds for pointer %p; liballocs said %s (alloc site %p)\n", obj,
-                  err ? __liballocs_errstring(err) : "no allocation found spanning queried pointer", alloc_site);
+Bounds __fetch_bounds_from_info(const void *obj, const struct uniqtype *t,
+                                const void *alloc_start, unsigned long alloc_size_bytes,
+                                struct uniqtype *alloc_uniqtype)
+{
+    return bounds_from_answer(obj, t, alloc_start, alloc_size_bytes, alloc_uniqtype, NULL);
+}
 
-    return __make_bounds((unsigned long) 0, (unsigned long) -1); // MAX_BOUNDS
+Bounds __fetch_bounds_internal(const void *obj, const struct uniqtype *t)
+{
+    if (!obj)
+        return __make_bounds((unsigned long)obj, (unsigned long)obj + 1);
+
+    // DO QUERY -- which allocation is obj in, and what type does it have?
+    // Nothing here is minicrunch-specific; it is the standard liballocs
+    // query, and the interesting part is what we do with the answer.
+    struct allocator *a = NULL;
+    const void *alloc_start;
+    unsigned long alloc_size_bytes;
+    struct uniqtype *alloc_uniqtype = (struct uniqtype *)0;
+    const void *alloc_site;
+    struct liballocs_err *err = __liballocs_get_alloc_info(obj,
+                                                           &a,
+                                                           &alloc_start,
+                                                           &alloc_size_bytes,
+                                                           &alloc_uniqtype,
+                                                           &alloc_site);
+    if (__builtin_expect(err != NULL, 0))
+        return abort_returning_max_bounds(obj, err, alloc_site); /* liballocs has already counted this abort */
+
+    return bounds_from_answer(obj, t, alloc_start, alloc_size_bytes, alloc_uniqtype, alloc_site);
 }
