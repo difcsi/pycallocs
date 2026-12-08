@@ -246,28 +246,10 @@ endfunction()
 # ---------------------------------------------------------------------------
 option(LINKPY_BYREF_TESTS "Register linkpy by-reference (pointer-arg) tests" OFF)
 
-set(PYCALLOCS_ROOT "${LINKPY_ROOT}/.." CACHE PATH "pycallocs project root")
-set(LINKPY_LIBALLOCS_DIR "${PYCALLOCS_ROOT}/contrib/liballocs"
-    CACHE PATH "liballocs root for by-reference tests")
-set(LINKPY_ALLOCSCC "${LINKPY_LIBALLOCS_DIR}/tools/lang/c/bin/allocscc"
-    CACHE FILEPATH "allocscc compiler for typed allocations")
-set(LINKPY_LIBALLOCS_PRELOAD "${LINKPY_LIBALLOCS_DIR}/lib/liballocs_preload.so"
-    CACHE FILEPATH "liballocs preload .so")
-set(LINKPY_BASETYPES_PROVIDER "${PYCALLOCS_ROOT}/build/basetypes/libbasetypes_provider.so"
-    CACHE FILEPATH "base-types uniqtype provider .so")
+# The liballocs paths (LINKPY_LIBALLOCS_DIR, LINKPY_ALLOCSCC, ...) are set in
+# linker/CMakeLists.txt: the uniqtype mode needs them before this file.
 set(LINKPY_ALLOCS_PYTHONPATH "${PYCALLOCS_ROOT}"
     CACHE PATH "directory containing the importable `allocs` extension")
-
-# allocscc locates its CIL frontend under <liballocs>/lib/ocaml by default, but
-# a liballocs tree that hasn't installed its OCaml tooling only has the built
-# cilly in contrib/cil -- point LIBALLOCS_OCAML_PREFIX there in that case.
-if(EXISTS "${LINKPY_LIBALLOCS_DIR}/lib/ocaml/bin/cilly")
-    set(_linkpy_ocaml_prefix_default "${LINKPY_LIBALLOCS_DIR}/lib/ocaml")
-else()
-    set(_linkpy_ocaml_prefix_default "${LINKPY_LIBALLOCS_DIR}/contrib/cil")
-endif()
-set(LINKPY_OCAML_PREFIX "${_linkpy_ocaml_prefix_default}"
-    CACHE PATH "LIBALLOCS_OCAML_PREFIX for allocscc (where bin/cilly lives)")
 set(LINKPY_LUAPROXY_DIR "${PYCALLOCS_ROOT}/vmextensions/lua/build"
     CACHE PATH "directory containing luaproxy.so (the Lua vmextension)")
 

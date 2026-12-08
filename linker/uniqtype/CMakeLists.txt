@@ -1,0 +1,81 @@
+# ---------------------------------------------------------------------------
+# Uniqtype mode (LINKPY_UNIQTYPE): a stub library's trampolines are libffi
+# closures, typed by __liballocs_get_alloc_type on each stub function, so the
+# types come from the liballocs runtime rather than from the auditor's DWARF
+# reading. Stub libraries are built by allocscc (linkpy_uq_allocscc).
+# ---------------------------------------------------------------------------
+
+if(NOT EXISTS "${LINKPY_LIBALLOCS_DIR}/include/liballocs.h")
+    message(FATAL_ERROR "linkpy: LINKPY_UNIQTYPE needs liballocs; no include/liballocs.h "
+                        "in LINKPY_LIBALLOCS_DIR=${LINKPY_LIBALLOCS_DIR}")
+endif()
+if(NOT EXISTS "${LINKPY_ALLOCSCC}")
+    message(FATAL_ERROR "linkpy: LINKPY_UNIQTYPE needs allocscc; LINKPY_ALLOCSCC=${LINKPY_ALLOCSCC} not found")
+endif()
+
+find_path(LINKPY_FFI_INCLUDE_DIR ffi.h)
+find_library(LINKPY_FFI_LIB NAMES ffi)
+if(NOT LINKPY_FFI_INCLUDE_DIR OR NOT LINKPY_FFI_LIB)
+    message(FATAL_ERROR "linkpy: LINKPY_UNIQTYPE needs libffi (install libffi-dev)")
+endif()
+message(STATUS "linkpy: uniqtype mode; liballocs ${LINKPY_LIBALLOCS_DIR}, libffi ${LINKPY_FFI_LIB}")
+
+get_filename_component(_uq_vmext_common "${CMAKE_CURRENT_SOURCE_DIR}/../../vmextensions/common" ABSOLUTE)
+
+# liballocs.h pulls in librunt's and liballocstool's headers (uniqtype-defs.h).
+set(LINKPY_UQ_INCLUDE_DIRS
+    "${LINKPY_LIBALLOCS_DIR}/include"
+    "${LINKPY_LIBALLOCS_DIR}/contrib/libsystrap/contrib/librunt/include"
+    "${LINKPY_LIBALLOCS_DIR}/contrib/liballocstool/include"
+    "${_uq_vmext_common}"
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+
+# -gdwarf-2 -gstrict-dwarf: with DWARF 4/5 a member offset of 64 KiB or more is
+# DW_FORM_data4, which liballocs' dwarftypes reads as a location list and drops
+# the member. DWARF 2 emits a block. Until difcsi/libdwarfpp#4 is pinned.
+set(LINKPY_UQ_CFLAGS -std=gnu11 -g -O0 -gdwarf-2 -gstrict-dwarf -fPIC)
+
+# The liballocs runtime as the by-reference tests run it. Each test appends
+# its own META_BASE=<dir>.
+set(LINKPY_UQ_ENV "LD_PRELOAD=${LINKPY_LIBALLOCS_PRELOAD}:${LINKPY_BASETYPES_PROVIDER};LD_LIBRARY_PATH=${LINKPY_LIBALLOCS_DIR}/lib;GLIBC_TUNABLES=glibc.rtld.optional_static_tls=524288")
+
+# uniqtype -> ffi_type, the same mapping the VM extensions' function proxies use.
+add_library(linkpy_uq_ffitypes STATIC "${_uq_vmext_common}/ffitypes.c")
+target_include_directories(linkpy_uq_ffitypes PRIVATE ${LINKPY_UQ_INCLUDE_DIRS} "${LINKPY_FFI_INCLUDE_DIR}")
+target_link_libraries(linkpy_uq_ffitypes PUBLIC "${LINKPY_FFI_LIB}")
+set_target_properties(linkpy_uq_ffitypes PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# linkpy_uq_allocscc(<out> SOURCES <files> [INCLUDE_DIRS <dirs>] [LINK <args>]
+#                    META_BASE <dir>)
+#
+# Build <out> from SOURCES with allocscc and LINKPY_UQ_CFLAGS, writing its
+# -meta.so under META_BASE (the run's META_BASE must name the same directory).
+# LINK goes after the sources (-shared, libraries). The caller adds a target
+# depending on <out>.
+function(linkpy_uq_allocscc out)
+    cmake_parse_arguments(ARG "" "META_BASE" "SOURCES;INCLUDE_DIRS;LINK" ${ARGN})
+    if(NOT ARG_SOURCES OR NOT ARG_META_BASE)
+        message(FATAL_ERROR "linkpy_uq_allocscc(${out}): SOURCES and META_BASE are required")
+    endif()
+    list(TRANSFORM ARG_INCLUDE_DIRS PREPEND "-I")
+    get_filename_component(out_dir "${out}" DIRECTORY)
+    get_filename_component(out_name "${out}" NAME)
+    file(MAKE_DIRECTORY "${out_dir}")
+    add_custom_command(
+        OUTPUT "${out}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${ARG_META_BASE}"
+        COMMAND ${CMAKE_COMMAND} -E env "LIBALLOCS=${LINKPY_LIBALLOCS_DIR}"
+                "LIBALLOCS_OCAML_PREFIX=${LINKPY_OCAML_PREFIX}"
+                "META_BASE=${ARG_META_BASE}"
+                "${LINKPY_ALLOCSCC}" ${LINKPY_UQ_CFLAGS} ${ARG_INCLUDE_DIRS}
+                ${ARG_SOURCES} -o "${out}" ${ARG_LINK}
+        # allocscc leaves its intermediates in the working directory.
+        WORKING_DIRECTORY "${out_dir}"
+        DEPENDS ${ARG_SOURCES}
+        COMMENT "linkpy uniqtype: building ${out_name} with allocscc"
+        VERBATIM)
+endfunction()
+
+foreach(_v LINKPY_UQ_INCLUDE_DIRS LINKPY_UQ_CFLAGS LINKPY_UQ_ENV)
+    set(${_v} "${${_v}}" PARENT_SCOPE)
+endforeach()
