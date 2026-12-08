@@ -12,7 +12,7 @@
 [submodule "contrib/liballocs"]
 	path = contrib/liballocs
 	url = git@github.com:difcsi/liballocs.git
-	branch = lp2-rebased
+	branch = alaska-pageindex-lock
 [submodule "contrib/alaska"]
 	path = contrib/alaska
 	url = git@github.com:difcsi/alaska.git
