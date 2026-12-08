@@ -5,7 +5,7 @@
 // Python by reference): given a raw C address encoded as a Python int, return
 // a pycallocs proxy wrapping the pointee. Raises ValueError when liballocs has
 // no proxyable type at that address (untyped memory or a scalar/void pointee).
-static PyObject *allocs_proxy_from_address(PyObject *self, PyObject *arg)
+SS_SCRUBBED(PyObject *, allocs_proxy_from_address, (PyObject *self, PyObject *arg), (self, arg))
 {
     void *addr = PyLong_AsVoidPtr(arg);
     if (addr == NULL && PyErr_Occurred()) return NULL;
@@ -49,7 +49,7 @@ static PyObject *allocs_debug_handle_info(PyObject *self, PyObject *arg)
 // as a Python int. Used by linkpy's cross-language host wrappers to pass a
 // proxied C object onward by reference (the address crosses the C trampoline
 // raw; the callee VM re-proxies it).
-static PyObject *allocs_address_of(PyObject *self, PyObject *arg)
+SS_SCRUBBED(PyObject *, allocs_address_of, (PyObject *self, PyObject *arg), (self, arg))
 {
     if (!PyObject_TypeCheck(arg, &Proxy_Type))
     {

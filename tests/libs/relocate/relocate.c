@@ -19,6 +19,9 @@
 // CIL cannot parse, so everything needed is forward-declared via __SIZE_TYPE__.
 
 extern void *malloc(__SIZE_TYPE__ sz);
+#ifdef ALASKA_PREFIXED_NAMES
+#define hrealloc alaska_hrealloc
+#endif
 extern void *hrealloc(void *handle, __SIZE_TYPE__ sz);
 extern void *alaska_translate(void *ptr);
 

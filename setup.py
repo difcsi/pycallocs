@@ -57,6 +57,8 @@ extra_libraries = []
 extra_objects = []
 if environ.get('SS_HAVE_ALASKA'):
     compile_args.append('-DSS_HAVE_ALASKA')
+    if environ.get('ALASKA_PREFIXED_NAMES'):
+        compile_args.append('-DALASKA_PREFIXED_NAMES')
     ALASKA = Path(environ.get('ALASKA', ROOT / 'contrib/alaska'))
     # Which opt/ tree to link against (must match the tree the fixtures are
     # compiled with); the CMake build passes ALASKA_OPT_TREE and ALASKA_OPT_DIR through.

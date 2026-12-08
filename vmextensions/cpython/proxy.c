@@ -367,7 +367,7 @@ ProxyObject *Proxy_GetOrCreateBase(void *addr)
     return proxy;
 }
 
-static void proxy_dealloc(ProxyObject *self)
+SS_SCRUBBED_VOID(proxy_dealloc, (ProxyObject *self), (self))
 {
     // Drop the Alaska reference this proxy took when it adopted its handle
     // A  *registered base* proxy took it in Proxy_Register_To_Dict and drops it in

@@ -44,6 +44,11 @@ struct allocator;
 /* Alaska: handle -> backing+offset, passthrough on non-handles
  * (libalaska / libalaska_translate_native.a). */
 extern void *alaska_translate(void *ptr);
+/* Set when a handle is translated: a raw address of an Alaska object was handled
+ * (see SS_SCRUBBED below). Not thread-local, which would cost a TLS lookup per
+ * entry: the VM's lock orders the entry points, and a race costs a scrub, or a
+ * page compacted later, nothing worse. */
+extern int ss_raw_seen;
 
 /* Alaska: pin/unpin a handle so the relocating GC will not move its backing
  * object while pinned. No-ops on non-handles. (libalaska, core/translate.cpp) */
@@ -110,6 +115,7 @@ SS_ALWAYS_INLINE int ss_is_handle(const void *ptr)
 SS_ALWAYS_INLINE void *ss_translate(void *ptr)
 {
 #ifdef SS_HAVE_ALASKA
+	if ((intptr_t) ptr < 0) ss_raw_seen = 1;
 	return alaska_translate(ptr);
 #else
 	return ptr;
@@ -229,6 +235,31 @@ SS_ALWAYS_INLINE void ss_detach_manual_policy(void *handle)
 #else
 /* Without Alaska there are no handles to pin: pinning is vacuously satisfied. */
 #define SS_ASSERT_PINNED(handles,...) ((void)0)
+#endif
+
+/* Alaska compacts a page only if no word on a stopped thread's stack points into
+ * it, dead or not, and later frames regrow over dead ones without writing every
+ * slot. So a VM entry point whose callees handled raw addresses of Alaska objects
+ * (a foreign call, a field access) clears the stack they used before it returns:
+ * SS_SCRUBBED defines `name` as a wrapper of `name##_impl` (the body that follows)
+ * that does so when ss_raw_seen says one was handled. The wrapper's own frame
+ * keeps only VM values. (stack_scrub.c) */
+#ifdef SS_HAVE_ALASKA
+void ss_scrub_dead_stack(void);
+#define SS_SCRUB_IF_SEEN() do { if (ss_raw_seen) { ss_raw_seen = 0; ss_scrub_dead_stack(); } } while (0)
+#define SS_SCRUBBED(ret, name, params, args) \
+	static __attribute__((noinline)) ret name##_impl params; \
+	static ret name params { ret r = name##_impl args; SS_SCRUB_IF_SEEN(); return r; } \
+	static __attribute__((noinline)) ret name##_impl params
+#define SS_SCRUBBED_VOID(name, params, args) \
+	static __attribute__((noinline)) void name##_impl params; \
+	static void name params { name##_impl args; SS_SCRUB_IF_SEEN(); } \
+	static __attribute__((noinline)) void name##_impl params
+#define SS_RAW_SEEN() (ss_raw_seen = 1)
+#else
+#define SS_SCRUBBED(ret, name, params, args) static ret name params
+#define SS_SCRUBBED_VOID(name, params, args) static void name params
+#define SS_RAW_SEEN() ((void) 0)
 #endif
 
 #ifdef __cplusplus

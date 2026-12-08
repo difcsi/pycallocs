@@ -1,8 +1,8 @@
 name: Build
 
-# On the self-hosted runner on er-colo-inf01, in its pycallocs-ci image (GCC 16, OCaml 5.1.0 for
-# Goblint CIL, Alaska's LLVM 16), which is defined and built on that machine. The runner only takes
-# jobs from difcsi or stephenrkell, so pull requests from forks don't run.
+# On the self-hosted runner on er-colo-inf01, in its pycallocs-ci images (GCC 16, OCaml 5.1.0 for
+# Goblint CIL, Alaska's LLVM: 16 in tag 1, 21 in tag 2), which are defined and built on that machine.
+# The runner only takes jobs from difcsi or stephenrkell, so pull requests from forks don't run.
 on:
   pull_request:
     branches: [dev, master]
@@ -15,43 +15,69 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # On Alaska's refcount-gc-anchorage runtime (the build's default). pycallocs is on Alaska's main-rc
+  # (the submodule); dev-rc's tip, on LLVM 21, is tried as well, and its leg may fail without failing
+  # the run. The legs take turns on the one runner, sharing the kept builds below.
   build:
+    name: build (${{ matrix.alaska }})
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - { alaska: main-rc, image: 1 }
+          - { alaska: dev-rc, image: 2 }
+    continue-on-error: ${{ matrix.alaska == 'dev-rc' }}
     runs-on: [self-hosted, pycallocs]
-    container: localhost:5000/pycallocs-ci:1
+    container: localhost:5000/pycallocs-ci:${{ matrix.image }}
     timeout-minutes: 180
     steps:
       - name: Checkout
         uses: actions/checkout@v5
       # Only the submodules the build uses (not v8, lua or gdb). The runner keeps the checkout between
       # runs, and their builds too while nothing they were built from changed: the submodule's commit,
-      # contrib/CMakeLists.txt and the image. Otherwise, or if the last run failed, a submodule is
+      # contrib/CMakeLists.txt and the toolchain. Otherwise, or if the last run failed, a submodule is
       # cleaned out and rebuilt. The keys live beside the checkout, which actions/checkout cleans.
-      # Alaska's toolchain is the image's (its preset wants it in alaska's opt/, as links will do).
+      # dev-rc gets a clone of its own there too, so neither Alaska line cleans out the other's build.
+      # The images differ only in Alaska's LLVM (and libxml2, which LLVM 21 wants), so CPython and
+      # liballocs are kept across them; Alaska's key names the image. Alaska's toolchain is the
+      # image's (its preset wants it in alaska's opt/, as links will do).
       - name: Submodules
         run: |
           git submodule sync --recursive
           git submodule update --init --recursive --depth 1 contrib/cpython contrib/liballocs contrib/alaska
-          cache=$(dirname "$GITHUB_WORKSPACE")/ci-cache; mkdir -p "$cache/keys"
-          tools=$({ echo "${CI_IMAGE_BUILT:-}"; cat "${PYCALLOCS_CMAKE_INIT:-/dev/null}"; gcc --version; g++-16 --version; cmake --version; } | sha256sum)
-          for m in cpython liballocs alaska; do
-            key="$(git -C contrib/$m rev-parse HEAD) $(git rev-parse HEAD:contrib/CMakeLists.txt) ${tools%% *}"
+          cache=$(dirname "$GITHUB_WORKSPACE")/ci-cache; mkdir -p "$cache/keys"; rm -f "$cache"/keys/*.want
+          alaska=$GITHUB_WORKSPACE/contrib/alaska
+          if [ ${{ matrix.alaska }} = dev-rc ]; then
+            alaska=$(dirname "$GITHUB_WORKSPACE")/alaska-dev-rc
+            [ -d "$alaska/.git" ] || git clone -q --depth 1 -b dev-rc https://github.com/difcsi/alaska "$alaska"
+            git -C "$alaska" fetch -q --depth 1 origin dev-rc && git -C "$alaska" checkout -qf --detach FETCH_HEAD
+            git -C "$alaska" submodule update --init --recursive --depth 1
+            echo "alaska: dev-rc at $(git -C "$alaska" rev-parse --short HEAD)"
+          fi
+          tools=$({ dpkg-query -W | grep -v '^libxml2[:[:space:]]'; opam list -s --switch 5.1.0; cat "${PYCALLOCS_CMAKE_INIT:-/dev/null}"
+                    gcc --version; g++-16 --version; cmake --version; md5sum /opt/elfutils/lib/*.so* /opt/gcc-16/lib64/*.so*; } 2>&1 | sha256sum)
+          for m in cpython liballocs alaska-${{ matrix.alaska }}; do
+            dir=contrib/$m; key_tools=${tools%% *}
+            case $m in alaska-*) dir=$alaska; key_tools="$key_tools ${CI_IMAGE_BUILT:-}";; esac
+            key="$(git -C "$dir" rev-parse HEAD) $(git rev-parse HEAD:contrib/CMakeLists.txt) $key_tools"
             echo "$key" > "$cache/keys/$m.want"
             [ "$(cat "$cache/keys/$m" 2>/dev/null)" = "$key" ] && { echo "$m: keeping its build"; continue; }
             echo "$m: cleaning out its last build"
             rm -f "$cache/keys/$m"
-            git -C contrib/$m submodule foreach --recursive -q 'git clean -ffdxq && git reset -q --hard'
-            git -C contrib/$m clean -ffdxq && git -C contrib/$m reset -q --hard
+            git -C "$dir" submodule foreach --recursive -q 'git clean -ffdxq && git reset -q --hard'
+            git -C "$dir" clean -ffdxq && git -C "$dir" reset -q --hard
           done
-          mkdir -p contrib/alaska/opt
-          ln -sfn /opt/alaska-opt/llvm contrib/alaska/opt/llvm; ln -sfn /opt/alaska-opt/gllvm contrib/alaska/opt/gllvm
-          echo "CI_CACHE=$cache" >> "$GITHUB_ENV"
+          mkdir -p "$alaska/opt"
+          ln -sfn /opt/alaska-opt/llvm "$alaska/opt/llvm"; ln -sfn /opt/alaska-opt/gllvm "$alaska/opt/gllvm"
+          echo "CI_CACHE=$cache" >> "$GITHUB_ENV"; echo "ALASKA_SRC=$alaska" >> "$GITHUB_ENV"
       # A new build tree is a superbuild: it builds the bundled CPython (unless kept from the last
       # run), then pycallocs in build/pycallocs. The image names its machine settings (elfutils,
       # rpaths) in PYCALLOCS_CMAKE_INIT.
       - name: Configure
         run: >
           cmake ${PYCALLOCS_CMAKE_INIT:+-C "$PYCALLOCS_CMAKE_INIT"} -S . -B build
-          -DALASKA_BUILD_JOBS=8 -DLIBALLOCS_BUILD_JOBS=16
+          -DALASKA_DIR="$ALASKA_SRC" -DALASKA_BUILD_JOBS=8 -DLIBALLOCS_BUILD_JOBS=16
       - name: Build
         run: cmake --build build -j $(nproc)
       # Only a finished build is kept for the next run.

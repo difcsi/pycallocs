@@ -235,6 +235,22 @@ if(USE_ALASKA)
     endif()
 endif()
 
+# Which names Alaska's allocator goes by (cmake/alaska_names.cmake), for the
+# extension and the fixtures (ALASKA_PREFIXED_NAMES): the header the opt/ tree
+# will be built from decides, or the installed one when it is not built here.
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/alaska_names.cmake")
+set(_ALASKA_PREFIXED_NAMES FALSE)
+if(_ALASKA_ENABLED)
+    if(BUILD_ALASKA)
+        alaska_prefixed_names(_ALASKA_PREFIXED_NAMES
+            "${ALASKA_DIR}/runtime/alaska.h" "${ALASKA_DIR}/runtime/include/alaska.h")
+    else()
+        alaska_prefixed_names(_ALASKA_PREFIXED_NAMES
+            "${ALASKA_OPT_DIR}/${ALASKA_OPT_TREE}/include/alaska.h")
+    endif()
+    message(STATUS "alaska: prefixed allocator names: ${_ALASKA_PREFIXED_NAMES}")
+endif()
+
 # ---------------------------------------------------------------------------
 # Environment shared by the extension build and the test run.
 # ---------------------------------------------------------------------------
@@ -275,6 +291,9 @@ if(_ALASKA_ENABLED)
     list(APPEND _build_env "SS_HAVE_ALASKA=1")
     list(APPEND _build_env "ALASKA_OPT_TREE=${ALASKA_OPT_TREE}")
     list(APPEND _build_env "ALASKA_OPT_DIR=${ALASKA_OPT_DIR}")
+    if(_ALASKA_PREFIXED_NAMES)
+        list(APPEND _build_env "ALASKA_PREFIXED_NAMES=1")
+    endif()
 
     # alaska_translate()/pin/unpin are normally INLINED by the Alaska transform, so
     # libalaska exports no callable symbols for them. The extension is NOT

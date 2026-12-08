@@ -124,7 +124,8 @@ PyTypeObject FunctionProxy_Metatype = {
     .tp_dealloc = (destructor) funproxytype_dealloc,
 };
 
-static PyObject *funproxy_call(ProxyObject *self, PyObject *args, PyObject *kwds)
+SS_SCRUBBED(PyObject *, funproxy_call, (ProxyObject *self, PyObject *args, PyObject *kwds),
+        (self, args, kwds))
 {
     FunctionProxyTypeObject *type = (FunctionProxyTypeObject *) Py_TYPE(self);
     if (funproxytype_setup(type) < 0) return NULL;
@@ -208,6 +209,14 @@ static PyObject *funproxy_call(ProxyObject *self, PyObject *args, PyObject *kwds
 
     const struct uniqtype *ret_type = type->ff_type->related[0].un.t.ptr;
     ForeignTypeObject *ret_ftype = type->ff_rettype;
+
+    // A callee given or returning addresses may leave raw ones in its dead frames.
+    if (UNIQTYPE_KIND(ret_type) == ADDRESS || UNIQTYPE_KIND(ret_type) == COMPOSITE) SS_RAW_SEEN();
+    for (int i = 0 ; i < narg ; ++i)
+    {
+        const struct uniqtype *t = type->ff_argtypes[i]->ft_type;
+        if (UNIQTYPE_KIND(t) == ADDRESS || UNIQTYPE_KIND(t) == COMPOSITE) SS_RAW_SEEN();
+    }
 
     // Scope the retval VLA so its lifetime ends before the `fail:` label;
     // otherwise `goto fail` would jump into the scope of a variably-modified type.
@@ -380,7 +389,7 @@ static PyObject *closureproxy_ctor(PyObject *args, PyObject *kwds, ForeignTypeOb
     return (PyObject *) obj;
 }
 
-static void closureproxy_dealloc(ClosureProxyObject *self)
+SS_SCRUBBED_VOID(closureproxy_dealloc, (ClosureProxyObject *self), (self))
 {
     Proxy_Unregister_From_Dict((ProxyObject *) self);
 

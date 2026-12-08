@@ -72,6 +72,15 @@ if(USE_ALASKA)
     set(ALASKA_OPT_DIR "${ALASKA}/opt" CACHE PATH
         "directory holding Alaska's llvm/, gllvm/ and alaska-<preset> trees")
     target_compile_definitions(luaproxy_common INTERFACE SS_HAVE_ALASKA)
+    # The same choice of allocator names as the top-level build: the installed
+    # header, else the checkout's.
+    include("${PYCALLOCS_ROOT}/cmake/alaska_names.cmake")
+    alaska_prefixed_names(_alaska_prefixed
+        "${ALASKA_OPT_DIR}/${ALASKA_OPT_TREE}/include/alaska.h"
+        "${ALASKA}/runtime/alaska.h" "${ALASKA}/runtime/include/alaska.h")
+    if(_alaska_prefixed)
+        target_compile_definitions(luaproxy_common INTERFACE ALASKA_PREFIXED_NAMES)
+    endif()
     target_link_directories(luaproxy_common INTERFACE
         "${ALASKA_OPT_DIR}/${ALASKA_OPT_TREE}/lib")
 endif()
@@ -89,6 +98,7 @@ set(LUAPROXY_SOURCES
     "${PYCALLOCS_ROOT}/vmextensions/common/minicrunch.c"
     "${PYCALLOCS_ROOT}/vmextensions/common/dlsym_iter.c"
     "${PYCALLOCS_ROOT}/vmextensions/common/ffitypes.c"
+    "${PYCALLOCS_ROOT}/vmextensions/common/stack_scrub.c"
 )
 
 # Compiled once, shared by the module and the host; must be PIC for the module.

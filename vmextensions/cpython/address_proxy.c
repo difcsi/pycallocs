@@ -25,12 +25,12 @@ typedef struct {
     Py_ssize_t ap_length;
 } AddressProxyObject;
 
-static Py_ssize_t addrproxy_length(AddressProxyObject *self)
+SS_SCRUBBED(Py_ssize_t, addrproxy_length, (AddressProxyObject *self), (self))
 {
     return self->ap_length;
 }
 
-static PyObject *addrproxy_item(AddressProxyObject *self, Py_ssize_t index)
+SS_SCRUBBED(PyObject *, addrproxy_item, (AddressProxyObject *self, Py_ssize_t index), (self, index))
 {
     if (index < 0 || index >= self->ap_length)
     {
@@ -43,7 +43,7 @@ static PyObject *addrproxy_item(AddressProxyObject *self, Py_ssize_t index)
     return itemtype->ft_getfrom(item, itemtype);
 }
 
-static PyObject *addrproxy_subscript(AddressProxyObject *self, PyObject *index)
+SS_SCRUBBED(PyObject *, addrproxy_subscript, (AddressProxyObject *self, PyObject *index), (self, index))
 {
     if (PyLong_Check(index))
     {
@@ -88,7 +88,7 @@ static PyObject *addrproxy_subscript(AddressProxyObject *self, PyObject *index)
     }
 }
 
-static int addrproxy_ass_item(AddressProxyObject *self, Py_ssize_t index, PyObject *value)
+SS_SCRUBBED(int, addrproxy_ass_item, (AddressProxyObject *self, Py_ssize_t index, PyObject *value), (self, index, value))
 {
     if (index >= self->ap_length)
     {
@@ -116,7 +116,7 @@ static PyMappingMethods addrproxy_mappingmethods = {
     .mp_subscript = (binaryfunc) addrproxy_subscript,
 };
 
-static int addrproxy_init(AddressProxyObject *self, PyObject *args, PyObject *kwargs)
+SS_SCRUBBED(int, addrproxy_init, (AddressProxyObject *self, PyObject *args, PyObject *kwargs), (self, args, kwargs))
 {
     unsigned nargs = args ? PyTuple_GET_SIZE(args) : 0;
     if (nargs > 1 || (kwargs && PyDict_Size(kwargs)))
@@ -170,7 +170,7 @@ static int addrproxy_init(AddressProxyObject *self, PyObject *args, PyObject *kw
     return 0;
 }
 
-static PyObject *addrproxy_repr(AddressProxyObject *self)
+SS_SCRUBBED(PyObject *, addrproxy_repr, (AddressProxyObject *self), (self))
 {
     PyObject *repr_acc = PyUnicode_New(0, 0);
     for (int i = 0; i < self->ap_length; ++i)
@@ -191,7 +191,7 @@ static PyObject *addrproxy_repr(AddressProxyObject *self)
 }
 
 // Special version for native strings
-static PyObject *addrproxy_str_repr(AddressProxyObject *self)
+SS_SCRUBBED(PyObject *, addrproxy_str_repr, (AddressProxyObject *self), (self))
 {
     PyObject *str_repr = PyUnicode_FromStringAndSize(ss_translate(self->p_base.p_ptr), self->ap_length);
     if (!str_repr)
