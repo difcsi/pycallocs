@@ -117,14 +117,18 @@ LINKPY_UQ_API int linkpy_uq_in_host_call();
 // adds "linkpy: ERROR: " when it reports it. An error already pending is
 // kept (the first is the cause).
 LINKPY_UQ_API void linkpy_uq_set_error(const char *msg);
-// 1 and the message, truncated to n - 1 bytes, if one was pending.
+// 1 and the message, truncated to n - 1 bytes, if one was pending: still
+// "<module>.<name>: <what>", without the "linkpy: ERROR: " the host adds.
 LINKPY_UQ_API int linkpy_uq_take_error(char *buf, size_t n);
 // Runs every deferred bind still pending (dlopen: defer), as a host does
 // right after loading a library. 0 if all succeeded; 1 if one failed, with
-// "<module>.<name>: <what>" in buf, truncated to n - 1 bytes, as a refused
-// load: calls into that library abort. A failed link-time check gives its
-// report instead, its lines as check_failure wrote them but the last newline. A failure is reported once. If the
-// libraries cannot be listed, "linkpy_uq_bind_pending: <what>" instead.
+// the text to report as is in buf, truncated to n - 1 bytes, each line
+// already "linkpy: ...": a C host writes it to stderr, a VM host raises it.
+// It is "linkpy: ERROR: <module>.<name>: <what>", or a failed link-time
+// check's report (check_failure's lines but the last newline), or, if the
+// libraries cannot be listed, "linkpy: ERROR: linkpy_uq_bind_pending:
+// <what>". As a refused load, calls into a failed library abort. A failure
+// is reported once.
 LINKPY_UQ_API int linkpy_uq_bind_pending(char *buf, size_t n);
 // Not called from C: a lazy thunk jumps to it with %r11 = its slot, and the
 // argument registers as the caller left them (uqcore.cpp).

@@ -22,7 +22,9 @@ int main(void)
     char buf[256];
     int r = bind_pending(buf, sizeof buf);
     printf("bind_pending: %d: %s\n", r, r ? buf : "");
-    if (r != 1 || !strstr(buf, "badunion.takes_union: parameter 1: union Number"))
+    // Text to report as is.
+    const char *want = "linkpy: ERROR: badunion.takes_union: parameter 1: union Number";
+    if (r != 1 || strncmp(buf, want, strlen(want)) != 0)
         return 1;
     // Reported once; nothing is pending any more.
     if (bind_pending(buf, sizeof buf) != 0)

@@ -95,6 +95,15 @@ _add_linkpy_uq_twin(python_uq_bind_pending NAME python_uq_bind_pending EXT py DL
     INCLUDE_DIR "${_uq_src}/include" HEADERS ${_uq_headers})
 set_tests_properties(python_uq_bind_pending PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)ok\n")
 
+# bind_pending_check: a dlopen()ed stub library whose module lacks a
+# function; linkpy_uq_bind_pending returns the link-time check's report.
+set(_uq_src "${CMAKE_CURRENT_SOURCE_DIR}/bind_pending_check")
+file(GLOB _uq_headers CONFIGURE_DEPENDS "${_uq_src}/include/*.py.h")
+_add_linkpy_uq_twin(python_uq_bind_pending_check NAME python_uq_bind_pending_check EXT py DLOPEN
+    FIXTURE "${_uq_src}" WORK_DIR "${CMAKE_CURRENT_BINARY_DIR}/bind_pending_check"
+    INCLUDE_DIR "${_uq_src}/include" HEADERS ${_uq_headers})
+set_tests_properties(python_uq_bind_pending_check PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)ok\n")
+
 # reject_float_array: a by-value struct holding an array other than char[N]
 # refuses the load, naming the function and the array's type.
 set(_uq_src "${CMAKE_CURRENT_SOURCE_DIR}/reject_float_array")
