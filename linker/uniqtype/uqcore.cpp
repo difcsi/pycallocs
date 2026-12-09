@@ -402,7 +402,7 @@ struct Deferred
     std::mutex m;
     enum { Pending, Bound, Failed } state = Pending;
     std::size_t bad = 0;
-    std::string what; // Failed
+    std::string what; // Failed: fs[bad]'s error, or with bad = n a report
 };
 std::mutex deferred_mutex;
 std::list<Deferred> deferred;
@@ -443,7 +443,7 @@ bool run_bind(Deferred &d)
     {
         d.what = "unexpected C++ exception while binding";
     }
-    if (d.bad >= d.n)
+    if (d.bad > d.n || (d.bad == d.n && d.what.empty()))
         d.bad = 0;
     d.state = d.what.empty() ? Deferred::Bound : Deferred::Failed;
     return d.state == Deferred::Failed;
@@ -470,6 +470,11 @@ extern "C" __attribute__((visibility("hidden"))) void *linkpy_uq_lazy_bind(void 
     }
     std::lock_guard lock(found->m);
     run_bind(*found);
+    if (found->state == Deferred::Failed && found->bad == found->n)
+    {
+        std::fputs(found->what.c_str(), stderr);
+        std::abort();
+    }
     if (found->state == Deferred::Failed)
         fail(found->fs[found->bad], found->what);
     return __atomic_load_n(slot, __ATOMIC_ACQUIRE);
@@ -570,7 +575,10 @@ int linkpy_uq_bind_pending(char *buf, size_t n)
         if (run_bind(*d) && !failed)
         {
             failed = 1;
-            if (n)
+            if (n && d->bad == d->n)
+                std::snprintf(buf, n, "%.*s", static_cast<int>(d->what.find_last_not_of('\n') + 1),
+                              d->what.c_str());
+            else if (n)
                 std::snprintf(buf, n, "%s.%s: %s", d->fs[d->bad].module, d->fs[d->bad].name, d->what.c_str());
         }
     }

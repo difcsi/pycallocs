@@ -113,7 +113,7 @@ target_compile_definitions(python_call_native_direct PRIVATE NO_TRANSITION)
 # rebind: each call sees the module as it is at that moment -- a function
 # rebound in the module's namespace (what importlib.reload does) and a module
 # object replaced in sys.modules -- so the callable may not be kept across calls.
-add_linkpy_test(rebind LANG python)
+add_linkpy_test(rebind LANG python UNIQTYPE)
 
 # The auditor and the linkstub stay quiet unless debugging is requested: a
 # long-running host (a web server) cannot afford a line printed per call.
@@ -122,7 +122,7 @@ set_tests_properties(python_simple_divide PROPERTIES
 
 # gil_release: a Python thread started in one trampoline call keeps running
 # while C works between calls, i.e. the linkstub parks the GIL when idle.
-add_linkpy_test(gil_release LANG python)
+add_linkpy_test(gil_release LANG python UNIQTYPE)
 
 # linkstub_cache: the compiled linkstub is cached by content hash, so a second
 # process loading the same init library never invokes the compiler.
@@ -183,7 +183,7 @@ add_linkpy_test(environ_moved LANG python DLOPEN)
 # env_after_load: the host sets PYTHONPATH only after loading the init
 # library, so the linkstub's interpreter must start at the first call, not
 # at load time (the module is only reachable through that PYTHONPATH).
-add_linkpy_test(env_after_load LANG python DLOPEN)
+add_linkpy_test(env_after_load LANG python DLOPEN UNIQTYPE)
 # Nothing is reachable at load time, so the link-time check is off.
 set_property(TEST python_env_after_load APPEND PROPERTY ENVIRONMENT
     "LATE_MODULE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/env_after_load/elsewhere" "LINKPY_CHECK=0")
@@ -191,7 +191,7 @@ set_property(TEST python_env_after_load APPEND PROPERTY ENVIRONMENT
 # init_lib_dir: the Python module sits next to libinit.so (copied there at
 # configure time), with no PYTHONPATH pointing at it: the init library's
 # directory must be on the module search path.
-add_linkpy_test(init_lib_dir LANG python PRELINK)
+add_linkpy_test(init_lib_dir LANG python PRELINK UNIQTYPE)
 file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/init_lib_dir/beside/beside.py"
      DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/init_lib_dir")
 file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/init_lib_dir/beside/beside.py"
@@ -205,7 +205,7 @@ add_test(NAME python_prelink_moved
 
 # no_signal_handlers: the embedded interpreter leaves the host's signal
 # dispositions alone (Py_InitializeEx(0)).
-add_linkpy_test(no_signal_handlers LANG python)
+add_linkpy_test(no_signal_handlers LANG python UNIQTYPE)
 
 # linkstub_cache_untrusted: a cache entry writable by others is not loaded.
 # linkstub_cache_nohome: without LINKPY_CACHE_DIR and HOME the cache still
@@ -221,11 +221,11 @@ set_tests_properties(python_linkstub_cache_untrusted python_linkstub_cache_nohom
     ENVIRONMENT "${_simple_divide_env}")
 
 # concurrent_first_call: eight threads make their first call together.
-add_linkpy_test(concurrent_first_call LANG python)
+add_linkpy_test(concurrent_first_call LANG python UNIQTYPE)
 
 # no_src_dir: run from a directory without src/; the module sits beside the
 # init library; the relative "src" entry must not be on sys.path.
-add_linkpy_test(no_src_dir LANG python)
+add_linkpy_test(no_src_dir LANG python UNIQTYPE)
 file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/no_src_dir/beside/nosrc.py"
      DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/no_src_dir")
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/no_src_dir/elsewhere")
@@ -317,4 +317,39 @@ if(LINKPY_UNIQTYPE)
     set_tests_properties(python_uq_no_preload PROPERTIES
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide_uniqtype"
         ENVIRONMENT "${_uq_env}")
+
+    # uq_missing_function: the link-time check refuses a start-up library
+    # whose function is missing; a dlopen()ed one is checked at its bind,
+    # the first call, which aborts with the same report.
+    foreach(_fixture simple_divide dlopen_divide)
+        if(_fixture STREQUAL simple_divide)
+            set(_t python_uq_missing_function)
+            set(_mode refused)
+        else()
+            set(_t python_uq_missing_function_dlopen)
+            set(_mode first_call)
+        endif()
+        get_test_property(python_${_fixture}_uniqtype ENVIRONMENT _fixture_env)
+        add_test(NAME ${_t}
+            COMMAND sh "${LINKPY_TESTS_DIR}/uniqtype/check_missing_function_uq.sh" ${_mode}
+                    $<TARGET_FILE:python_${_fixture}_uniqtype_main>)
+        set_tests_properties(${_t} PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${_fixture}_uniqtype"
+            ENVIRONMENT "${_fixture_env}")
+    endforeach()
+
+    # The twins' share of their plain tests' set-up above.
+    set_property(TEST python_env_after_load_uniqtype APPEND PROPERTY ENVIRONMENT
+        "LATE_MODULE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/env_after_load/elsewhere" "LINKPY_CHECK=0")
+    # Its dlopen("libinit.so") is the auditor's to redirect in the plain test.
+    # Not main's rpath: liballocs' dlopen wrapper is the caller the loader sees.
+    set_property(TEST python_env_after_load_uniqtype APPEND PROPERTY ENVIRONMENT_MODIFICATION
+        "LD_LIBRARY_PATH=path_list_append:${CMAKE_CURRENT_BINARY_DIR}/env_after_load_uniqtype")
+    file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/init_lib_dir/beside/beside.py"
+         DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/init_lib_dir_uniqtype")
+    file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/no_src_dir/beside/nosrc.py"
+         DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/no_src_dir_uniqtype")
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/no_src_dir_uniqtype/elsewhere")
+    set_tests_properties(python_no_src_dir_uniqtype PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/no_src_dir_uniqtype/elsewhere")
 endif()

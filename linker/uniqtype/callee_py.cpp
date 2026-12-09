@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -12,6 +13,9 @@
 #include <vector>
 #include <pthread.h>
 #include "conv_py.hpp"
+#include "linkgen.hpp"
+#include "linkstub_cache.hpp"
+#include "pycheck.hpp"
 #include "uqcore.hpp"
 #include "uqstub.h"
 
@@ -83,7 +87,59 @@ __attribute__((destructor)) void stop_vm()
     Py_Finalize();
 }
 
-linkpy::py::CallSite &site_of(const Function &f) { return *static_cast<linkpy::py::CallSite *>(f.lang); }
+// Function::lang: the call site, and the module its last call found under
+// its name with that module's namespace. While sys.modules still holds that
+// module, the callable is one lookup in its namespace; anything else takes
+// resolve_callable and refreshes. Under the GIL.
+struct Site
+{
+    linkpy::py::CallSite site;
+    PyObject *module = nullptr; // strong; nullptr: resolve_callable every call
+    PyObject *dict = nullptr;   // strong; the module's __dict__
+};
+
+Site &site_of(const Function &f) { return *static_cast<Site *>(f.lang); }
+
+// resolve_callable's callable, with its semantics: the live sys.modules
+// entry and the live attribute. A module that is exactly a module and whose
+// attribute is its namespace's entry finds it there, as getattr would; a
+// module subclass, a module __getattr__ or a non-callable entry goes to
+// resolve_callable every time. Throws as resolve_callable does.
+PyObject *callable_of(Function &f)
+{
+    Site &s = site_of(f);
+    if (s.module)
+    {
+        // Borrowed: compared, not kept.
+        PyObject *m = PyDict_GetItemWithError(PyImport_GetModuleDict(), s.site.module_name);
+        PyObject *fn = nullptr;
+        if (m == s.module && PyDict_GetItemRef(s.dict, s.site.function_name, &fn) > 0)
+        {
+            if (PyCallable_Check(fn))
+                return fn;
+            Py_DECREF(fn);
+        }
+        // resolve_callable reports it.
+        PyErr_Clear();
+    }
+    PyObject *module;
+    PyObject *fn = linkpy::py::resolve_callable(s.site, &module);
+    PyObject *dict = PyModule_CheckExact(module) ? PyModule_GetDict(module) : nullptr;
+    PyObject *entry = nullptr;
+    const bool keep = dict && PyDict_GetItemRef(dict, s.site.function_name, &entry) > 0 && entry == fn;
+    Py_XDECREF(entry);
+    PyErr_Clear();
+    // Set before the old ones go: their release can run Python, which can
+    // call f again.
+    PyObject *old_module = s.module, *old_dict = s.dict;
+    s.module = keep ? module : nullptr;
+    s.dict = keep ? Py_NewRef(dict) : nullptr;
+    if (!keep)
+        Py_DECREF(module);
+    Py_XDECREF(old_module);
+    Py_XDECREF(old_dict);
+    return fn;
+}
 
 // libffi reads an integral result narrower than ffi_arg as a whole ffi_arg,
 // widened by the type's signedness.
@@ -111,16 +167,15 @@ bool ret_from_py(PyObject *r, const Function &f, void *ret)
 // printed already (resolve_callable prints its own) or still set.
 const char *call(Function &f, void *ret, void **args, unsigned &bad_arg)
 {
-    PyObject *module = nullptr, *fn;
+    PyObject *fn;
     try
     {
-        fn = linkpy::py::resolve_callable(site_of(f), &module);
+        fn = callable_of(f);
     }
     catch (const std::exception &)
     {
         return "cannot find the function";
     }
-    Py_DECREF(module);
 
     const std::size_t n = f.params.size();
     // One slot before the arguments, for PY_VECTORCALL_ARGUMENTS_OFFSET.
@@ -237,15 +292,47 @@ void add_lib_dir(const Function &f)
     }
 }
 
+// The link-time check of fs' Python functions, unless LINKPY_CHECK=0, as
+// the auditor runs it: "" or check_failure's report. A host that makes its
+// modules reachable only after loading the library turns it off.
+std::string check_library(const Function *fs, std::size_t n)
+{
+    const char *env = linkpy_getenv("LINKPY_CHECK");
+    if (n == 0 || (env && std::strcmp(env, "0") == 0))
+        return "";
+    std::vector<FunLinkEntry> entries;
+    for (std::size_t i = 0; i < n; ++i)
+        entries.emplace_back(fs[i].module, fs[i].name, "", std::vector<std::pair<std::string, std::string>>{});
+    // After PYTHONPATH and the interpreter's defaults: `src` as init_py adds
+    // it and the library's directory, as the interpreter will search them.
+    std::vector<std::string> extra_path;
+    std::error_code ec;
+    if (std::filesystem::is_directory("src", ec))
+    {
+        const std::filesystem::path src = std::filesystem::absolute("src", ec);
+        if (!ec)
+            extra_path.push_back(src.string());
+    }
+    if (std::string dir = init_lib_dir(fs[0]); !dir.empty())
+        extra_path.push_back(std::move(dir));
+    const linkpy::check::CheckReport report = linkpy::py::check_functions(entries, extra_path);
+    return linkpy::gen::check_failure(report, entries, linkpy::gen::Callee::Python,
+                                      "interpreter " + linkpy::py::check_interpreter()
+                                          + "; LINKPY_PYTHON names another, LINKPY_CHECK=0 skips the check");
+}
+
 // A deferred library's bind (linkpy_uq_bind_pending's or its first call's):
 // as linkpy_uq_bind's, but what failed is handed back, as the load can no
-// longer be refused. Its directory is found here too: under dlopen,
-// librunt's dladdr aborts when it is the process's first.
+// longer be refused; a failed check as its report (bad = n). Its directory
+// is found here too: under dlopen, librunt's dladdr aborts when it is the
+// process's first.
 std::string bind_lazily(Function *fs, std::size_t n, std::size_t &bad)
 {
     for (bad = 0; bad < n; ++bad)
         if (std::string e = resolve(fs[bad]); !e.empty())
             return e;
+    if (std::string report = check_library(fs, n); !report.empty())
+        return report;
     for (bad = 0; bad < n; ++bad)
         if (!install_closure(fs[bad], handler))
             return "cannot make its libffi closure";
@@ -270,7 +357,7 @@ extern "C" LINKPY_UQ_API void linkpy_uq_bind(const struct linkpy_uq_fn *fns, int
     {
         // For the process's life: the closures point at them.
         auto *funcs = new Function[n];
-        auto *sites = new linkpy::py::CallSite[n];
+        auto *sites = new Site[n];
         for (int i = 0; i < n; ++i)
         {
             Function &f = funcs[i];
@@ -278,7 +365,7 @@ extern "C" LINKPY_UQ_API void linkpy_uq_bind(const struct linkpy_uq_fn *fns, int
             f.module = fns[i].module;
             f.fn = fns[i].fn;
             f.slot = fns[i].slot;
-            sites[i] = {f.module, f.name, nullptr, nullptr};
+            sites[i].site = {f.module, f.name, nullptr, nullptr};
             f.lang = &sites[i];
         }
         bool later = false;
@@ -293,8 +380,6 @@ extern "C" LINKPY_UQ_API void linkpy_uq_bind(const struct linkpy_uq_fn *fns, int
             if (!e.empty() && !later)
                 bind_failed(module, name, e.c_str());
         }
-        // Not yet: the link-time check of the Python functions, which the
-        // auditor runs at this point.
         if (later)
         {
             if (!defer(funcs, n, bind_lazily))
@@ -302,6 +387,11 @@ extern "C" LINKPY_UQ_API void linkpy_uq_bind(const struct linkpy_uq_fn *fns, int
         }
         else
         {
+            if (std::string report = check_library(funcs, n); !report.empty())
+            {
+                std::fputs(report.c_str(), stderr);
+                std::exit(1);
+            }
             for (int i = 0; i < n; ++i)
                 if (!install_closure(funcs[i], handler))
                     bind_failed(funcs[i].module, funcs[i].name, "cannot make its libffi closure");

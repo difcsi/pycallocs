@@ -77,8 +77,10 @@ bool liballocs_live();
 // there, as a PLT does: linkpy_uq_bind_pending, or else the first call
 // through any of them, runs bind(fs, n, bad) once, under the library's own
 // lock. bind returns "" with every slot filled, or what failed for fs[bad],
-// without aborting: a call made through a failed library's thunk then
-// fails, as a refused load would have. fs must outlive the process's calls.
+// or with bad = n a report of whole lines naming what failed itself (the
+// link-time check's), without aborting: a call made through a failed
+// library's thunk then fails, as a refused load would have. fs must outlive
+// the process's calls.
 // false if out of memory.
 using LazyBind = std::string (*)(Function *fs, std::size_t n, std::size_t &bad);
 bool defer(Function *fs, std::size_t n, LazyBind bind);
@@ -113,7 +115,8 @@ LINKPY_UQ_API int linkpy_uq_take_error(char *buf, size_t n);
 // Runs every deferred bind still pending (dlopen: defer), as a host does
 // right after loading a library. 0 if all succeeded; 1 if one failed, with
 // "<module>.<name>: <what>" in buf, truncated to n - 1 bytes, as a refused
-// load: calls into that library abort. A failure is reported once. If the
+// load: calls into that library abort. A failed link-time check gives its
+// report instead, its lines as check_failure wrote them but the last newline. A failure is reported once. If the
 // libraries cannot be listed, "linkpy_uq_bind_pending: <what>" instead.
 LINKPY_UQ_API int linkpy_uq_bind_pending(char *buf, size_t n);
 // Not called from C: a lazy thunk jumps to it with %r11 = its slot, and the

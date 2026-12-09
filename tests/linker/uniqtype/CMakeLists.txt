@@ -100,3 +100,12 @@ _add_linkpy_uq_twin(python_uq_reject_float_array NAME python_uq_reject_float_arr
     FIXTURE "${_uq_src}" WORK_DIR "${CMAKE_CURRENT_BINARY_DIR}/reject_float_array"
     INCLUDE_DIR "${_uq_src}/include" HEADERS ${_uq_headers}
     REFUSED "linkpy: ERROR: .*sum_f2: .*array of float")
+
+# raise: a Python function that raises, called from C, prints its traceback
+# and aborts, naming the function.
+set(_uq_src "${CMAKE_CURRENT_SOURCE_DIR}/raise")
+set(_uq_dir "${CMAKE_CURRENT_BINARY_DIR}/raise")
+file(GLOB _uq_headers CONFIGURE_DEPENDS "${_uq_src}/include/*.py.h")
+_add_linkpy_uq_twin(python_uq_raise NAME python_uq_raise EXT py
+    FIXTURE "${_uq_src}" WORK_DIR "${_uq_dir}" INCLUDE_DIR "${_uq_src}/include" HEADERS ${_uq_headers}
+    CHECK "${_uq_src}/check.sh")
