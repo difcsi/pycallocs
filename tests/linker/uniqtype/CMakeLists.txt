@@ -65,21 +65,22 @@ add_test(NAME uq_core_visibility
     COMMAND sh "${_uq_src}/visibility.sh" $<TARGET_FILE:linkpy_uq_core> $<TARGET_FILE:linkpy_uq_ffitypes>
                $<TARGET_FILE:linkpy_uq_conv_py>)
 set_tests_properties(uq_core_visibility PROPERTIES PASS_REGULAR_EXPRESSION "^ok\n$")
-# The Python runtime: the C ABI, and the static CPython's API it embeds,
-# which the interpreter's extension modules bind to.
+# The Python runtime: the C ABI, its language among it, and the static
+# CPython's API it embeds, which the interpreter's extension modules bind to.
 add_test(NAME uq_py_visibility
-    COMMAND sh "${_uq_src}/visibility.sh" -a "^(_?Py|PY_)" $<TARGET_FILE:linkpy_uq_py>)
+    COMMAND sh "${_uq_src}/visibility.sh" -r linkpy_uq_callee_lang -a "^(_?Py|PY_)"
+               $<TARGET_FILE:linkpy_uq_py>)
 set_tests_properties(uq_py_visibility PROPERTIES PASS_REGULAR_EXPRESSION "^ok\n$")
 # The Python host module: its init function only. The core it links is
 # another copy, whose C ABI must not bind in the runtime's place.
 add_test(NAME uq_host_py_visibility
     COMMAND sh "${_uq_src}/visibility.sh" -h -a "^PyInit__linkpy_uq$" $<TARGET_FILE:linkpy_uq_host_py>)
 set_tests_properties(uq_host_py_visibility PROPERTIES PASS_REGULAR_EXPRESSION "^ok\n$")
-# The Lua runtime: the C ABI, and Lua's API should it embed a static Lua,
-# which the modules it loads bind to.
+# The Lua runtime: the C ABI, its language among it, and Lua's API should it
+# embed a static Lua, which the modules it loads bind to.
 if(LUA_FOUND)
     add_test(NAME uq_lua_visibility
-        COMMAND sh "${_uq_src}/visibility.sh" -a "^(lua|luaL|luaopen)_"
+        COMMAND sh "${_uq_src}/visibility.sh" -r linkpy_uq_callee_lang -a "^(lua|luaL|luaopen)_"
                 $<TARGET_FILE:linkpy_uq_lua> $<TARGET_FILE:linkpy_uq_conv_lua>)
     set_tests_properties(uq_lua_visibility PROPERTIES PASS_REGULAR_EXPRESSION "^ok\n$")
 endif()
@@ -153,6 +154,21 @@ file(GLOB _uq_headers CONFIGURE_DEPENDS "${_uq_src}/include/*.py.h")
 _add_linkpy_uq_twin(python_uq_raise NAME python_uq_raise EXT py
     FIXTURE "${_uq_src}" WORK_DIR "${_uq_dir}" INCLUDE_DIR "${_uq_src}/include" HEADERS ${_uq_headers}
     CHECK "${_uq_src}/check.sh")
+
+# py_host_py: a Python host refuses a uniqtype-mode Python stub library, whose
+# runtime embeds a second CPython, before binding it.
+set(_uq_src "${CMAKE_CURRENT_SOURCE_DIR}/py_host_py")
+set(_uq_dir "${CMAKE_CURRENT_BINARY_DIR}/py_host_py")
+file(MAKE_DIRECTORY "${_uq_dir}")
+file(CREATE_LINK "${_uq_src}/src" "${_uq_dir}/src" SYMBOLIC)
+file(GLOB _uq_headers CONFIGURE_DEPENDS "${_uq_src}/include/*.py.h")
+linkpy_uq_stublib(python_uq_py_host_py_init OUTPUT "${_uq_dir}/libinit.so" EXT py
+    INCLUDE_DIR "${_uq_src}/include" HEADERS ${_uq_headers} META_BASE "${_uq_dir}/meta")
+add_test(NAME python_uq_py_host_py COMMAND "${PYTHON}" "${_uq_src}/src/app.py")
+set_tests_properties(python_uq_py_host_py PROPERTIES
+    WORKING_DIRECTORY "${_uq_dir}"
+    ENVIRONMENT "${LINKPY_UQ_ENV};META_BASE=${_uq_dir}/meta;LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache-uq;PYTHONPATH=${LINKPY_ROOT}/cpython:${LINKPY_UQ_PYTHON_DIR}"
+    PASS_REGULAR_EXPRESSION "ImportError: linkpy: ERROR: [^\n]*libinit\\.so: the host language matches the callee language \\(python\\). a same-language stub library would alias two interpreters in one process")
 
 # lua_uq_raise: a Lua function that raises, and results that do not convert
 # (not an integer, past the 64-bit range, negative for an unsigned), called

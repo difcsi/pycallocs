@@ -210,6 +210,17 @@ PyObject *register_lib(PyObject *, PyObject *arg)
     void *h = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
     if (!h)
         return import_error(std::string("linkpy: ERROR: cannot load ") + path + ": " + dlerror());
+    // Before the bind, which in a Python callee's runtime could already
+    // start its own CPython beside ours: as the auditor refuses a
+    // same-language linkstub.
+    auto *lang = reinterpret_cast<const char *(*)()>(dlsym(h, "linkpy_uq_callee_lang"));
+    if (!lang)
+        return import_error(std::string("linkpy: ERROR: ") + path
+                            + " has no linkpy_uq_callee_lang; not a uniqtype-mode stub library");
+    if (std::strcmp(lang(), "python") == 0)
+        return import_error(std::string("linkpy: ERROR: ") + path
+                            + ": the host language matches the callee language (python); a same-language "
+                              "stub library would alias two interpreters in one process");
     try
     {
         auto abi = std::make_unique<Abi>();

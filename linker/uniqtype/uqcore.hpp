@@ -120,6 +120,10 @@ LINKPY_UQ_API void linkpy_uq_set_error(const char *msg);
 // 1 and the message, truncated to n - 1 bytes, if one was pending: still
 // "<module>.<name>: <what>", without the "linkpy: ERROR: " the host adds.
 LINKPY_UQ_API int linkpy_uq_take_error(char *buf, size_t n);
+// Defined by each callee runtime, not the core: "python" or "lua". A host
+// module refuses a library of its own language, whose runtime would bring
+// a second interpreter (the auditor's same-language refusal).
+LINKPY_UQ_API const char *linkpy_uq_callee_lang();
 // Runs every deferred bind still pending (dlopen: defer), as a host does
 // right after loading a library. 0 if all succeeded; 1 if one failed, with
 // the text to report as is in buf, truncated to n - 1 bytes: a C host

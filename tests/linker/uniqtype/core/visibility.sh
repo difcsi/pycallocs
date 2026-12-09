@@ -3,25 +3,35 @@
 # linkpy_uq_* C ABI. Anything else would bind, with two runtimes in one
 # process, to the first one's copy. Weak symbols (inline and template code)
 # are left out: their copies are the same code.
-# Usage: visibility.sh [-h] [-a <regex>] <object>...; -a allows the names it
-# matches too (the embedded CPython's API, which its extension modules bind to).
-# -h is for a host module: not even the C ABI, whose copy there is not the
-# callee runtime's.
+# Usage: visibility.sh [-h] [-r <name>] [-a <regex>] <object>...; -a allows
+# the names it matches too (the embedded CPython's API, which its extension
+# modules bind to). -h is for a host module: not even the C ABI, whose copy
+# there is not the callee runtime's. -r names a symbol that must be exported
+# (a runtime's own part of the C ABI, which a host looks up).
 abi='^linkpy_uq_'
 if [ "$1" = -h ]; then
     abi='^$'
     shift
+fi
+required=
+if [ "$1" = -r ]; then
+    required=$2
+    shift 2
 fi
 allow='^$'
 if [ "$1" = -a ]; then
     allow=$2
     shift 2
 fi
-leaked=$(readelf -sW "$@" 2>/dev/null \
-    | awk '$5 == "GLOBAL" && $6 == "DEFAULT" && $7 != "UND" { print $8 }' \
-    | grep -Ev "$abi" | grep -Ev "$allow" | sort -u)
+exported=$(readelf -sW "$@" 2>/dev/null \
+    | awk '$5 == "GLOBAL" && $6 == "DEFAULT" && $7 != "UND" { print $8 }' | sort -u)
+leaked=$(printf '%s\n' $exported | grep -Ev "$abi" | grep -Ev "$allow")
 if [ -n "$leaked" ]; then
     printf 'exported: %s\n' $leaked
+    exit 1
+fi
+if [ -n "$required" ] && ! printf '%s\n' $exported | grep -qx "$required"; then
+    printf 'not exported: %s\n' "$required"
     exit 1
 fi
 printf 'ok\n'

@@ -355,6 +355,8 @@ void linkpy::py::ensure_vm()
     std::call_once(vm_once, start_vm);
 }
 
+extern "C" LINKPY_UQ_API const char *linkpy_uq_callee_lang() { return "python"; }
+
 // From each stub library's constructor. A function liballocs cannot type,
 // or LinkPy cannot marshal, refuses the load, as the auditor does.
 extern "C" LINKPY_UQ_API void linkpy_uq_bind(const struct linkpy_uq_fn *fns, int n)
