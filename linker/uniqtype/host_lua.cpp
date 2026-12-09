@@ -213,21 +213,19 @@ int register_lib(lua_State *L)
                 std::size_t n = 0;
                 for (const auto &[name, fs] : mods)
                     n += fs.size();
-                // For the process's life, as the closures that use them.
                 auto calls = std::make_unique<Callable[]>(n);
                 Callable *c = calls.get();
                 for (const auto &[name, fs] : mods)
                     for (Function *f : fs)
                         *c++ = {f, abi.get()};
-                Registration r{&mods, calls.get()};
+                // For the process's life, as the closures that use them,
+                // which a failed make_modules may have left in package.loaded.
+                Registration r{&mods, calls.release()};
+                abi.release();
                 lua_pushcfunction(L, make_modules);
                 lua_pushlightuserdata(L, &r);
                 if (lua_pcall(L, 1, 1, 0) == LUA_OK)
-                {
                     outcome = Return;
-                    abi.release();
-                    calls.release();
-                }
                 break;
             }
             }
