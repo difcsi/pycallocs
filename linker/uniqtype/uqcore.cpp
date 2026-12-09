@@ -396,7 +396,9 @@ struct Deferred
     std::size_t n;
     LazyBind bind;
     std::mutex m;
-    bool bound = false;
+    enum { Pending, Bound, Failed } state = Pending;
+    std::size_t bad = 0;
+    std::string what; // Failed
 };
 std::mutex deferred_mutex;
 std::list<Deferred> deferred;
@@ -420,6 +422,29 @@ bool defer(Function *fs, std::size_t n, LazyBind bind)
     return true;
 }
 
+// Under d.m. Whether this call is the one that failed.
+bool run_bind(Deferred &d)
+{
+    if (d.state != Deferred::Pending)
+        return false;
+    try
+    {
+        d.what = d.bind(d.fs, d.n, d.bad);
+    }
+    catch (const std::bad_alloc &)
+    {
+        d.what = "out of memory";
+    }
+    catch (...)
+    {
+        d.what = "unexpected C++ exception while binding";
+    }
+    if (d.bad >= d.n)
+        d.bad = 0;
+    d.state = d.what.empty() ? Deferred::Bound : Deferred::Failed;
+    return d.state == Deferred::Failed;
+}
+
 // linkpy_uq_lazy's: the code to go on to from slot. Every thread's first
 // call through a deferred library's slots waits here for the one bind.
 extern "C" __attribute__((visibility("hidden"))) void *linkpy_uq_lazy_bind(void **slot) noexcept
@@ -440,11 +465,9 @@ extern "C" __attribute__((visibility("hidden"))) void *linkpy_uq_lazy_bind(void 
         std::abort();
     }
     std::lock_guard lock(found->m);
-    if (!found->bound)
-    {
-        found->bind(found->fs, found->n);
-        found->bound = true;
-    }
+    run_bind(*found);
+    if (found->state == Deferred::Failed)
+        fail(found->fs[found->bad], found->what);
     return *slot;
 }
 
@@ -512,6 +535,36 @@ void fail(const Function &f, const std::string &what)
 }
 
 extern "C" {
+
+int linkpy_uq_bind_pending(char *buf, size_t n)
+{
+    // Each bind under its own lock only (Deferred).
+    std::vector<Deferred *> all;
+    try
+    {
+        std::lock_guard lock(deferred_mutex);
+        for (Deferred &d : deferred)
+            all.push_back(&d);
+    }
+    catch (...)
+    {
+        if (n)
+            std::snprintf(buf, n, "out of memory listing the libraries to bind");
+        return 1;
+    }
+    int failed = 0;
+    for (Deferred *d : all)
+    {
+        std::lock_guard lock(d->m);
+        if (run_bind(*d) && !failed)
+        {
+            failed = 1;
+            if (n)
+                std::snprintf(buf, n, "%s.%s: %s", d->fs[d->bad].module, d->fs[d->bad].name, d->what.c_str());
+        }
+    }
+    return failed;
+}
 
 Function *const *linkpy_uq_functions(size_t *n)
 {

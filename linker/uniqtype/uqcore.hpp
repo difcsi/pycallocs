@@ -71,11 +71,13 @@ bool liballocs_live();
 // A dlopen()ed stub library's constructor runs before liballocs hears of the
 // library (librunt tells it once dlopen returns), so its functions have no
 // type yet. defer leaves fs' slots to the lazy thunks the init file put
-// there, as a PLT does: the first call through any of them runs bind(fs, n),
-// once, under the library's own lock, then goes on to its slot. bind must fill every slot or
-// not return (fail: a call cannot refuse the load). fs must outlive the
-// process's calls. false if out of memory.
-using LazyBind = void (*)(Function *fs, std::size_t n);
+// there, as a PLT does: linkpy_uq_bind_pending, or else the first call
+// through any of them, runs bind(fs, n, bad) once, under the library's own
+// lock. bind returns "" with every slot filled, or what failed for fs[bad],
+// without aborting: a call made through a failed library's thunk then
+// fails, as a refused load would have. fs must outlive the process's calls.
+// false if out of memory.
+using LazyBind = std::string (*)(Function *fs, std::size_t n, std::size_t &bad);
 bool defer(Function *fs, std::size_t n, LazyBind bind);
 
 // "linkpy: ERROR: <module>.<name>: <what>" on stderr, then abort().
@@ -103,6 +105,11 @@ LINKPY_UQ_API int linkpy_uq_in_host_call();
 LINKPY_UQ_API void linkpy_uq_set_error(const char *msg);
 // 1 and the message, truncated to n - 1 bytes, if one was pending.
 LINKPY_UQ_API int linkpy_uq_take_error(char *buf, size_t n);
+// Runs every deferred bind still pending (dlopen: defer), as a host does
+// right after loading a library. 0 if all succeeded; 1 if one failed, with
+// "<module>.<name>: <what>" in buf, truncated to n - 1 bytes, as a refused
+// load: calls into that library abort. A failure is reported once.
+LINKPY_UQ_API int linkpy_uq_bind_pending(char *buf, size_t n);
 // Not called from C: a lazy thunk jumps to it with %r11 = its slot, and the
 // argument registers as the caller left them (uqcore.cpp).
 LINKPY_UQ_API void linkpy_uq_lazy();

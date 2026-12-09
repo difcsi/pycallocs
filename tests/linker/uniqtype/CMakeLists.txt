@@ -82,3 +82,12 @@ add_dependencies(python_uq_lazy_race_main python_uq_lazy_race_other)
 # A deadlock shows as a timeout.
 set_tests_properties(python_uq_lazy_race PROPERTIES TIMEOUT 60
     PASS_REGULAR_EXPRESSION "(^|\n)ok\n")
+
+# bind_pending: a dlopen()ed stub library with a function LinkPy cannot
+# marshal; linkpy_uq_bind_pending reports it rather than a first call aborting.
+set(_uq_src "${CMAKE_CURRENT_SOURCE_DIR}/bind_pending")
+file(GLOB _uq_headers CONFIGURE_DEPENDS "${_uq_src}/include/*.py.h")
+_add_linkpy_uq_twin(python_uq_bind_pending NAME python_uq_bind_pending EXT py DLOPEN
+    FIXTURE "${_uq_src}" WORK_DIR "${CMAKE_CURRENT_BINARY_DIR}/bind_pending"
+    INCLUDE_DIR "${_uq_src}/include" HEADERS ${_uq_headers})
+set_tests_properties(python_uq_bind_pending PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)ok\n")

@@ -237,26 +237,20 @@ void add_lib_dir(const Function &f)
     }
 }
 
-// A deferred library's bind, at its first call: as linkpy_uq_bind's, but a
-// failure aborts the call, as it cannot refuse the load any more. Its
-// directory is found here too: under dlopen, librunt's dladdr aborts when it
-// is the process's first.
-void bind_lazily(Function *fs, std::size_t n)
+// A deferred library's bind (linkpy_uq_bind_pending's or its first call's):
+// as linkpy_uq_bind's, but what failed is handed back, as the load can no
+// longer be refused. Its directory is found here too: under dlopen,
+// librunt's dladdr aborts when it is the process's first.
+std::string bind_lazily(Function *fs, std::size_t n, std::size_t &bad)
 {
-    try
-    {
-        for (std::size_t i = 0; i < n; ++i)
-            if (std::string e = resolve(fs[i]); !e.empty())
-                fail(fs[i], e);
-        for (std::size_t i = 0; i < n; ++i)
-            if (!install_closure(fs[i], handler))
-                fail(fs[i], "cannot make its libffi closure");
-        add_lib_dir(fs[0]);
-    }
-    catch (...)
-    {
-        fail(fs[0], "out of memory");
-    }
+    for (bad = 0; bad < n; ++bad)
+        if (std::string e = resolve(fs[bad]); !e.empty())
+            return e;
+    for (bad = 0; bad < n; ++bad)
+        if (!install_closure(fs[bad], handler))
+            return "cannot make its libffi closure";
+    add_lib_dir(fs[0]);
+    return "";
 }
 
 } // namespace
