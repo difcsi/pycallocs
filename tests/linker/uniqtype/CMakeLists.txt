@@ -68,7 +68,8 @@ set_tests_properties(uq_core_visibility PROPERTIES PASS_REGULAR_EXPRESSION "^ok\
 # The Python runtime: the C ABI, its language among it, and the static
 # CPython's API it embeds, which the interpreter's extension modules bind to.
 add_test(NAME uq_py_visibility
-    COMMAND sh "${_uq_src}/visibility.sh" -r linkpy_uq_callee_lang -a "^(_?Py|PY_)"
+    COMMAND sh "${_uq_src}/visibility.sh" -r linkpy_uq_callee_lang -r linkpy_uq_bind_pending_for
+               -a "^(_?Py|PY_)"
                $<TARGET_FILE:linkpy_uq_py>)
 set_tests_properties(uq_py_visibility PROPERTIES PASS_REGULAR_EXPRESSION "^ok\n$")
 # The Python host module: its init function only. The core it links is
@@ -80,7 +81,8 @@ set_tests_properties(uq_host_py_visibility PROPERTIES PASS_REGULAR_EXPRESSION "^
 # embed a static Lua, which the modules it loads bind to.
 if(LUA_FOUND)
     add_test(NAME uq_lua_visibility
-        COMMAND sh "${_uq_src}/visibility.sh" -r linkpy_uq_callee_lang -a "^(lua|luaL|luaopen)_"
+        COMMAND sh "${_uq_src}/visibility.sh" -r linkpy_uq_callee_lang -r linkpy_uq_bind_pending_for
+                -a "^(lua|luaL|luaopen)_"
                 $<TARGET_FILE:linkpy_uq_lua> $<TARGET_FILE:linkpy_uq_conv_lua>)
     set_tests_properties(uq_lua_visibility PROPERTIES PASS_REGULAR_EXPRESSION "^ok\n$")
     # The Lua host module: its open function only, and no liblua: the host
@@ -205,6 +207,25 @@ set_tests_properties(python_uq_py_host_py PROPERTIES
     ENVIRONMENT "${LINKPY_UQ_ENV};META_BASE=${_uq_dir}/meta;LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache-uq;PYTHONPATH=${LINKPY_ROOT}/cpython:${LINKPY_UQ_PYTHON_DIR}"
     PASS_REGULAR_EXPRESSION "ImportError: linkpy: ERROR: [^\n]*libinit\\.so: the host language matches the callee language \\(python\\). a same-language stub library would alias two interpreters in one process\nnot global\n.*linkpy: ERROR: mytest\\.twice: the Python host refused its stub library: the host language matches the callee language \\(python\\)\n.*call refused\n")
 
+# reregister: a host registers a uniqtype-mode library it refuses (a union
+# parameter) twice, and is refused the same way both times
+# (linkpy_uq_bind_pending_for). A Python host over a Lua library here; the
+# Lua host over a Python one below.
+set(_uq_rr "${CMAKE_CURRENT_SOURCE_DIR}/reregister")
+set(_uq_rr_regex "refused: linkpy: ERROR: badunion\\.takes_union: parameter 1: union Number[^\n]*\nrefused again\n")
+if(LUA_FOUND)
+    set(_uq_dir "${CMAKE_CURRENT_BINARY_DIR}/reregister_py")
+    file(MAKE_DIRECTORY "${_uq_dir}")
+    file(GLOB _uq_headers CONFIGURE_DEPENDS "${_uq_rr}/include_lua/*.lua.h")
+    linkpy_uq_stublib(python_uq_reregister_init OUTPUT "${_uq_dir}/libinit.so" EXT lua
+        INCLUDE_DIR "${_uq_rr}/include_lua" HEADERS ${_uq_headers} META_BASE "${_uq_dir}/meta")
+    add_test(NAME python_uq_reregister COMMAND "${PYTHON}" "${_uq_rr}/src/app.py")
+    set_tests_properties(python_uq_reregister PROPERTIES
+        WORKING_DIRECTORY "${_uq_dir}"
+        ENVIRONMENT "${LINKPY_UQ_ENV};META_BASE=${_uq_dir}/meta;LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache-uq;PYTHONPATH=${LINKPY_UQ_PYTHON_DIR}"
+        PASS_REGULAR_EXPRESSION "${_uq_rr_regex}")
+endif()
+
 # lua_uq_raise: a Lua function that raises, and results that do not convert
 # (not an integer, past the 64-bit range, negative for an unsigned), called
 # from C: each prints what failed and aborts, naming the function.
@@ -223,6 +244,19 @@ if(LUA_FOUND)
         FIXTURE "${_uq_src}" WORK_DIR "${CMAKE_CURRENT_BINARY_DIR}/bind_pending_check_lua"
         INCLUDE_DIR "${_uq_src}/include" HEADERS ${_uq_headers})
     set_tests_properties(lua_uq_bind_pending_check PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)ok\n")
+
+    # reregister, the Lua host's.
+    set(_uq_dir "${CMAKE_CURRENT_BINARY_DIR}/reregister_lua")
+    file(MAKE_DIRECTORY "${_uq_dir}")
+    file(GLOB _uq_headers CONFIGURE_DEPENDS "${_uq_rr}/include_py/*.py.h")
+    linkpy_uq_stublib(lua_uq_reregister_init OUTPUT "${_uq_dir}/libinit.so" EXT py
+        INCLUDE_DIR "${_uq_rr}/include_py" HEADERS ${_uq_headers} META_BASE "${_uq_dir}/meta")
+    add_dependencies(lua_uq_reregister_init linkpy_uq_host_lua)
+    add_test(NAME lua_uq_reregister COMMAND "${LINKPY_LUA_INTERP}" "${_uq_rr}/src/app.lua")
+    set_tests_properties(lua_uq_reregister PROPERTIES
+        WORKING_DIRECTORY "${_uq_dir}"
+        ENVIRONMENT "${LINKPY_UQ_ENV};META_BASE=${_uq_dir}/meta;LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache-uq;LUA_CPATH=${LINKPY_UQ_LUA_DIR}/?.so"
+        PASS_REGULAR_EXPRESSION "${_uq_rr_regex}")
 
     # lua_host_lua: a Lua host refuses a uniqtype-mode Lua stub library, as
     # the Python host a Python one, and again on the next load.

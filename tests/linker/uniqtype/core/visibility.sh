@@ -3,7 +3,7 @@
 # linkpy_uq_* C ABI. Anything else would bind, with two runtimes in one
 # process, to the first one's copy. Weak symbols (inline and template code)
 # are left out: their copies are the same code.
-# Usage: visibility.sh [-h] [-r <name>] [-a <regex>] [-n <regex>] <object>...;
+# Usage: visibility.sh [-h] [-r <name>]... [-a <regex>] [-n <regex>] <object>...;
 # -a allows the names it matches too (the embedded CPython's API, which its
 # extension modules bind to). -h is for a host module: not even the C ABI,
 # whose copy there is not the callee runtime's. -r names a symbol that must
@@ -16,10 +16,10 @@ if [ "$1" = -h ]; then
     shift
 fi
 required=
-if [ "$1" = -r ]; then
-    required=$2
+while [ "$1" = -r ]; do
+    required="$required $2"
     shift 2
-fi
+done
 allow='^$'
 if [ "$1" = -a ]; then
     allow=$2
@@ -42,8 +42,10 @@ if [ -n "$leaked" ]; then
     printf 'exported: %s\n' $leaked
     exit 1
 fi
-if [ -n "$required" ] && ! printf '%s\n' $exported | grep -qx "$required"; then
-    printf 'not exported: %s\n' "$required"
-    exit 1
-fi
+for r in $required; do
+    if ! printf '%s\n' $exported | grep -qx "$r"; then
+        printf 'not exported: %s\n' "$r"
+        exit 1
+    fi
+done
 printf 'ok\n'

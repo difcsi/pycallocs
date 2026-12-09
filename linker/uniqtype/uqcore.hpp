@@ -154,6 +154,13 @@ LINKPY_UQ_API const char *linkpy_uq_callee_lang();
 // <what>". As a refused load, calls into a failed library abort. A failure
 // is reported once.
 LINKPY_UQ_API int linkpy_uq_bind_pending(char *buf, size_t n);
+// The same for the library h (a dlopen handle) names only, as a host does
+// with the library it registers: its pending binds run, and a failed one's
+// text is in buf even if it was reported before, so a second register of a
+// refused library is refused again. A host's own refusal (linkpy_uq_refuse)
+// is not reported. 1 with "linkpy: ERROR: linkpy_uq_bind_pending_for: ..."
+// if h is not a library handle.
+LINKPY_UQ_API int linkpy_uq_bind_pending_for(void *h, char *buf, size_t n);
 // For a host that refuses the library h (a dlopen handle) names, above all
 // one of its own language: a call from C into it then aborts, as fail()
 // names the function, with why, rather than start the runtime's VM. Its

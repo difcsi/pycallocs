@@ -16,7 +16,7 @@ bool lookup(void *h, Abi &abi, const char *&missing)
         {"linkpy_uq_host_enter", reinterpret_cast<void **>(&abi.host_enter)},
         {"linkpy_uq_host_leave", reinterpret_cast<void **>(&abi.host_leave)},
         {"linkpy_uq_take_error", reinterpret_cast<void **>(&abi.take_error)},
-        {"linkpy_uq_bind_pending", reinterpret_cast<void **>(&abi.bind_pending)},
+        {"linkpy_uq_bind_pending_for", reinterpret_cast<void **>(&abi.bind_pending_for)},
     };
     for (auto &[name, out] : syms)
         if (!(*out = dlsym(h, name)))
@@ -101,10 +101,10 @@ Opened open(const char *path, const char *lang, const char *Lang, Abi &abi, Modu
                + "; not a uniqtype-mode stub library";
         return Opened::Refused;
     }
-    // A dlopen()ed library's constructor left its bind for later: liballocs
-    // hears of the library only once dlopen returns. The text is finished.
+    // Its bind's failure, made in its constructor or left for later; again
+    // if a register before this one was refused it. The text is finished.
     std::vector<char> buf(1 << 16);
-    if (abi.bind_pending(buf.data(), buf.size()))
+    if (abi.bind_pending_for(h, buf.data(), buf.size()))
     {
         text = buf.data();
         return Opened::Refused;

@@ -21,7 +21,7 @@ struct Abi
     void (*host_enter)();
     void (*host_leave)();
     int (*take_error)(char *, size_t);
-    int (*bind_pending)(char *, size_t);
+    int (*bind_pending_for)(void *, char *, size_t);
 };
 
 // Each module's name and functions, in the order hostgen gives them.

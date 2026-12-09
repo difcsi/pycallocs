@@ -648,6 +648,55 @@ void fail(const Function &f, const std::string &what)
     std::abort();
 }
 
+namespace {
+
+// Whether f is in the library lib names. Takes the loader's lock (dladdr1).
+bool in_lib(const Function &f, const link_map *lib)
+{
+    Dl_info info;
+    link_map *in = nullptr;
+    return dladdr1(f.fn, &info, reinterpret_cast<void **>(&in), RTLD_DL_LINKMAP) && in == lib;
+}
+
+// f(d) for each Deferred, under its own lock only, which a bind holds while
+// it takes the loader's (Deferred); deferred_mutex just to step through the
+// list, which only grows. No allocation.
+template <typename F>
+void each_deferred(F f)
+{
+    std::list<Deferred>::iterator d;
+    {
+        std::lock_guard lock(deferred_mutex);
+        d = deferred.begin();
+    }
+    for (;;)
+    {
+        {
+            std::lock_guard lock(deferred_mutex);
+            if (d == deferred.end())
+                return;
+        }
+        {
+            std::lock_guard lock(d->m);
+            f(*d);
+        }
+        std::lock_guard lock(deferred_mutex);
+        ++d;
+    }
+}
+
+// A failed bind's text, as linkpy_uq_bind_pending reports it. Under d.m.
+void write_failure(const Deferred &d, char *buf, size_t n)
+{
+    if (n && d.report)
+        std::snprintf(buf, n, "%.*s", static_cast<int>(d.what.find_last_not_of('\n') + 1), d.what.c_str());
+    else if (n)
+        std::snprintf(buf, n, "linkpy: ERROR: %s.%s: %s", d.fs[d.bad].module, d.fs[d.bad].name,
+                      d.what.c_str());
+}
+
+} // namespace
+
 extern "C" {
 
 int linkpy_uq_bind_pending(char *buf, size_t n)
@@ -685,14 +734,35 @@ int linkpy_uq_bind_pending(char *buf, size_t n)
         if (std::exchange(d->unreported, false) && !failed)
         {
             failed = 1;
-            if (n && d->report)
-                std::snprintf(buf, n, "%.*s", static_cast<int>(d->what.find_last_not_of('\n') + 1),
-                              d->what.c_str());
-            else if (n)
-                std::snprintf(buf, n, "linkpy: ERROR: %s.%s: %s", d->fs[d->bad].module,
-                              d->fs[d->bad].name, d->what.c_str());
+            write_failure(*d, buf, n);
         }
     }
+    return failed;
+}
+
+int linkpy_uq_bind_pending_for(void *h, char *buf, size_t n)
+{
+    link_map *lib = nullptr;
+    if (dlinfo(h, RTLD_DI_LINKMAP, &lib) != 0)
+    {
+        if (n)
+            std::snprintf(buf, n, "linkpy: ERROR: linkpy_uq_bind_pending_for: not a library handle");
+        return 1;
+    }
+    int failed = 0;
+    each_deferred([&](Deferred &d) {
+        // A host's own refusal (linkpy_uq_refuse) is the host's to report.
+        if (d.n == 0 || d.refused || !in_lib(d.fs[0], lib))
+            return;
+        run_bind(d);
+        if (d.state == Deferred::Failed)
+        {
+            d.unreported = false;
+            if (!failed)
+                write_failure(d, buf, n);
+            failed = 1;
+        }
+    });
     return failed;
 }
 
@@ -701,11 +771,6 @@ void linkpy_uq_refuse(void *h, const char *why)
     link_map *lib = nullptr;
     if (dlinfo(h, RTLD_DI_LINKMAP, &lib) != 0)
         return;
-    auto in_lib = [&](const Function &f) {
-        Dl_info info;
-        link_map *in = nullptr;
-        return dladdr1(f.fn, &info, reinterpret_cast<void **>(&in), RTLD_DL_LINKMAP) && in == lib;
-    };
     // The bound ones: a snapshot, as a bind installs closures holding
     // functions_mutex under the loader's lock, which dladdr1 takes. why for
     // the process's life, as the Functions.
@@ -718,45 +783,26 @@ void linkpy_uq_refuse(void *h, const char *why)
             bound = functions;
         }
         for (Function *f : bound)
-            if (kept && in_lib(*f))
+            if (kept && in_lib(*f, lib))
                 __atomic_store_n(&f->refused, kept, __ATOMIC_RELEASE);
     }
     catch (const std::bad_alloc &)
     {
     }
-    // Each under its own lock only, which a bind holds while it takes the
-    // loader's (Deferred); deferred_mutex just to step through the list,
-    // which only grows.
-    std::list<Deferred>::iterator d;
-    {
-        std::lock_guard lock(deferred_mutex);
-        d = deferred.begin();
-    }
-    for (;;)
-    {
+    each_deferred([&](Deferred &d) {
+        if (d.state == Deferred::Pending && d.n > 0 && in_lib(d.fs[0], lib))
         {
-            std::lock_guard lock(deferred_mutex);
-            if (d == deferred.end())
-                return;
-        }
-        {
-            std::lock_guard lock(d->m);
-            if (d->state == Deferred::Pending && d->n > 0 && in_lib(d->fs[0]))
+            d.state = Deferred::Failed;
+            d.refused = true;
+            try
             {
-                d->state = Deferred::Failed;
-                d->refused = true;
-                try
-                {
-                    d->what = why ? why : "";
-                }
-                catch (...)
-                {
-                }
+                d.what = why ? why : "";
+            }
+            catch (...)
+            {
             }
         }
-        std::lock_guard lock(deferred_mutex);
-        ++d;
-    }
+    });
 }
 
 Function *const *linkpy_uq_functions(size_t *n)
