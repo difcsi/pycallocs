@@ -550,8 +550,10 @@ static bool is_init_lib(const char *name)
 }
 
 // A regular file's contents, mapped read-only for the ELF readers below:
-// open/mmap and nothing that throws (glibc bug 30515: an exception during a
-// start-up load aborts, caught or not). Empty when there is no such file.
+// open/mmap, and no parser that throws (glibc bug 30515: an exception during
+// a start-up load aborts, caught or not). Only std::bad_alloc, out of memory,
+// can still be thrown here and below, from the strings, vectors and maps, as
+// it could from the std::filesystem code before. Empty when there is no such file.
 struct MappedFile
 {
     const unsigned char *p = nullptr;
