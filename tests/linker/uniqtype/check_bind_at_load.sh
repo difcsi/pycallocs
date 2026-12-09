@@ -18,9 +18,12 @@ echo "exit status: $status"
 [ "$status" -ne 0 ] && [ "$status" -ne 1 ] || exit 1
 grep -q '^bind_pending: 1: linkpy: ERROR: badunion\.takes_union: parameter 1: union Number' "$out" || exit 1
 grep -q '^ok$' "$out" || { echo "the dlopen or bind_pending failed"; exit 1; }
-warnings=$(grep -c '^linkpy: WARNING: liballocs has no type for libinit\.so yet; binding at the first call' "$err")
+warnings=$(grep -c '^linkpy: WARNING: libinit\.so: binding at the first call, not at load: ' "$err")
 if [ "$mode" = at_load ] && [ "$warnings" -ne 0 ]; then echo "deferred, not bound at load"; exit 1; fi
 if [ "$mode" = lazy ] && [ "$warnings" -ne 1 ]; then echo "$warnings fallback warnings, not 1"; exit 1; fi
+if [ "$mode" = lazy ] && ! grep -q 'not at load: LINKPY_UQ_FORCE_LAZY=1 forces the lazy fallback' "$err"; then
+    echo "the warning does not name LINKPY_UQ_FORCE_LAZY"; exit 1
+fi
 grep -q '^linkpy: ERROR: badunion\.takes_union: parameter 1: union Number' "$err" || exit 1
 if grep -q 'Result' "$out"; then echo "main got a result"; exit 1; fi
 [ "$mode" = at_load ] && echo "bound at load" || echo "bound lazily"

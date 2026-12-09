@@ -108,7 +108,7 @@ linkpy_uq_stublib(python_uq_lazy_race_other OUTPUT "${_uq_dir}/libother.so" EXT 
 add_dependencies(python_uq_lazy_race_main python_uq_lazy_race_other)
 # A deadlock shows as a timeout.
 set_tests_properties(python_uq_lazy_race PROPERTIES TIMEOUT 60
-    PASS_REGULAR_EXPRESSION "(^|\n)ok\n" FAIL_REGULAR_EXPRESSION "linkpy: WARNING: liballocs has no type"
+    PASS_REGULAR_EXPRESSION "(^|\n)ok\n" FAIL_REGULAR_EXPRESSION "binding at the first call"
     RESOURCE_LOCK uq_lazy_race)
 # The same through the lazy fallback (LINKPY_UQ_FORCE_LAZY=1), which warns
 # once per library: the first calls bind libinit.so while libother.so's
@@ -117,7 +117,7 @@ add_test(NAME python_uq_lazy_race_lazy COMMAND python_uq_lazy_race_main)
 set_tests_properties(python_uq_lazy_race_lazy PROPERTIES TIMEOUT 60 RESOURCE_LOCK uq_lazy_race
     WORKING_DIRECTORY "${_uq_dir}"
     ENVIRONMENT "${LINKPY_UQ_ENV};META_BASE=${_uq_dir}/meta;LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache-uq;LINKPY_UQ_FORCE_LAZY=1"
-    PASS_REGULAR_EXPRESSION "linkpy: WARNING: liballocs has no type for libinit\\.so.*linkpy: WARNING: liballocs has no type for libother\\.so.*(^|\n)ok\n")
+    PASS_REGULAR_EXPRESSION "linkpy: WARNING: libinit\\.so: binding at the first call, not at load: LINKPY_UQ_FORCE_LAZY=1 .*linkpy: WARNING: libother\\.so: binding at the first call.*(^|\n)ok\n")
 
 # bind_race: linkpy_uq_bind_pending and linkpy_uq_refuse called over and
 # over on two threads while main dlopen()s a stub library, which binds in its

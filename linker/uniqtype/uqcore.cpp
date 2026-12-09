@@ -532,10 +532,11 @@ bool defer(Function *fs, std::size_t n, LazyBind bind)
     if (n > 0)
     {
         std::string lib = lib_name(fs[0]);
-        std::fprintf(stderr, "linkpy: WARNING: liballocs has no type for %s yet; binding at the first call "
-                     "(it hears of the library only once dlopen returns: a liballocs that types a dlopen()ed "
-                     "library before its constructors run binds it at load)\n",
-                     lib.empty() ? "a stub library" : lib.c_str());
+        std::fprintf(stderr, "linkpy: WARNING: %s: binding at the first call, not at load: %s\n",
+                     lib.empty() ? "a stub library" : lib.c_str(),
+                     force_lazy() ? "LINKPY_UQ_FORCE_LAZY=1 forces the lazy fallback; unset it to bind at load"
+                                  : "liballocs had no type for it when its constructor ran; a liballocs that "
+                                    "types a dlopen()ed library before its constructors run binds it at load");
     }
     return add_deferred(fs, n, bind) != nullptr;
 }

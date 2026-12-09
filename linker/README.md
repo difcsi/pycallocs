@@ -604,8 +604,10 @@ JIT path's code and cache, unless `LINKPY_CHECK=0`.
   into the library aborts with that text.
 - **No type yet.** When liballocs has no type for a library when its
   constructor runs, the library is bound at its first call instead, with one
-  warning per library: `linkpy: WARNING: liballocs has no type for <lib> yet;
-  binding at the first call ...`. A host's `linkpy.load` still binds it, and
+  warning per library: `linkpy: WARNING: <lib>: binding at the first call, not
+  at load: liballocs had no type for it when its constructor ran; ...`.
+  `LINKPY_UQ_FORCE_LAZY=1` forces this path for every `dlopen()`ed library,
+  and its warning says so. A host's `linkpy.load` still binds it, and
   raises a refusal, before it returns. In a C program the refusal comes at the
   first call.
 
