@@ -21,9 +21,9 @@ printf 'local M = {}\nfunction M.multiply(a, b) return a * b end\nreturn M\n' > 
 ln -s "$PWD/libinit.so" "$work/libinit.so"
 export LINKPY_CACHE_DIR=$cache
 if [ "$mode" = refused ]; then
-    refusing="refusing to bind"
+    refusing="refusing to load"
 else
-    refusing="refusing to call into"
+    refusing="refusing to load"
 fi
 run() {
     status=0

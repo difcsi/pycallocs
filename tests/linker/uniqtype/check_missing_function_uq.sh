@@ -25,10 +25,10 @@ grep '^linkpy' "$work/err" || true
 echo "exit status: $status"
 if [ "$mode" = refused ]; then
     [ "$status" -eq 1 ]
-    refusing="refusing to bind"
+    refusing="refusing to load"
 else
     [ "$status" -ne 0 ] && [ "$status" -ne 1 ]
-    refusing="refusing to call into"
+    refusing="refusing to load"
 fi
 grep -q '^linkpy: ERROR: mytest\.divide: module mytest has no function divide$' "$work/err"
 grep -q "^linkpy: ERROR: $refusing libinit\.so: 1 of " "$work/err"
@@ -41,4 +41,4 @@ status=0
 (cd "$work" && LINKPY_PYTHON=/nonexistent/python "$main") > "$work/out" 2> "$work/err" || status=$?
 grep '^linkpy' "$work/err" || true
 [ "$status" -eq 1 ]
-grep -q '^linkpy: ERROR: refusing to bind libinit\.so: the check .* did not finish' "$work/err"
+grep -q '^linkpy: ERROR: refusing to load libinit\.so: the check .* did not finish' "$work/err"

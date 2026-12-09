@@ -27,12 +27,12 @@ int main(int argc, char **argv)
     printf("bind_pending: %d:\n%s\n", r, r ? buf : "");
     if (unfinished)
     {
-        if (r != 1 || !strstr(buf, "linkpy: ERROR: refusing to call into libinit.so: "
+        if (r != 1 || !strstr(buf, "linkpy: ERROR: refusing to load libinit.so: "
                                    "the check of its Python functions did not finish ("))
             return 1;
     }
     else if (r != 1 || !strstr(buf, "linkpy: ERROR: gone.absent: module gone has no function absent\n")
-        || !strstr(buf, "linkpy: ERROR: refusing to call into libinit.so: 1 of 2 "))
+        || !strstr(buf, "linkpy: ERROR: refusing to load libinit.so: 1 of 2 "))
         return 1;
     // The interpreter's own stderr comes first when the check did not finish.
     for (const char *line = buf; line && !unfinished;

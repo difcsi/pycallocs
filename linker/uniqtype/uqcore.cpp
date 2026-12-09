@@ -508,7 +508,7 @@ Deferred *add_deferred(Function *fs, std::size_t n, LazyBind bind, Deferred *don
 
 } // namespace
 
-bool run_bind(Deferred &d);
+bool run_bind(Deferred &d, const char *refusing);
 
 bool bind_now(Function *fs, std::size_t n, LazyBind bind)
 {
@@ -523,7 +523,7 @@ bool bind_now(Function *fs, std::size_t n, LazyBind bind)
     done.fs = fs;
     done.n = n;
     done.bind = bind;
-    run_bind(done);
+    run_bind(done, "load");
     return add_deferred(fs, n, bind, &done) != nullptr;
 }
 
@@ -542,14 +542,14 @@ bool defer(Function *fs, std::size_t n, LazyBind bind)
 }
 
 // Under d.m. Whether this call is the one that failed.
-bool run_bind(Deferred &d)
+bool run_bind(Deferred &d, const char *refusing)
 {
     if (d.state != Deferred::Pending)
         return false;
     bool threw = true;
     try
     {
-        d.what = d.bind(d.fs, d.n, d.bad);
+        d.what = d.bind(d.fs, d.n, d.bad, refusing);
         threw = false;
     }
     catch (const std::bad_alloc &)
@@ -593,7 +593,7 @@ extern "C" __attribute__((visibility("hidden"))) void *linkpy_uq_lazy_bind(void 
         std::abort();
     }
     std::lock_guard lock(found->m);
-    run_bind(*found);
+    run_bind(*found, "call into");
     if (found->state == Deferred::Failed && found->report)
     {
         std::fputs(found->what.c_str(), stderr);
@@ -749,7 +749,7 @@ int linkpy_uq_bind_pending(char *buf, size_t n)
     for (Deferred *d : all)
     {
         std::lock_guard lock(d->m);
-        run_bind(*d);
+        run_bind(*d, "load");
         // The first is the one reported; the others are dropped, as a host
         // refuses on the first.
         if (std::exchange(d->unreported, false) && !failed)
@@ -775,7 +775,7 @@ int linkpy_uq_bind_pending_for(void *h, char *buf, size_t n)
         // A host's own refusal (linkpy_uq_refuse) is the host's to report.
         if (d.refused)
             return;
-        run_bind(d);
+        run_bind(d, "load");
         if (d.state == Deferred::Failed)
         {
             d.unreported = false;

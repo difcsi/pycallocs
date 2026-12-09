@@ -285,9 +285,9 @@ void add_lib_dir(const Function &f)
 // The link-time check of fs' Lua functions, unless LINKPY_CHECK=0, as the
 // auditor runs it (in a state of its own, searching the library's directory
 // last): "" or check_failure's report, whose closing line says what is
-// refused: "bind" (at load) or "call into" (a deferred library, by then
-// loaded). A host that makes its modules reachable only after loading the
-// library turns it off.
+// refused: "load", or "call into" (a deferred library's first call). A
+// host that makes its modules reachable only after loading the library
+// turns it off.
 std::string check_library(const Function *fs, std::size_t n, const char *refused)
 {
     const char *env = linkpy_getenv("LINKPY_CHECK");
@@ -304,17 +304,18 @@ std::string check_library(const Function *fs, std::size_t n, const char *refused
                                           + (lib.empty() ? "its stub library" : lib));
 }
 
-// A deferred library's bind (linkpy_uq_bind_pending's or its first call's):
-// as linkpy_uq_bind's, but what failed is handed back, as the load can no
-// longer be refused; a failed check as its report (bad = n). Its directory
+// A dlopen()ed library's bind (bind_now's in its constructor, or a deferred
+// one's at linkpy_uq_bind_pending or its first call): as linkpy_uq_bind's,
+// but what failed is handed back, as the constructor may not exit inside a
+// dlopen; a failed check as its report (bad = n), "refusing to <refusing>". Its directory
 // is found here too: under dlopen, librunt's dladdr aborts when it is the
 // process's first.
-std::string bind_lazily(Function *fs, std::size_t n, std::size_t &bad)
+std::string bind_lazily(Function *fs, std::size_t n, std::size_t &bad, const char *refusing)
 {
     for (bad = 0; bad < n; ++bad)
         if (std::string e = resolve(fs[bad]); !e.empty() || !(e = check_stub(fs[bad])).empty())
             return e;
-    if (std::string report = check_library(fs, n, "call into"); !report.empty())
+    if (std::string report = check_library(fs, n, refusing); !report.empty())
         return report;
     for (bad = 0; bad < n; ++bad)
         if (!install_closure(fs[bad], handler))
@@ -383,7 +384,7 @@ extern "C" LINKPY_UQ_API void linkpy_uq_bind(const struct linkpy_uq_fn *fns, int
         }
         else
         {
-            if (std::string report = check_library(funcs, n, "bind"); !report.empty())
+            if (std::string report = check_library(funcs, n, "load"); !report.empty())
             {
                 std::fputs(report.c_str(), stderr);
                 std::exit(1);

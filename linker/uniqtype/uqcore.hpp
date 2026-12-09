@@ -97,14 +97,16 @@ bool in_dlopen();
 // path on a liballocs that types every library at load. Read once.
 bool force_lazy();
 
-// A dlopen()ed stub library is bound by bind(fs, n, bad), once, under the
-// library's own lock. bind returns "" with every slot filled, or what failed
-// for fs[bad], or with bad = n a report of whole lines naming what failed
-// itself (the link-time check's), without aborting. A failure is kept for
+// A dlopen()ed stub library is bound by bind(fs, n, bad, refusing), once,
+// under the library's own lock. bind returns "" with every slot filled, or
+// what failed for fs[bad], or with bad = n a report of whole lines naming
+// what failed itself (the link-time check's, whose closing line says
+// "refusing to <refusing> <library>": "load" when the bind is the load's,
+// "call into" when a first call makes it), without aborting. A failure is kept for
 // linkpy_uq_bind_pending to report, and fs' slots stay on the lazy thunks the
 // init file put there, so a call through them fails, as a refused load would
 // have. fs must outlive the process's calls. Both false if out of memory.
-using LazyBind = std::string (*)(Function *fs, std::size_t n, std::size_t &bad);
+using LazyBind = std::string (*)(Function *fs, std::size_t n, std::size_t &bad, const char *refusing);
 // liballocs has typed the library (it hears of a dlopen()ed one before its
 // constructors run): bind now.
 bool bind_now(Function *fs, std::size_t n, LazyBind bind);
