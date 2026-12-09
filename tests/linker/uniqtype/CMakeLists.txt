@@ -53,11 +53,14 @@ set_target_properties(uq_core_main PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_options(uq_core_main PRIVATE -pie)
 target_link_libraries(uq_core_main PRIVATE
     "${_uq_dir}/libfns.so" linkpy_uq_core "${LINKPY_LIBALLOCS_DIR}/lib/liballocs.so")
+target_include_directories(uq_core_main PRIVATE ${LINKPY_UQ_INCLUDE_DIRS})
 add_test(NAME uq_core COMMAND $<TARGET_FILE:uq_core_main>)
 set_tests_properties(uq_core PROPERTIES
     WORKING_DIRECTORY "${_uq_dir}"
     ENVIRONMENT "${LINKPY_UQ_ENV};META_BASE=${_uq_dir}/meta"
-    PASS_REGULAR_EXPRESSION "(^|\n)ok\n")
+    PASS_REGULAR_EXPRESSION "(^|\n)ok\n"
+    # The variadic fallback's: a -meta.so from before is_va was set.
+    FAIL_REGULAR_EXPRESSION "variadic only by name")
 add_test(NAME uq_core_visibility
     COMMAND sh "${_uq_src}/visibility.sh" $<TARGET_FILE:linkpy_uq_core> $<TARGET_FILE:linkpy_uq_ffitypes>
                $<TARGET_FILE:linkpy_uq_conv_py>)

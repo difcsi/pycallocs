@@ -55,27 +55,26 @@ bool is_char(const struct uniqtype *u)
         && (u->un.base.enc == DW_ATE_signed_char || u->un.base.enc == DW_ATE_unsigned_char);
 }
 
-// liballocstool writes is_va as 0 (uniqtypes.cpp: "FIXME"), but its symbol
-// name still says so: "..._FUN_FROM_<args>__VA___FUN_TO_<ret>". The last
-// __FUN_TO_ is f's own unless its return type is a function pointer, which
-// resolve has refused before asking. Without the name the function is
-// admitted, with a warning: a variadic one would get a closure that reads
-// only its fixed arguments.
+// liballocstool sets is_va from the DWARF's unspecified parameters. An
+// older one wrote 0, but the symbol name still says so:
+// "..._FUN_FROM_<args>__VA___FUN_TO_<ret>". The last __FUN_TO_ is f's own
+// unless its return type is a function pointer, which resolve has refused
+// before asking.
 bool is_variadic(const Function &fn, const struct uniqtype *f)
 {
     if (f->un.subprogram.is_va)
         return true;
     const char *sym = __liballocs_uniqtype_symbol_name ? __liballocs_uniqtype_symbol_name(f) : nullptr;
     if (!sym)
-    {
-        std::fprintf(stderr, "linkpy: WARNING: %s.%s: dladdr gave no symbol for its liballocs type, "
-                     "so it is not checked for being variadic (liballocstool does not set is_va); "
-                     "its -meta.so's symbols are needed\n", fn.module, fn.name);
         return false;
-    }
     std::string_view s(sym);
     std::size_t to = s.rfind("__FUN_TO_");
-    return to != s.npos && s.substr(0, to).ends_with("__VA_");
+    if (to == s.npos || !s.substr(0, to).ends_with("__VA_"))
+        return false;
+    std::fprintf(stderr, "linkpy: WARNING: %s.%s: its liballocs type says variadic only by name, "
+                 "not by is_va: its -meta.so is from a liballocs older than the is_va fix; rebuild "
+                 "the stub library with the current liballocs\n", fn.module, fn.name);
+    return true;
 }
 
 bool int_size(unsigned size) { return size == 1 || size == 2 || size == 4 || size == 8; }

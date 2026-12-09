@@ -7,6 +7,7 @@
 #include <cstring>
 #include <string>
 
+#include <uniqtype.h>
 #include "uqcore.hpp"
 
 using namespace linkpy::uq;
@@ -82,6 +83,8 @@ int main()
     CHECK(has(e = resolve(f_name), "pointer"));
     std::fprintf(stderr, "name: %s\n", e.c_str());
     CHECK(has(e = resolve(f_vsum), "variadic"));
+    // By the flag, not the name: liballocstool sets it.
+    CHECK(f_vsum.type && f_vsum.type->un.subprogram.is_va);
     std::fprintf(stderr, "vsum: %s\n", e.c_str());
 
     Function f_bf = fn("takes_bf", (void *) takes_bf, 7), f_f2 = fn("sum_f2", (void *) sum_f2, 8),
