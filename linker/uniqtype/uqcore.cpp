@@ -362,7 +362,9 @@ bool install_closure(Function &f, Handler h)
             return false;
         }
     }
-    *f.slot = code;
+    // Published: another thread may jump through the slot as it changes,
+    // and must see the closure written before its address.
+    __atomic_store_n(f.slot, code, __ATOMIC_RELEASE);
     return true;
 }
 
@@ -468,7 +470,7 @@ extern "C" __attribute__((visibility("hidden"))) void *linkpy_uq_lazy_bind(void 
     run_bind(*found);
     if (found->state == Deferred::Failed)
         fail(found->fs[found->bad], found->what);
-    return *slot;
+    return __atomic_load_n(slot, __ATOMIC_ACQUIRE);
 }
 
 // The lazy thunks' target. The caller's argument registers are saved around
