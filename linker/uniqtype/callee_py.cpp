@@ -329,7 +329,7 @@ std::string check_library(const Function *fs, std::size_t n)
 std::string bind_lazily(Function *fs, std::size_t n, std::size_t &bad)
 {
     for (bad = 0; bad < n; ++bad)
-        if (std::string e = resolve(fs[bad]); !e.empty())
+        if (std::string e = resolve(fs[bad]); !e.empty() || !(e = check_stub(fs[bad])).empty())
             return e;
     if (std::string report = check_library(fs, n); !report.empty())
         return report;
@@ -377,6 +377,8 @@ extern "C" LINKPY_UQ_API void linkpy_uq_bind(const struct linkpy_uq_fn *fns, int
             // Untyped under a live liballocs: dlopen() is loading this
             // library and liballocs hears of it when that returns.
             later = !funcs[i].type && liballocs_live();
+            if (e.empty())
+                e = check_stub(funcs[i]);
             if (!e.empty() && !later)
                 bind_failed(module, name, e.c_str());
         }

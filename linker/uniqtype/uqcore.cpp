@@ -1,6 +1,7 @@
 #include "uqcore.hpp"
 #include <algorithm>
 #include <climits>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -323,6 +324,19 @@ std::string resolve(Function &f)
         return "libffi cannot describe this call (ffi_prep_cif failed)";
     }
     return "";
+}
+
+std::string check_stub(const Function &f)
+{
+    static const unsigned char endbr64[] = {0xf3, 0x0f, 0x1e, 0xfa};
+    const auto *p = static_cast<const unsigned char *>(f.fn);
+    if (!std::memcmp(p, endbr64, sizeof endbr64))
+        p += sizeof endbr64;
+    std::int32_t rel;
+    std::memcpy(&rel, p + 2, sizeof rel);
+    if (p[0] == 0xff && p[1] == 0x25 && p + 6 + rel == reinterpret_cast<const unsigned char *>(f.slot))
+        return "";
+    return "stub is not a plain jump through its slot (compiler changed its code?)";
 }
 
 std::string cross_reject(const Function &f, bool cross_byref)

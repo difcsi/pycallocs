@@ -40,3 +40,11 @@ int vsum(int n, ...)
     va_end(ap);
     return sum;
 }
+
+/* A stub as pystubgen --uniqtype writes one: a plain jump through its slot. */
+__attribute__((visibility("hidden"))) void *stub_slot;
+void **stub_slot_addr(void) { return &stub_slot; }
+__attribute__((naked, optimize("O1"))) int stub_add(int a, int b)
+{
+    __asm__ volatile("jmp *stub_slot(%rip)");
+}

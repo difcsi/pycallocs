@@ -30,13 +30,15 @@ struct tag;
 int takes_bf(struct bf);
 float sum_f2(struct f2);
 int tag0(struct tag);
+int stub_add(int, int);
+void **stub_slot_addr(void);
 }
 
 static int failures;
 #define CHECK(c) \
     do { if (!(c)) { std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #c); ++failures; } } while (0)
 
-static void *slots[12];
+static void *slots[13];
 
 static Function fn(const char *n, void *f, int i)
 {
@@ -112,6 +114,15 @@ int main()
     CHECK((e = resolve(f_ufirst)) == "" && f_ufirst.params.size() == 1
           && f_ufirst.params[0]->kind == Kind::Pointer);
     CHECK(cross_reject(f_add, false) == "");
+
+    // A stub is a jump through its own slot; anything else is refused.
+    Function f_stub = fn("stub_add", (void *) stub_add, 12);
+    CHECK(has(e = check_stub(f_stub), "stub is not a plain jump through its slot"));
+    std::fprintf(stderr, "stub_add, another slot: %s\n", e.c_str());
+    f_stub.slot = stub_slot_addr();
+    CHECK((e = check_stub(f_stub)) == "");
+    CHECK(has(e = check_stub(f_add), "stub is not a plain jump through its slot"));
+    std::fprintf(stderr, "add: %s\n", e.c_str());
 
     // Again: the first call's ffi_types are freed, the result is the same.
     CHECK((e = resolve(f_norm1)) == "" && f_norm1.params.size() == 1 && f_norm1.ret_ffi

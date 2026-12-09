@@ -57,6 +57,11 @@ struct Function
 // Called again, it frees the ffi_types of the first call, so never after
 // install_closure: the closure's cif points at them.
 std::string resolve(Function &f);
+// Whether f.fn is a stub as pystubgen --uniqtype writes it: an optional
+// endbr64, then jmp *rel32(%rip) through f.slot. Its naked function with
+// optimize("O1") is the compiler's to lay out, and a prologue or another jump
+// would bypass the closure. "" or the error text.
+std::string check_stub(const Function &f);
 // What a cross-language call adds: a Pointer param needs cross_byref. "" or
 // the error text, which names the function itself (the auditor's wording).
 std::string cross_reject(const Function &f, bool cross_byref);
