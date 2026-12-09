@@ -203,6 +203,15 @@ _add_linkpy_uq_twin(python_uq_reject_pointer_member NAME python_uq_reject_pointe
     INCLUDE_DIR "${_uq_src}/include" HEADERS ${_uq_headers}
     REFUSED "linkpy: ERROR: ptrs\\.deref: .*pointer member p of struct holder")
 
+# reject_nested_pointer_member: the same, one struct down: the nested
+# struct's refusal names the member that holds it.
+set(_uq_src "${CMAKE_CURRENT_SOURCE_DIR}/reject_nested_pointer_member")
+file(GLOB _uq_headers CONFIGURE_DEPENDS "${_uq_src}/include/*.py.h")
+_add_linkpy_uq_twin(python_uq_reject_nested_pointer_member NAME python_uq_reject_nested_pointer_member EXT py
+    FIXTURE "${_uq_src}" WORK_DIR "${CMAKE_CURRENT_BINARY_DIR}/reject_nested_pointer_member"
+    INCLUDE_DIR "${_uq_src}/include" HEADERS ${_uq_headers}
+    REFUSED "linkpy: ERROR: ptrs\\.deref_outer: .*pointer member p of struct holder \\(member h of struct outer\\)")
+
 # raise: a Python function that raises, and results that do not convert (not
 # an int, past the 64-bit range, negative for an unsigned), called from C:
 # each prints its traceback and aborts, naming the function. lua_uq_raise is
