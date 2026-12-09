@@ -136,7 +136,7 @@ Opened open(const char *path, const char *lang, const char *Lang, Abi &abi, Modu
     if (!h)
     {
         text = std::string("linkpy: ERROR: cannot load ") + path + ": " + dlerror_text();
-        return Opened::Refused;
+        return Opened::NotLoaded;
     }
     if (!dlsym(h, "linkpy_uniqtype_mode"))
         return Opened::NotUniqtype;

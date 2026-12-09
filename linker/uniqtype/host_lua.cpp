@@ -199,15 +199,15 @@ int push_text(lua_State *L)
 
 // register(path): binds the uniqtype-mode stub library at path and returns
 // { modname = table, ... }, each table in package.loaded too; nil if it is
-// not one, for linkpy.lua to load as a linkstub. An error when the library
-// or any of its functions is refused, with every line already
-// "linkpy: ...".
+// not one, for linkpy.lua to load as a linkstub; false and why if it does
+// not load, which a later register may. An error when the library or any of
+// its functions is refused, with every line already "linkpy: ...".
 int register_lib(lua_State *L)
 {
     luaL_checkstring(L, 1);
     lua_settop(L, 1);
-    luaL_checkstack(L, 2, nullptr);
-    enum { Return, Raise, OutOfMemory } outcome = Raise;
+    luaL_checkstack(L, 3, nullptr);
+    enum { Return, NotLoaded, Raise, OutOfMemory } outcome = Raise;
     {
         const char *path = lua_tostring(L, 1);
         std::string text;
@@ -220,6 +220,9 @@ int register_lib(lua_State *L)
             case host::Opened::NotUniqtype:
                 lua_pushnil(L);
                 outcome = Return;
+                break;
+            case host::Opened::NotLoaded:
+                outcome = NotLoaded;
                 break;
             case host::Opened::Refused:
                 break;
@@ -249,14 +252,20 @@ int register_lib(lua_State *L)
         {
             outcome = OutOfMemory;
         }
-        // Refused: the text, or Lua's out-of-memory error making it.
-        if (outcome == Raise && !text.empty())
+        if (outcome == NotLoaded)
+            lua_pushboolean(L, 0);
+        // Refused or not loaded: the text, or Lua's out-of-memory error
+        // making it, which a NotLoaded raises.
+        if ((outcome == Raise || outcome == NotLoaded) && !text.empty())
         {
             lua_pushcfunction(L, push_text);
             lua_pushlightuserdata(L, &text);
-            lua_pcall(L, 1, 1, 0);
+            if (lua_pcall(L, 1, 1, 0) != LUA_OK)
+                outcome = Raise;
         }
     }
+    if (outcome == NotLoaded)
+        return 2;
     if (outcome == OutOfMemory)
         return luaL_error(L, "linkpy: out of memory");
     if (outcome == Raise)

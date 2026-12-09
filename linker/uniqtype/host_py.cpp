@@ -157,8 +157,9 @@ PyObject *add_modules(const host::Modules &mods, const Abi *abi)
 
 // register(path): binds the uniqtype-mode stub library at path, makes its
 // modules, and returns their names; None if it is not one, for linkpy.py to
-// load as a linkstub. ImportError when the library or any of its functions
-// is refused, with every line already "linkpy: ...".
+// load as a linkstub. OSError when it does not load, ImportError when the
+// library or any of its functions is refused, with every line already
+// "linkpy: ...".
 PyObject *register_lib(PyObject *, PyObject *arg)
 {
     const char *path = PyUnicode_AsUTF8(arg);
@@ -173,6 +174,10 @@ PyObject *register_lib(PyObject *, PyObject *arg)
         {
         case host::Opened::NotUniqtype:
             Py_RETURN_NONE;
+        // As ctypes' load of a linkstub would fail.
+        case host::Opened::NotLoaded:
+            PyErr_SetString(PyExc_OSError, text.c_str());
+            return nullptr;
         case host::Opened::Refused:
             return import_error(text);
         case host::Opened::Library:

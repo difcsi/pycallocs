@@ -34,7 +34,8 @@ def _register_uniqtype(path):
     is not a uniqtype-mode library or _linkpy_uq is not on the path. It opens
     the library RTLD_LOCAL and makes it global only once it accepted it, so a
     refused one exports nothing over this interpreter. A _linkpy_uq that is
-    there but does not import raises."""
+    there but does not import raises, as does a library that does not load
+    (OSError, not kept: it may load later)."""
     try:
         import _linkpy_uq
     except ImportError as e:

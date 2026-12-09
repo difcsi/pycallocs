@@ -27,7 +27,7 @@ struct Abi
 // Each module's name and functions, in the order hostgen gives them.
 using Modules = std::vector<std::pair<std::string, std::vector<Function *>>>;
 
-enum class Opened { Library, NotUniqtype, Refused };
+enum class Opened { Library, NotUniqtype, NotLoaded, Refused };
 
 // Opens the library at path for a host of language lang ("python", "lua"),
 // whose name in texts is Lang ("Python", "Lua"). It is RTLD_LOCAL until it is
@@ -35,7 +35,8 @@ enum class Opened { Library, NotUniqtype, Refused };
 // above all, must not export its symbols over the host's. Never closed: the
 // closures and their Functions are the process's. Library: it is global and
 // bound, abi and mods filled. NotUniqtype: it does not define
-// linkpy_uniqtype_mode. Refused: text is why, every line "linkpy: ...", and a
+// linkpy_uniqtype_mode. NotLoaded: dlopen failed, text says why, and a later
+// open may succeed, so it is no refusal to keep. Refused: text is why, every line "linkpy: ...", and a
 // call from C into the library fails too (its bind's failure, or
 // linkpy_uq_refuse).
 Opened open(const char *path, const char *lang, const char *Lang, Abi &abi, Modules &mods,
