@@ -1,3 +1,4 @@
+#include <cerrno>
 #include <unistd.h>
 #include <string.h>
 #include <sys/wait.h>
@@ -327,8 +328,11 @@ int run_build_command(const std::string &workdir, const std::string &build, bool
         _exit(127);
     }
     int status = 0;
-    if (waitpid(pid, &status, 0) < 0)
-        return -1;
+    // A signal to the host (Alaska's barrier sends SIGUSR2) interrupts the
+    // wait, not the build: wait again.
+    while (waitpid(pid, &status, 0) < 0)
+        if (errno != EINTR)
+            return -1;
     return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
