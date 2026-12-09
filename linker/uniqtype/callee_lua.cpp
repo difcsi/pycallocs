@@ -161,12 +161,14 @@ int call(lua_State *L)
         return 0;
     }
     c.what = "cannot pass argument";
+    // Set first: a Lua error in to_lua (out of memory) leaves it naming i.
     for (std::size_t i = 0; i < n; ++i)
+    {
+        c.bad_arg = static_cast<unsigned>(i + 1);
         if (!lua::to_lua(L, *f.params[i], c.args[i], c.err))
-        {
-            c.bad_arg = static_cast<unsigned>(i + 1);
             return 0;
-        }
+    }
+    c.bad_arg = 0;
     c.what = "the call failed";
     const bool is_void = f.ret->kind == Kind::Void;
     lua_call(L, static_cast<int>(n), is_void ? 0 : 1);
