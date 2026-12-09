@@ -415,7 +415,8 @@ struct Deferred
     std::mutex m;
     enum { Pending, Bound, Failed } state = Pending;
     std::size_t bad = 0;
-    std::string what; // Failed: fs[bad]'s error, or with bad = n a report
+    std::string what; // Failed: fs[bad]'s error, or a report
+    bool report = false;
 };
 std::mutex deferred_mutex;
 std::list<Deferred> deferred;
@@ -444,9 +445,11 @@ bool run_bind(Deferred &d)
 {
     if (d.state != Deferred::Pending)
         return false;
+    bool threw = true;
     try
     {
         d.what = d.bind(d.fs, d.n, d.bad);
+        threw = false;
     }
     catch (const std::bad_alloc &)
     {
@@ -456,7 +459,9 @@ bool run_bind(Deferred &d)
     {
         d.what = "unexpected C++ exception while binding";
     }
-    if (d.bad > d.n || (d.bad == d.n && d.what.empty()))
+    // A throw is a function's error whatever bad was left at.
+    d.report = !threw && d.bad == d.n && !d.what.empty();
+    if (d.bad >= d.n)
         d.bad = 0;
     d.state = d.what.empty() ? Deferred::Bound : Deferred::Failed;
     return d.state == Deferred::Failed;
@@ -483,7 +488,7 @@ extern "C" __attribute__((visibility("hidden"))) void *linkpy_uq_lazy_bind(void 
     }
     std::lock_guard lock(found->m);
     run_bind(*found);
-    if (found->state == Deferred::Failed && found->bad == found->n)
+    if (found->state == Deferred::Failed && found->report)
     {
         std::fputs(found->what.c_str(), stderr);
         std::abort();
@@ -588,7 +593,7 @@ int linkpy_uq_bind_pending(char *buf, size_t n)
         if (run_bind(*d) && !failed)
         {
             failed = 1;
-            if (n && d->bad == d->n)
+            if (n && d->report)
                 std::snprintf(buf, n, "%.*s", static_cast<int>(d->what.find_last_not_of('\n') + 1),
                               d->what.c_str());
             else if (n)
