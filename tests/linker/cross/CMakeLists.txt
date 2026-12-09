@@ -7,6 +7,24 @@ add_linkpy_cross_test(py_calls_lua_divide HOST python CALLEE lua UNIQTYPE)
 add_linkpy_cross_test(py_calls_lua_point HOST python CALLEE lua PRELINK UNIQTYPE)
 add_linkpy_cross_test(lua_calls_py_divide HOST lua CALLEE python UNIQTYPE)
 add_linkpy_cross_test(lua_calls_py_point HOST lua CALLEE python PRELINK UNIQTYPE)
+# The uniqtype twins' hosts given arguments that do not convert: an error
+# each, and the next call works.
+if(LINKPY_UNIQTYPE)
+    set(_uq_arg_regex "refused: [^\n]*expected [^\n]*\nrefused: [^\n]*expected [^\n]*\nrefused: [^\n]*shapes\\.make_point expects 2 argument\\(s\\)\n.*then 7\n")
+    foreach(_route py_calls_lua_point lua_calls_py_point)
+        get_test_property(cross_${_route}_uniqtype ENVIRONMENT _uq_env)
+        get_test_property(cross_${_route}_uniqtype WORKING_DIRECTORY _uq_dir)
+        if(_route STREQUAL py_calls_lua_point)
+            set(_uq_cmd "${PYTHON}" "${LINKPY_TESTS_DIR}/uniqtype/host_arg_error/app.py")
+        else()
+            set(_uq_cmd "${LINKPY_LUA_INTERP}" "${LINKPY_TESTS_DIR}/uniqtype/host_arg_error/app.lua")
+        endif()
+        add_test(NAME cross_${_route}_arg_error COMMAND ${_uq_cmd})
+        set_tests_properties(cross_${_route}_arg_error PROPERTIES
+            WORKING_DIRECTORY "${_uq_dir}" ENVIRONMENT "${_uq_env}"
+            PASS_REGULAR_EXPRESSION "${_uq_arg_regex}")
+    endforeach()
+endif()
 
 # A Lua error in the callee is a RuntimeError in the Python host, and the
 # module takes the next call.
