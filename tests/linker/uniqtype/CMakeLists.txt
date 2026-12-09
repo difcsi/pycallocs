@@ -230,6 +230,21 @@ set_tests_properties(python_uq_py_host_py PROPERTIES
     ENVIRONMENT "${LINKPY_UQ_ENV};META_BASE=${_uq_dir}/meta;LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache-uq;PYTHONPATH=${LINKPY_ROOT}/cpython:${LINKPY_UQ_PYTHON_DIR}"
     PASS_REGULAR_EXPRESSION "ImportError: linkpy: ERROR: [^\n]*libinit\\.so: the host language matches the callee language \\(python\\). a same-language stub library would alias two interpreters in one process\nnot global\n.*linkpy: ERROR: mytest\\.twice: the Python host refused its stub library: the host language matches the callee language \\(python\\)\n.*call refused\n")
 
+# no_preload_host: a VM host's linkpy.load of a uniqtype-mode library without
+# the liballocs preload raises the refusal, naming the fix, and the
+# interpreter goes on, rather than the library's constructor exiting it. The
+# Python host over py_host_py's library (refused before its language is
+# looked at), the Lua host over reregister_lua's below.
+set(_uq_np "${CMAKE_CURRENT_SOURCE_DIR}/no_preload")
+set(_uq_np_env "${LINKPY_UQ_ENV}")
+list(FILTER _uq_np_env EXCLUDE REGEX "^LD_PRELOAD=")
+set(_uq_np_regex "refused: linkpy: ERROR: [^\n]*libinit\\.so: no liballocs type for its functions; run with LD_PRELOAD=[^\n]*\nstill running\n")
+add_test(NAME python_uq_no_preload_host COMMAND "${PYTHON}" "${_uq_np}/app.py" mytest)
+set_tests_properties(python_uq_no_preload_host PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/py_host_py"
+    ENVIRONMENT "${_uq_np_env};META_BASE=${CMAKE_CURRENT_BINARY_DIR}/py_host_py/meta;LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache-uq;PYTHONPATH=${LINKPY_ROOT}/cpython:${LINKPY_UQ_PYTHON_DIR}"
+    PASS_REGULAR_EXPRESSION "${_uq_np_regex}")
+
 # reregister: a host registers a uniqtype-mode library it refuses (a union
 # parameter) twice, and is refused the same way both times
 # (linkpy_uq_bind_pending_for). A Python host over a Lua library here; the
@@ -280,6 +295,13 @@ if(LUA_FOUND)
         WORKING_DIRECTORY "${_uq_dir}"
         ENVIRONMENT "${LINKPY_UQ_ENV};META_BASE=${_uq_dir}/meta;LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache-uq;LUA_CPATH=${LINKPY_UQ_LUA_DIR}/?.so"
         PASS_REGULAR_EXPRESSION "${_uq_rr_regex}")
+
+    # no_preload_host, the Lua host's (above).
+    add_test(NAME lua_uq_no_preload_host COMMAND "${LINKPY_LUA_INTERP}" "${_uq_np}/app.lua" badunion)
+    set_tests_properties(lua_uq_no_preload_host PROPERTIES
+        WORKING_DIRECTORY "${_uq_dir}"
+        ENVIRONMENT "${_uq_np_env};META_BASE=${_uq_dir}/meta;LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache-uq;LUA_PATH=${LINKPY_ROOT}/lua/?.lua;LUA_CPATH=${LINKPY_UQ_LUA_DIR}/?.so"
+        PASS_REGULAR_EXPRESSION "${_uq_np_regex}")
 
     # lua_host_lua: a Lua host refuses a uniqtype-mode Lua stub library, as
     # the Python host a Python one, before making it global, and again on the

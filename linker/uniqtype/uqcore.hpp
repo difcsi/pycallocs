@@ -85,6 +85,8 @@ std::string lib_name(const Function &f);
 // Whether the liballocs runtime (the preload) is up, rather than absent or
 // only its dummyweaks.
 bool liballocs_live();
+// The preload's path, for the text that asks for it.
+const char *liballocs_preload();
 // Whether a dlopen() is loading the library whose constructor asks, rather
 // than ld.so starting the process. A refusal there is not the constructor's
 // to make with exit(1): the loader, a host above all, refuses it

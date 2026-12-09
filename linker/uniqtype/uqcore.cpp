@@ -424,6 +424,8 @@ std::string lib_name(const Function &f)
 
 bool liballocs_live() { return &__liballocs_is_initialized && __liballocs_is_initialized; }
 
+const char *liballocs_preload() { return LINKPY_LIBALLOCS_PRELOAD; }
+
 namespace {
 
 // At stable addresses (a list), so a bind runs under its library's own lock

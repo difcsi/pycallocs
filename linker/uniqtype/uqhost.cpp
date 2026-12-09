@@ -3,7 +3,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
+#include <elf.h>
+#include <fcntl.h>
 #include <link.h>
+#include <unistd.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 
 namespace linkpy::uq::host {
 
@@ -48,6 +53,50 @@ std::vector<Function *> functions_of(void *h, const Abi &abi)
     return fs;
 }
 
+// Whether the file at path defines linkpy_uniqtype_mode in its .dynsym, as
+// the auditor reads it (uniqtype_mode_lib), without loading it. false if it
+// cannot be read: dlopen then says why.
+bool defines_uniqtype_mode(const char *path)
+{
+    const int fd = ::open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    struct stat st;
+    void *m = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0
+                  ? mmap(nullptr, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+    close(fd);
+    if (m == MAP_FAILED)
+        return false;
+    const auto *p = static_cast<const unsigned char *>(m);
+    const std::size_t size = st.st_size;
+    auto inside = [&](std::size_t off, std::size_t n) { return off <= size && n <= size - off; };
+    bool uq = false;
+    const auto *eh = reinterpret_cast<const ElfW(Ehdr) *>(p);
+    if (size >= sizeof *eh && std::memcmp(p, ELFMAG, SELFMAG) == 0
+        && p[EI_CLASS] == (__ELF_NATIVE_CLASS == 64 ? ELFCLASS64 : ELFCLASS32)
+        && eh->e_shentsize == sizeof(ElfW(Shdr)) && inside(eh->e_shoff, eh->e_shnum * sizeof(ElfW(Shdr))))
+    {
+        const auto *sh = reinterpret_cast<const ElfW(Shdr) *>(p + eh->e_shoff);
+        for (unsigned i = 0; i < eh->e_shnum && !uq; ++i)
+        {
+            if (sh[i].sh_type != SHT_DYNSYM || sh[i].sh_link >= eh->e_shnum
+                || !inside(sh[i].sh_offset, sh[i].sh_size)
+                || !inside(sh[sh[i].sh_link].sh_offset, sh[sh[i].sh_link].sh_size))
+                continue;
+            const auto *sym = reinterpret_cast<const ElfW(Sym) *>(p + sh[i].sh_offset);
+            const auto *str = reinterpret_cast<const char *>(p + sh[sh[i].sh_link].sh_offset);
+            const std::size_t nstr = sh[sh[i].sh_link].sh_size;
+            static const char want[] = "linkpy_uniqtype_mode";
+            for (std::size_t j = 0; j < sh[i].sh_size / sizeof(ElfW(Sym)) && !uq; ++j)
+                uq = sym[j].st_shndx != SHN_UNDEF && sym[j].st_name < nstr
+                     && nstr - sym[j].st_name >= sizeof want
+                     && std::memcmp(str + sym[j].st_name, want, sizeof want) == 0;
+        }
+    }
+    munmap(m, size);
+    return uq;
+}
+
 bool cross_byref()
 {
     const char *env = std::getenv("LINKPY_CROSS_BYREF");
@@ -59,6 +108,15 @@ bool cross_byref()
 Opened open(const char *path, const char *lang, const char *Lang, Abi &abi, Modules &mods,
             std::string &text)
 {
+    // Without the liballocs runtime its functions have no type, and its
+    // constructor, which finds no preload's flag to tell a dlopen by, exits
+    // as at start-up, taking the host with it: refused before it loads.
+    if (!liballocs_live() && defines_uniqtype_mode(path))
+    {
+        text = std::string("linkpy: ERROR: ") + path
+               + ": no liballocs type for its functions; run with LD_PRELOAD=" + liballocs_preload();
+        return Opened::Refused;
+    }
     void *h = dlopen(path, RTLD_NOW);
     if (!h)
     {

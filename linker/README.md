@@ -574,6 +574,10 @@ there are no types, and the library refuses to load:
 linkpy: ERROR: <module>.<name>: no liballocs type for this function; run with LD_PRELOAD=<liballocs>/lib/liballocs_preload.so
 ```
 
+A VM host's `linkpy.load` checks for the preload before it loads the library,
+and raises the same refusal (`linkpy: ERROR: <path>: no liballocs type for its
+functions; ...`), so the interpreter goes on.
+
 A VM host loads the library with `linkpy.load` as before. `linkpy.load`
 recognises a uniqtype-mode library by its `linkpy_uniqtype_mode` symbol and
 hands it to `_linkpy_uq` (on `PYTHONPATH`) or `linkpy_uq` (on `LUA_CPATH`),
