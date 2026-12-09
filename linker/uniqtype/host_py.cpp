@@ -276,5 +276,7 @@ PyModuleDef moddef = {PyModuleDef_HEAD_INIT, "_linkpy_uq",
 
 PyMODINIT_FUNC PyInit__linkpy_uq()
 {
+    // The TypeInfos are the callee runtime's, whose lang is its own.
+    py::state = &TypeInfo::host;
     return PyModule_Create(&moddef);
 }

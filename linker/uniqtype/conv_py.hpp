@@ -9,6 +9,12 @@
 
 namespace linkpy::uq::py {
 
+// The TypeInfo field this binary's converter keeps its per-type state in:
+// &TypeInfo::lang in a callee runtime (the default), &TypeInfo::host in a
+// host module, set before its first conversion. Hidden, as the rest: each
+// binary linking this has its own.
+extern void *TypeInfo::*state;
+
 // The C value at src as a new reference, or NULL with a Python error set.
 // A NULL char * or pointer is None, another pointer a pycallocs proxy, a
 // struct a types.SimpleNamespace, a char[N] a bytes of length N.

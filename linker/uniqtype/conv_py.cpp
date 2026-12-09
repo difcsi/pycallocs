@@ -7,6 +7,8 @@
 
 namespace linkpy::uq::py {
 
+void *TypeInfo::*state = &TypeInfo::lang;
+
 namespace {
 
 const char *kind_name(Kind k)
@@ -81,14 +83,16 @@ bool int_from_py(PyObject *o, const TypeInfo &t, void *dst)
     return false;
 }
 
-// A Struct's member names, interned once and kept in t.lang for the
-// interpreter's life, as field_name<M>() keeps the JIT path's. Interning can
-// run the GC, and a __del__ can release the GIL to a thread that fills t.lang
-// first: its names are kept, these dropped.
+// A Struct's member names, interned once and kept in t's state field for
+// the interpreter's life, as field_name<M>() keeps the JIT path's. Interning
+// can run the GC, and a __del__ can release the GIL to a thread that fills
+// the field first: its names are kept, these dropped.
 PyObject *const *names_of(const TypeInfo &t)
 {
-    if (t.lang)
-        return static_cast<PyObject *const *>(t.lang);
+    // The field is mutable, but a member pointer cannot say so.
+    void *&slot = const_cast<TypeInfo &>(t).*state;
+    if (slot)
+        return static_cast<PyObject *const *>(slot);
     const std::size_t n = t.members.size();
     auto *names = new (std::nothrow) PyObject *[n ? n : 1];
     if (!names)
@@ -104,14 +108,14 @@ PyObject *const *names_of(const TypeInfo &t)
             delete[] names;
             return nullptr;
         }
-    if (t.lang)
+    if (slot)
     {
         for (std::size_t i = 0; i < n; ++i)
             Py_DECREF(names[i]);
         delete[] names;
-        return static_cast<PyObject *const *>(t.lang);
+        return static_cast<PyObject *const *>(slot);
     }
-    t.lang = names;
+    slot = names;
     return names;
 }
 

@@ -30,9 +30,13 @@ struct TypeInfo
     std::vector<Member> members; // Struct
     unsigned length = 0;         // CharArray: N
     std::string why;             // Unsupported: e.g. "union hw", "bit-field x", "array of float"
-    // The callee runtime's per-type state, e.g. a Struct's interned member
-    // names; the process has one callee language.
+    // Per-type state of a language's converter, e.g. a Struct's interned
+    // member names. lang is only the callee runtime's that made this
+    // TypeInfo; host is only the host module's (one host language per
+    // process). A converter library linked into both roles (conv_py, and
+    // conv_lua in time) picks its field per binary: conv_py.hpp's state.
     mutable void *lang = nullptr;
+    mutable void *host = nullptr;
 };
 
 // Cached per uniqtype, never null. Pointer and CharPtr do not describe their
@@ -50,7 +54,7 @@ struct Function
     ffi_cif cif;
     std::vector<ffi_type *> arg_ffi;
     ffi_type *ret_ffi = nullptr;
-    void *lang = nullptr; // the callee runtime's per-function state
+    void *lang = nullptr; // the callee runtime's per-function state, only its
 };
 
 // liballocs lookup + TypeInfo + admissibility + ffi_cif. "" or the error text.
