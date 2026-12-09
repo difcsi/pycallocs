@@ -791,7 +791,24 @@ void linkpy_uq_refuse(void *h, const char *why)
     link_map *lib = nullptr;
     if (dlinfo(h, RTLD_DI_LINKMAP, &lib) != 0)
         return;
-    // The bound ones: a snapshot, as a bind installs closures holding
+    // Its pending binds first: one in flight holds d.m, so it has installed
+    // its closures by the time this takes it, and one not yet begun finds
+    // the library Failed and installs none.
+    each_deferred(lib, [&](Deferred &d) {
+        if (d.state == Deferred::Pending)
+        {
+            d.state = Deferred::Failed;
+            d.refused = true;
+            try
+            {
+                d.what = why ? why : "";
+            }
+            catch (...)
+            {
+            }
+        }
+    });
+    // Then the bound ones: a snapshot, as a bind installs closures holding
     // functions_mutex under the loader's lock, which dladdr1 takes. why for
     // the process's life, as the Functions.
     try
@@ -809,20 +826,6 @@ void linkpy_uq_refuse(void *h, const char *why)
     catch (const std::bad_alloc &)
     {
     }
-    each_deferred(lib, [&](Deferred &d) {
-        if (d.state == Deferred::Pending)
-        {
-            d.state = Deferred::Failed;
-            d.refused = true;
-            try
-            {
-                d.what = why ? why : "";
-            }
-            catch (...)
-            {
-            }
-        }
-    });
 }
 
 Function *const *linkpy_uq_functions(size_t *n)
