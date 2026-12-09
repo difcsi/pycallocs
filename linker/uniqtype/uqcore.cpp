@@ -463,7 +463,8 @@ bool in_dlopen()
 
 namespace {
 
-Deferred *add_deferred(Function *fs, std::size_t n, LazyBind bind)
+// Added as done is, Bound or Failed, or else Pending.
+Deferred *add_deferred(Function *fs, std::size_t n, LazyBind bind, Deferred *done = nullptr)
 {
     std::lock_guard lock(deferred_mutex);
     try
@@ -472,6 +473,14 @@ Deferred *add_deferred(Function *fs, std::size_t n, LazyBind bind)
         d.fs = fs;
         d.n = n;
         d.bind = bind;
+        if (done)
+        {
+            d.state = done->state;
+            d.bad = done->bad;
+            d.what = std::move(done->what);
+            d.report = done->report;
+            d.unreported = done->unreported;
+        }
         return &d;
     }
     catch (const std::bad_alloc &)
@@ -486,12 +495,16 @@ bool run_bind(Deferred &d);
 
 bool bind_now(Function *fs, std::size_t n, LazyBind bind)
 {
-    Deferred *d = add_deferred(fs, n, bind);
-    if (!d)
-        return false;
-    std::lock_guard lock(d->m);
-    run_bind(*d);
-    return true;
+    // Bound before it is in the list, which only then lets another thread
+    // take its lock (linkpy_uq_bind_pending, linkpy_uq_refuse) and wait there
+    // for the loader's, which this dlopen holds, while this waits for its
+    // lock. No other thread can reach its slots before dlopen returns.
+    Deferred done;
+    done.fs = fs;
+    done.n = n;
+    done.bind = bind;
+    run_bind(done);
+    return add_deferred(fs, n, bind, &done) != nullptr;
 }
 
 bool defer(Function *fs, std::size_t n, LazyBind bind)

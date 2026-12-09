@@ -107,6 +107,23 @@ add_dependencies(python_uq_lazy_race_main python_uq_lazy_race_other)
 set_tests_properties(python_uq_lazy_race PROPERTIES TIMEOUT 60
     PASS_REGULAR_EXPRESSION "(^|\n)ok\n")
 
+# bind_race: linkpy_uq_bind_pending and linkpy_uq_refuse called over and
+# over on two threads while main dlopen()s a stub library, which binds in its
+# constructor under the loader's lock (lazy_race's modules). A deadlock shows
+# as a timeout.
+set(_uq_src "${CMAKE_CURRENT_SOURCE_DIR}/bind_race")
+set(_uq_dir "${CMAKE_CURRENT_BINARY_DIR}/bind_race")
+file(GLOB _uq_headers CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/lazy_race/include/*.py.h")
+_add_linkpy_uq_twin(python_uq_bind_race NAME python_uq_bind_race EXT py DLOPEN
+    FIXTURE "${_uq_src}" WORK_DIR "${_uq_dir}" INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/lazy_race/include"
+    HEADERS ${_uq_headers})
+file(GLOB _uq_headers CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/lazy_race/other/*.py.h")
+linkpy_uq_stublib(python_uq_bind_race_other OUTPUT "${_uq_dir}/libother.so" EXT py
+    INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/lazy_race/other" HEADERS ${_uq_headers} META_BASE "${_uq_dir}/meta")
+add_dependencies(python_uq_bind_race_main python_uq_bind_race_other)
+set_tests_properties(python_uq_bind_race PROPERTIES TIMEOUT 60
+    PASS_REGULAR_EXPRESSION "(^|\n)sub: 2\nok\n")
+
 # bind_pending: a dlopen()ed stub library with a function LinkPy cannot
 # marshal; linkpy_uq_bind_pending reports it rather than a first call aborting.
 set(_uq_src "${CMAKE_CURRENT_SOURCE_DIR}/bind_pending")
