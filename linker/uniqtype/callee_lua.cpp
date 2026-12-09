@@ -206,8 +206,13 @@ void handler(ffi_cif *, void *ret, void **args, void *user)
         }
         lua_settop(L, base);
     }
+    catch (const std::exception &e)
+    {
+        set_text(c.err, e.what());
+    }
     catch (...)
     {
+        set_text(c.err, "unexpected C++ exception");
     }
     if (!c.what)
         return;
