@@ -143,6 +143,11 @@ LINKPY_UQ_API const char *linkpy_uq_callee_lang();
 // <what>". As a refused load, calls into a failed library abort. A failure
 // is reported once.
 LINKPY_UQ_API int linkpy_uq_bind_pending(char *buf, size_t n);
+// For a host that refuses the library h (a dlopen handle) names, above all
+// one of its own language: its binds still pending fail with why, so a call
+// from C through its lazy thunks aborts, as fail() names the function, rather
+// than bind and start the runtime's VM. A bound library is left as it is.
+LINKPY_UQ_API void linkpy_uq_refuse(void *h, const char *why);
 // Not called from C: a lazy thunk jumps to it with %r11 = its slot, and the
 // argument registers as the caller left them (uqcore.cpp).
 LINKPY_UQ_API void linkpy_uq_lazy();

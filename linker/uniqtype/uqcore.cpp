@@ -13,6 +13,7 @@
 #include <unordered_map>
 #include <dlfcn.h>
 #include <dwarf.h>
+#include <link.h>
 #include <uniqtype.h>
 #include "ffitypes.h"
 
@@ -438,6 +439,7 @@ struct Deferred
     std::size_t bad = 0;
     std::string what; // Failed: fs[bad]'s error, or a report
     bool report = false;
+    bool refused = false; // Failed by linkpy_uq_refuse: what is its why
 };
 std::mutex deferred_mutex;
 std::list<Deferred> deferred;
@@ -493,12 +495,16 @@ bool run_bind(Deferred &d)
 extern "C" __attribute__((visibility("hidden"))) void *linkpy_uq_lazy_bind(void **slot) noexcept
 {
     Deferred *found = nullptr;
+    const Function *called = nullptr;
     {
         std::lock_guard lock(deferred_mutex);
         for (Deferred &d : deferred)
             for (std::size_t i = 0; i < d.n && !found; ++i)
                 if (d.fs[i].slot == slot)
+                {
                     found = &d;
+                    called = &d.fs[i];
+                }
     }
     if (!found)
     {
@@ -515,7 +521,7 @@ extern "C" __attribute__((visibility("hidden"))) void *linkpy_uq_lazy_bind(void 
         std::abort();
     }
     if (found->state == Deferred::Failed)
-        fail(found->fs[found->bad], found->what);
+        fail(found->refused ? *called : found->fs[found->bad], found->what);
     return __atomic_load_n(slot, __ATOMIC_ACQUIRE);
 }
 
@@ -625,6 +631,49 @@ int linkpy_uq_bind_pending(char *buf, size_t n)
         }
     }
     return failed;
+}
+
+void linkpy_uq_refuse(void *h, const char *why)
+{
+    link_map *lib = nullptr;
+    if (dlinfo(h, RTLD_DI_LINKMAP, &lib) != 0)
+        return;
+    // Each under its own lock only, which a bind holds while it takes the
+    // loader's (Deferred); deferred_mutex just to step through the list,
+    // which only grows.
+    std::list<Deferred>::iterator d;
+    {
+        std::lock_guard lock(deferred_mutex);
+        d = deferred.begin();
+    }
+    for (;;)
+    {
+        {
+            std::lock_guard lock(deferred_mutex);
+            if (d == deferred.end())
+                return;
+        }
+        {
+            std::lock_guard lock(d->m);
+            Dl_info info;
+            link_map *in = nullptr;
+            if (d->state == Deferred::Pending && d->n > 0
+                && dladdr1(d->fs[0].fn, &info, reinterpret_cast<void **>(&in), RTLD_DL_LINKMAP) && in == lib)
+            {
+                d->state = Deferred::Failed;
+                d->refused = true;
+                try
+                {
+                    d->what = why ? why : "";
+                }
+                catch (...)
+                {
+                }
+            }
+        }
+        std::lock_guard lock(deferred_mutex);
+        ++d;
+    }
 }
 
 Function *const *linkpy_uq_functions(size_t *n)

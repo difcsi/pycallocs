@@ -1,7 +1,10 @@
 """A Python host loading a uniqtype-mode Python stub library: _linkpy_uq
 refuses it, as the auditor refuses a same-language linkstub, before its
-symbols are made global. The test passes on the texts."""
+symbols are made global. A call from C into its stubs then fails rather
+than start a second CPython. The test passes on the texts."""
 import ctypes
+import os
+import signal
 
 import linkpy
 
@@ -15,3 +18,12 @@ else:
 if hasattr(ctypes.CDLL(None), "linkpy_uq_callee_lang"):
     raise SystemExit("the refused library's symbols are global")
 print("not global", flush=True)
+# A call from C, in a child: the stub's lazy thunk aborts, naming the function.
+pid = os.fork()
+if pid == 0:
+    ctypes.CDLL("./libinit.so").twice(2)
+    os._exit(0)
+_, status = os.waitpid(pid, 0)
+if not os.WIFSIGNALED(status) or os.WTERMSIG(status) != signal.SIGABRT:
+    raise SystemExit(f"a call into the refused library ended with status {status:#x}")
+print("call refused")

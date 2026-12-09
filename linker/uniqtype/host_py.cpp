@@ -237,9 +237,15 @@ PyObject *register_lib(PyObject *, PyObject *arg)
         return import_error(std::string("linkpy: ERROR: ") + path
                             + " has no linkpy_uq_callee_lang; not a uniqtype-mode stub library");
     if (std::strcmp(lang(), "python") == 0)
+    {
+        // Nor may a call from C into it start that CPython.
+        if (auto *refuse = reinterpret_cast<void (*)(void *, const char *)>(dlsym(h, "linkpy_uq_refuse")))
+            refuse(h, "the Python host refused its stub library: the host language matches the callee "
+                      "language (python)");
         return import_error(std::string("linkpy: ERROR: ") + path
                             + ": the host language matches the callee language (python); a same-language "
                               "stub library would alias two interpreters in one process");
+    }
     // Global, as linkpy.py loads a linkstub: the extensions the callee VM
     // loads bind to its symbols (luaproxy to lua_*).
     if (!dlopen(path, RTLD_NOW | RTLD_GLOBAL))
