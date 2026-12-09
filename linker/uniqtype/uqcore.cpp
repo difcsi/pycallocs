@@ -332,10 +332,13 @@ std::string check_stub(const Function &f)
     const auto *p = static_cast<const unsigned char *>(f.fn);
     if (!std::memcmp(p, endbr64, sizeof endbr64))
         p += sizeof endbr64;
-    std::int32_t rel;
-    std::memcpy(&rel, p + 2, sizeof rel);
-    if (p[0] == 0xff && p[1] == 0x25 && p + 6 + rel == reinterpret_cast<const unsigned char *>(f.slot))
-        return "";
+    if (p[0] == 0xff && p[1] == 0x25)
+    {
+        std::int32_t rel;
+        std::memcpy(&rel, p + 2, sizeof rel);
+        if (reinterpret_cast<std::uintptr_t>(p + 6) + rel == reinterpret_cast<std::uintptr_t>(f.slot))
+            return "";
+    }
     return "stub is not a plain jump through its slot (compiler changed its code?)";
 }
 
