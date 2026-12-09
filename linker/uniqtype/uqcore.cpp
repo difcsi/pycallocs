@@ -670,11 +670,12 @@ bool in_lib(const Function &f, const link_map *lib)
     return dladdr1(f.fn, &info, reinterpret_cast<void **>(&in), RTLD_DL_LINKMAP) && in == lib;
 }
 
-// f(d) for each Deferred, under its own lock only, which a bind holds while
-// it takes the loader's (Deferred); deferred_mutex just to step through the
-// list, which only grows. No allocation.
+// f(d) for each Deferred in lib, under its own lock only, which a bind holds
+// while it takes the loader's (Deferred); deferred_mutex just to step through
+// the list, which only grows. Whether it is in lib outside its lock: fs and n
+// do not change once it is in the list. No allocation.
 template <typename F>
-void each_deferred(F f)
+void each_deferred(const link_map *lib, F f)
 {
     std::list<Deferred>::iterator d;
     {
@@ -688,6 +689,7 @@ void each_deferred(F f)
             if (d == deferred.end())
                 return;
         }
+        if (d->n > 0 && in_lib(d->fs[0], lib))
         {
             std::lock_guard lock(d->m);
             f(*d);
@@ -762,9 +764,9 @@ int linkpy_uq_bind_pending_for(void *h, char *buf, size_t n)
         return 1;
     }
     int failed = 0;
-    each_deferred([&](Deferred &d) {
+    each_deferred(lib, [&](Deferred &d) {
         // A host's own refusal (linkpy_uq_refuse) is the host's to report.
-        if (d.n == 0 || d.refused || !in_lib(d.fs[0], lib))
+        if (d.refused)
             return;
         run_bind(d);
         if (d.state == Deferred::Failed)
@@ -801,8 +803,8 @@ void linkpy_uq_refuse(void *h, const char *why)
     catch (const std::bad_alloc &)
     {
     }
-    each_deferred([&](Deferred &d) {
-        if (d.state == Deferred::Pending && d.n > 0 && in_lib(d.fs[0], lib))
+    each_deferred(lib, [&](Deferred &d) {
+        if (d.state == Deferred::Pending)
         {
             d.state = Deferred::Failed;
             d.refused = true;
