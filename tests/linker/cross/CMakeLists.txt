@@ -139,6 +139,10 @@ if(LINKPY_BYREF_TESTS)
             add_test(NAME cross_${_t}_with_uq_module COMMAND ${_run})
             set_tests_properties(cross_${_t}_with_uq_module PROPERTIES
                 WORKING_DIRECTORY "${_dir}" ENVIRONMENT "${_uq_env}")
+            # One at a time with the plain test: they share its directory and
+            # linkstub cache.
+            set_property(TEST cross_${_t} cross_${_t}_with_uq_module
+                APPEND PROPERTY RESOURCE_LOCK "cross_${_t}_dir")
         endforeach()
     endif()
 
