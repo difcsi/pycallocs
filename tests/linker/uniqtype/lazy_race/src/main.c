@@ -3,10 +3,13 @@
 #include <pthread.h>
 #include <stdio.h>
 
-// Two threads make the first calls into a dlopen()ed stub library, which
-// binds then (uqcore.hpp's defer), while a third dlopen()s another one,
-// whose constructor defers under the loader's lock. The binds and the
-// deferral must not wait on each other.
+// Two threads make the first calls into a dlopen()ed stub library while a
+// third dlopen()s another one. python_uq_lazy_race: liballocs types both
+// as they load, so each binds in its constructor (bind_now), the second
+// under the loader's lock while the calls run. python_uq_lazy_race_lazy
+// (LINKPY_UQ_FORCE_LAZY=1): both defer, so the first calls bind the first
+// library (uqcore.hpp's defer) while the second's constructor defers under
+// the loader's lock. Neither may wait on the other.
 
 static int (*add)(int, int);
 
