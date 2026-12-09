@@ -103,6 +103,14 @@ bool cross_byref()
     return env && *env && std::strcmp(env, "0") != 0;
 }
 
+// A call from C into the library h the host refuses then aborts with why
+// (linkpy_uq_refuse), rather than reach what the host would not.
+void refuse(void *h, const char *Lang, const std::string &why)
+{
+    if (auto *f = reinterpret_cast<void (*)(void *, const char *)>(dlsym(h, "linkpy_uq_refuse")))
+        f(h, (std::string("the ") + Lang + " host refused its stub library: " + why).c_str());
+}
+
 } // namespace
 
 Opened open(const char *path, const char *lang, const char *Lang, Abi &abi, Modules &mods,
@@ -139,17 +147,9 @@ Opened open(const char *path, const char *lang, const char *Lang, Abi &abi, Modu
     {
         const std::string same = std::string("the host language matches the callee language (") + lang + ")";
         // Nor may a call from C into it start that interpreter.
-        if (auto *refuse = reinterpret_cast<void (*)(void *, const char *)>(dlsym(h, "linkpy_uq_refuse")))
-            refuse(h, (std::string("the ") + Lang + " host refused its stub library: " + same).c_str());
+        refuse(h, Lang, same);
         text = std::string("linkpy: ERROR: ") + path + ": " + same
                + "; a same-language stub library would alias two interpreters in one process";
-        return Opened::Refused;
-    }
-    // Global, as linkpy.py and linkpy.lua load a linkstub: the extensions
-    // the callee VM loads bind to its symbols (luaproxy to lua_*).
-    if (!dlopen(path, RTLD_NOW | RTLD_GLOBAL))
-    {
-        text = std::string("linkpy: ERROR: cannot load ") + path + ": " + dlerror();
         return Opened::Refused;
     }
     const char *missing = nullptr;
@@ -168,11 +168,16 @@ Opened open(const char *path, const char *lang, const char *Lang, Abi &abi, Modu
         return Opened::Refused;
     }
     const bool byref = cross_byref();
+    std::string why;
     for (Function *f : functions_of(h, abi))
     {
         // As the auditor: every function refused, so all are seen at once.
         if (std::string e = cross_reject(*f, byref); !e.empty())
+        {
             text += (text.empty() ? "" : "\n") + ("linkpy: ERROR: " + e);
+            if (why.empty())
+                why = std::move(e);
+        }
         // First seen first, as hostgen.
         auto m = std::find_if(mods.begin(), mods.end(), [&](const auto &e) { return e.first == f->module; });
         if (m == mods.end())
@@ -180,7 +185,21 @@ Opened open(const char *path, const char *lang, const char *Lang, Abi &abi, Modu
         else
             m->second.push_back(f);
     }
-    return text.empty() ? Opened::Library : Opened::Refused;
+    if (!text.empty())
+    {
+        // Nor may C cross by reference into it unchecked.
+        refuse(h, Lang, why);
+        return Opened::Refused;
+    }
+    // Global only once accepted, as linkpy.py and linkpy.lua load a
+    // linkstub: the extensions the callee VM loads bind to its symbols
+    // (luaproxy to lua_*).
+    if (!dlopen(path, RTLD_NOW | RTLD_GLOBAL))
+    {
+        text = std::string("linkpy: ERROR: cannot load ") + path + ": " + dlerror();
+        return Opened::Refused;
+    }
+    return Opened::Library;
 }
 
 } // namespace linkpy::uq::host

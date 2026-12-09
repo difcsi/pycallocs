@@ -105,6 +105,17 @@ add_linkpy_cross_test(bench_lua_py HOST lua CALLEE python UNIQTYPE)
 # uniqtype twin's.
 add_linkpy_cross_test(py_calls_lua_reject_ptr HOST python CALLEE lua PRELINK UNIQTYPE
     PASS_REGEX "by-reference does not cross language boundaries")
+# The uniqtype twin's library, refused, stays local, and a call from C into
+# it then fails (linkpy_uq_refuse).
+if(LINKPY_UNIQTYPE)
+    get_test_property(cross_py_calls_lua_reject_ptr_uniqtype ENVIRONMENT _uq_env)
+    get_test_property(cross_py_calls_lua_reject_ptr_uniqtype WORKING_DIRECTORY _uq_dir)
+    add_test(NAME cross_py_calls_lua_reject_ptr_from_c
+        COMMAND "${PYTHON}" "${LINKPY_TESTS_DIR}/uniqtype/byref_refused/app.py")
+    set_tests_properties(cross_py_calls_lua_reject_ptr_from_c PROPERTIES
+        WORKING_DIRECTORY "${_uq_dir}" ENVIRONMENT "${_uq_env}"
+        PASS_REGULAR_EXPRESSION "ImportError: linkpy: ERROR: cross-language call shapes\\.bump: [^\n]*by-reference does not cross[^\n]*\nnot global\n.*linkpy: ERROR: shapes\\.bump: the Python host refused its stub library: cross-language call shapes\\.bump: [^\n]*by-reference does not cross.*call refused\n")
+endif()
 
 # By-reference crossing (LINKPY_CROSS_BYREF=1): the host VM's proxy hands its
 # address through the C trampoline and the callee VM re-proxies it -- one live
