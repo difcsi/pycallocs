@@ -12,3 +12,7 @@ def toobig():
 
 def negative():
     return -1
+
+
+def toobigf():
+    return 1e300

@@ -16,5 +16,7 @@ int main(int argc, char **argv)
         printf("Result: %d\n", toobig());
     else if (strcmp(which, "negative") == 0)
         printf("Result: %u\n", negative());
+    else if (strcmp(which, "toobigf") == 0)
+        printf("Result: %ld\n", toobigf());
     return 0;
 }

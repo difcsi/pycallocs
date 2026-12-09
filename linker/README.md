@@ -613,8 +613,12 @@ in Python, or `error(<same text>)` in Lua.
 **Where it differs from the JIT path.**
 - A `uint64_t` crosses to and from Lua as its raw bits, Lua's own `lua_Integer`
   convention.
-- An integer that does not fit its C type is an error in both VMs. The JIT path
-  truncates it.
+- Some integers that do not fit their C type are errors in both VMs, where the
+  JIT path truncates them: an integer past the 64-bit range, a negative one for
+  an unsigned type (in Lua only below 64 bits: a `uint64_t` takes Lua's
+  negative integers as its bits), and a float outside the 64-bit range or NaN.
+  Within the 64-bit range, a type narrower than 64 bits keeps the low bytes,
+  as the JIT path does: Python's `2**40` crosses to an `int` as 0.
 - An exception other than `AttributeError`, raised while reading a struct
   field's attribute, is kept and reported. It is not taken for a missing field.
 - Uniqtypes fold `char` into `signed char` and drop `const`, so the two cannot

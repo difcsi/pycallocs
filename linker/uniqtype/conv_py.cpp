@@ -50,7 +50,9 @@ void store(void *dst, T v)
     std::memcpy(dst, &v, sizeof v);
 }
 
-// As PyObject_to_T: an int, or a float truncated; the low t.size bytes.
+// As PyObject_to_T: an int, or a float truncated; the low t.size bytes, as
+// the JIT path. Past the C type's 64-bit range it is an error, not a wrap,
+// as in conv_lua.
 bool int_from_py(PyObject *o, const TypeInfo &t, void *dst)
 {
     const bool is_signed = t.kind == Kind::SInt;
@@ -64,6 +66,13 @@ bool int_from_py(PyObject *o, const TypeInfo &t, void *dst)
     else if (PyFloat_Check(o))
     {
         double d = PyFloat_AsDouble(o);
+        // 2^63 and 2^64 are exact doubles; NaN fails both.
+        if (is_signed ? !(d >= -0x1p63 && d < 0x1p63) : !(d > -1.0 && d < 0x1p64))
+        {
+            PyErr_Format(PyExc_OverflowError, "linkpy: %R does not fit a%s C integer", o,
+                         is_signed ? "" : "n unsigned");
+            return false;
+        }
         v = is_signed ? static_cast<std::uint64_t>(static_cast<std::int64_t>(d)) : static_cast<std::uint64_t>(d);
     }
     else

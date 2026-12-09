@@ -24,4 +24,6 @@ run notint "cannot convert the return value" '^TypeError: linkpy: expected an in
 # Past the 64-bit range: an error, where the JIT path truncates.
 run toobig "cannot convert the return value" '^OverflowError: int too big to convert$'
 run negative "cannot convert the return value" "^OverflowError: can't convert negative int to unsigned\$"
+# A float outside the 64-bit range, as in Lua.
+run toobigf "cannot convert the return value" '^OverflowError: linkpy: 1e\+300 does not fit a C integer$'
 echo "calls failed"
