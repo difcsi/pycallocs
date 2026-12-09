@@ -1,0 +1,414 @@
+#include "uqcore.hpp"
+#include <algorithm>
+#include <climits>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <new>
+#include <string_view>
+#include <unordered_map>
+#include <dlfcn.h>
+#include <dwarf.h>
+#include <uniqtype.h>
+#include "ffitypes.h"
+
+// Weak, so a runtime loaded without liballocs links and gets no type, as it
+// does from liballocs_dummyweaks.so when the preload is absent.
+extern "C" struct uniqtype *__liballocs_get_alloc_type(void *obj) __attribute__((weak));
+
+namespace linkpy::uq {
+
+namespace {
+
+// __liballocs_uniqtype_name is weak (uniqtype-defs.h), and NULL in dummyweaks.
+std::string name_of(const struct uniqtype *u)
+{
+    const char *n = __liballocs_uniqtype_name ? __liballocs_uniqtype_name(u) : nullptr;
+    return n ? n : "?";
+}
+
+const struct uniqtype *memb_type(const struct uniqtype *u, unsigned i) { return u->related[i].un.memb.ptr; }
+unsigned memb_off(const struct uniqtype *u, unsigned i) { return u->related[i].un.memb.off; }
+
+bool is_bit_field(const struct uniqtype *u) { return UNIQTYPE_KIND(u) == BASE && UNIQTYPE_IS_BIT_GRANULARITY_BASE_TYPE(u); }
+
+// uniqtypes do not tell a union from a struct: a union's members all start at 0.
+bool is_union(const struct uniqtype *u)
+{
+    unsigned n = u->un.composite.nmemb;
+    if (n < 2)
+        return false;
+    for (unsigned i = 0; i < n; ++i)
+        if (memb_off(u, i) != 0 || is_bit_field(memb_type(u, i)))
+            return false;
+    return true;
+}
+
+bool is_char(const struct uniqtype *u)
+{
+    return u && UNIQTYPE_KIND(u) == BASE && UNIQTYPE_SIZE_IN_BYTES(u) == 1 && !is_bit_field(u)
+        && (u->un.base.enc == DW_ATE_signed_char || u->un.base.enc == DW_ATE_unsigned_char);
+}
+
+// liballocstool writes is_va as 0 (uniqtypes.cpp: "FIXME"), but its symbol
+// name still says so: "..._FUN_FROM_<args>__VA___FUN_TO_<ret>". The last
+// __FUN_TO_ is f's own unless its return type is a function pointer, which
+// resolve has refused before asking.
+bool is_variadic(const struct uniqtype *f)
+{
+    if (f->un.subprogram.is_va)
+        return true;
+    const char *sym = __liballocs_uniqtype_symbol_name ? __liballocs_uniqtype_symbol_name(f) : nullptr;
+    if (!sym)
+        return false;
+    std::string_view s(sym);
+    std::size_t to = s.rfind("__FUN_TO_");
+    return to != s.npos && s.substr(0, to).ends_with("__VA_");
+}
+
+bool int_size(unsigned size) { return size == 1 || size == 2 || size == 4 || size == 8; }
+
+// liballocs names base types by encoding and bits ("int$$32").
+std::string spell_base(const struct uniqtype *u)
+{
+    static const char *const ints[] = {"", "char", "short", "", "int", "", "", "", "long"};
+    static const char *const floats[] = {"", "", "", "", "float", "", "", "", "double"};
+    const unsigned size = UNIQTYPE_SIZE_IN_BYTES(u);
+    switch (u->un.base.enc)
+    {
+    case DW_ATE_boolean: return "_Bool";
+    case DW_ATE_signed_char: if (size == 1) return "char"; break;
+    case DW_ATE_unsigned_char: if (size == 1) return "unsigned char"; break;
+    case DW_ATE_signed: if (size < 9 && *ints[size]) return size == 1 ? "signed char" : ints[size]; break;
+    case DW_ATE_unsigned: if (size < 9 && *ints[size]) return std::string("unsigned ") + ints[size]; break;
+    case DW_ATE_float:
+        if (size == 16) return "long double";
+        if (size < 9 && *floats[size]) return floats[size];
+        break;
+    }
+    return name_of(u);
+}
+
+// The type as C spells it, for messages.
+std::string spell(const struct uniqtype *u)
+{
+    if (!u)
+        return "void";
+    switch (UNIQTYPE_KIND(u))
+    {
+    case VOID: return "void";
+    case BASE: return spell_base(u);
+    case ENUMERATION: return "enum " + name_of(u);
+    case ADDRESS: return spell(u->related[0].un.t.ptr) + " *";
+    case ARRAY:
+        return spell(UNIQTYPE_ARRAY_ELEMENT_TYPE(u)) + "["
+            + ((unsigned) UNIQTYPE_ARRAY_LENGTH(u) == UNIQTYPE_ARRAY_LENGTH_UNBOUNDED
+                   ? "" : std::to_string(UNIQTYPE_ARRAY_LENGTH(u))) + "]";
+    case COMPOSITE: return (is_union(u) ? "union " : "struct ") + name_of(u);
+    default: return name_of(u);
+    }
+}
+
+const TypeInfo void_info{Kind::Void, 0, nullptr};
+
+std::mutex types_mutex;
+std::unordered_map<const struct uniqtype *, std::unique_ptr<TypeInfo>> types;
+
+const TypeInfo *info_locked(const struct uniqtype *t);
+
+void fill_struct(TypeInfo &ti)
+{
+    const struct uniqtype *t = ti.t;
+    unsigned n = t->un.composite.nmemb;
+    const char **names = UNIQTYPE_COMPOSITE_SUBOBJ_NAMES(t);
+    for (unsigned i = 0; i < n; ++i)
+        if (is_bit_field(memb_type(t, i)))
+        {
+            ti.why = std::string("bit-field ") + (names ? names[i] : "?") + " of " + spell(t);
+            return;
+        }
+    if (is_union(t))
+    {
+        ti.why = spell(t);
+        return;
+    }
+    if (n && !names)
+    {
+        ti.why = spell(t) + " without member names";
+        return;
+    }
+    unsigned long covered = 0;
+    for (unsigned i = 0; i < n; ++i)
+    {
+        const TypeInfo *m = info_locked(memb_type(t, i));
+        if (m->kind == Kind::Unsupported)
+        {
+            ti.why = m->why + " (member " + names[i] + " of " + spell(t) + ")";
+            ti.members.clear();
+            return;
+        }
+        ti.members.push_back({names[i], memb_off(t, i), m});
+        covered += m->size;
+    }
+    ti.has_padding = covered != ti.size;
+    ti.kind = Kind::Struct;
+}
+
+// Kind::Unsupported, with why, unless a case says otherwise.
+void fill(TypeInfo &ti)
+{
+    const struct uniqtype *t = ti.t;
+    switch (UNIQTYPE_KIND(t))
+    {
+    case VOID: ti.kind = Kind::Void; return;
+    case BASE:
+        if (is_bit_field(t))
+        {
+            ti.why = "bit-field of " + spell(t);
+            return;
+        }
+        switch (t->un.base.enc)
+        {
+        case DW_ATE_boolean: ti.kind = Kind::Bool; return;
+        case DW_ATE_signed:
+        case DW_ATE_signed_char:
+            if (int_size(ti.size))
+                ti.kind = Kind::SInt;
+            break;
+        case DW_ATE_unsigned:
+        case DW_ATE_unsigned_char:
+            if (int_size(ti.size))
+                ti.kind = Kind::UInt;
+            break;
+        case DW_ATE_float:
+            if (ti.size == 4 || ti.size == 8)
+                ti.kind = Kind::Float;
+            break;
+        }
+        if (ti.kind == Kind::Unsupported)
+            ti.why = spell(t);
+        return;
+    // C enum constants are int: liballocs records no underlying type.
+    case ENUMERATION:
+        if (int_size(ti.size))
+            ti.kind = Kind::SInt;
+        else
+            ti.why = spell(t);
+        return;
+    case ADDRESS:
+        ti.kind = is_char(t->related[0].un.t.ptr) ? Kind::CharPtr : Kind::Pointer;
+        return;
+    case ARRAY:
+    {
+        const struct uniqtype *elem = UNIQTYPE_ARRAY_ELEMENT_TYPE(t);
+        int len = UNIQTYPE_ARRAY_LENGTH(t);
+        if (is_char(elem) && len > 0 && (unsigned) len != UNIQTYPE_ARRAY_LENGTH_UNBOUNDED)
+        {
+            ti.kind = Kind::CharArray;
+            ti.length = len;
+        }
+        else
+            ti.why = "array of " + spell(elem);
+        return;
+    }
+    case COMPOSITE: fill_struct(ti); return;
+    default: ti.why = spell(t); return;
+    }
+}
+
+// By-value types do not recurse through themselves, so no entry is looked
+// up while it is being filled.
+const TypeInfo *info_locked(const struct uniqtype *t)
+{
+    if (!t)
+        return &void_info;
+    auto it = types.find(t);
+    if (it != types.end())
+        return it->second.get();
+    auto ti = std::make_unique<TypeInfo>(TypeInfo{Kind::Unsupported, UNIQTYPE_SIZE_IN_BYTES(t), t});
+    fill(*ti);
+    return types.emplace(t, std::move(ti)).first->second.get();
+}
+
+std::mutex functions_mutex;
+std::vector<Function *> functions;
+
+thread_local int host_depth;
+thread_local bool error_pending;
+thread_local std::string error_text;
+
+} // namespace
+
+const TypeInfo *type_info(const struct uniqtype *t)
+{
+    std::lock_guard lock(types_mutex);
+    return info_locked(t);
+}
+
+std::string resolve(Function &f)
+{
+    f.type = __liballocs_get_alloc_type ? __liballocs_get_alloc_type(f.fn) : nullptr;
+    if (!f.type)
+        return "no liballocs type for this function; run with LD_PRELOAD=" LINKPY_LIBALLOCS_PRELOAD;
+    if (UNIQTYPE_KIND(f.type) != SUBPROGRAM)
+        return "liballocs types this function as " + spell(f.type) + ", not as a function";
+    const unsigned nret = f.type->un.subprogram.nret, narg = f.type->un.subprogram.narg;
+    f.ret = type_info(nret ? f.type->related[0].un.t.ptr : nullptr);
+    if (f.ret->kind == Kind::Pointer || f.ret->kind == Kind::CharPtr)
+        return "return type '" + spell(f.ret->t) + "' is a pointer";
+    if (is_variadic(f.type))
+        return "variadic functions are not supported";
+    if (f.ret->kind == Kind::Unsupported)
+        return "return type: " + f.ret->why + " is not supported";
+    f.params.clear();
+    for (unsigned i = 0; i < narg; ++i)
+    {
+        const TypeInfo *p = type_info(f.type->related[nret + i].un.t.ptr);
+        if (p->kind == Kind::Unsupported)
+            return "parameter " + std::to_string(i + 1) + ": " + p->why + " is not supported";
+        f.params.push_back(p);
+    }
+
+    // ffitypes.c allocates struct ffi_types; they live as long as the cif.
+    auto drop = [&f] {
+        for (ffi_type *a : f.arg_ffi)
+            if (a)
+                free_ffi_type(a);
+        if (f.ret_ffi)
+            free_ffi_type(f.ret_ffi);
+        f.arg_ffi.clear();
+        f.ret_ffi = nullptr;
+    };
+    f.arg_ffi.clear();
+    f.ret_ffi = f.ret->kind == Kind::Void ? &ffi_type_void : ffi_type_for_uniqtype(f.ret->t);
+    if (!f.ret_ffi)
+        return "no libffi type for the return type '" + spell(f.ret->t) + "'";
+    for (unsigned i = 0; i < narg; ++i)
+    {
+        f.arg_ffi.push_back(ffi_type_for_uniqtype(f.params[i]->t));
+        if (!f.arg_ffi.back())
+        {
+            std::string e = "no libffi type for parameter " + std::to_string(i + 1) + " '"
+                + spell(f.params[i]->t) + "'";
+            drop();
+            return e;
+        }
+    }
+    if (ffi_prep_cif(&f.cif, FFI_DEFAULT_ABI, narg, f.ret_ffi, f.arg_ffi.data()) != FFI_OK)
+    {
+        drop();
+        return "libffi cannot describe this call (ffi_prep_cif failed)";
+    }
+    return "";
+}
+
+std::string cross_reject(const Function &f, bool cross_byref)
+{
+    if (cross_byref)
+        return "";
+    for (std::size_t i = 0; i < f.params.size(); ++i)
+        if (f.params[i]->kind == Kind::Pointer)
+            return std::string("cross-language call ") + f.module + "." + f.name + ": parameter "
+                + std::to_string(i + 1) + " of type '" + spell(f.params[i]->t)
+                + "' is passed by reference; by-reference does not cross language boundaries (v1) -- "
+                  "only scalars, char* strings and by-value structs may cross";
+    return "";
+}
+
+bool install_closure(Function &f, Handler h)
+{
+    void *code = nullptr;
+    auto *cl = static_cast<ffi_closure *>(ffi_closure_alloc(sizeof(ffi_closure), &code));
+    if (!cl)
+        return false;
+    if (ffi_prep_closure_loc(cl, &f.cif, h, &f, code) != FFI_OK)
+    {
+        ffi_closure_free(cl);
+        return false;
+    }
+    {
+        std::lock_guard lock(functions_mutex);
+        try
+        {
+            functions.push_back(&f);
+        }
+        catch (const std::bad_alloc &)
+        {
+            ffi_closure_free(cl);
+            return false;
+        }
+    }
+    *f.slot = code;
+    return true;
+}
+
+std::string init_lib_dir(const Function &f)
+{
+    Dl_info info;
+    if (!dladdr(f.fn, &info) || !info.dli_fname)
+        return "";
+    char real[PATH_MAX];
+    if (!realpath(info.dli_fname, real))
+        return "";
+    char *slash = std::strrchr(real, '/');
+    if (!slash)
+        return "";
+    return std::string(real, slash == real ? 1 : slash - real);
+}
+
+void fail(const Function &f, const std::string &what)
+{
+    std::fprintf(stderr, "linkpy: ERROR: %s.%s: %s\n", f.module, f.name, what.c_str());
+    std::abort();
+}
+
+extern "C" {
+
+Function *const *linkpy_uq_functions(size_t *n)
+{
+    std::lock_guard lock(functions_mutex);
+    *n = functions.size();
+    return functions.data();
+}
+
+void linkpy_uq_host_enter() { ++host_depth; }
+void linkpy_uq_host_leave() { --host_depth; }
+int linkpy_uq_in_host_call() { return host_depth > 0; }
+
+void linkpy_uq_set_error(const char *msg)
+{
+    if (error_pending)
+        return;
+    try
+    {
+        error_text = msg ? msg : "";
+        error_pending = true;
+    }
+    catch (const std::bad_alloc &)
+    {
+        // Pending with no text: the host still raises.
+        error_text.clear();
+        error_pending = true;
+    }
+}
+
+int linkpy_uq_take_error(char *buf, size_t n)
+{
+    if (!error_pending)
+        return 0;
+    if (n)
+    {
+        size_t len = std::min(error_text.size(), n - 1);
+        std::memcpy(buf, error_text.data(), len);
+        buf[len] = '\0';
+    }
+    error_pending = false;
+    error_text.clear();
+    return 1;
+}
+
+} // extern "C"
+
+} // namespace linkpy::uq

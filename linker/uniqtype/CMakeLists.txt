@@ -41,19 +41,22 @@ set(LINKPY_UQ_ENV "LD_PRELOAD=${LINKPY_LIBALLOCS_PRELOAD}:${LINKPY_BASETYPES_PRO
 
 # uniqtype -> ffi_type, the same mapping the VM extensions' function proxies use.
 add_library(linkpy_uq_ffitypes STATIC "${_uq_vmext_common}/ffitypes.c")
-target_include_directories(linkpy_uq_ffitypes PRIVATE ${LINKPY_UQ_INCLUDE_DIRS} "${LINKPY_FFI_INCLUDE_DIR}")
+target_include_directories(linkpy_uq_ffitypes PRIVATE ${LINKPY_UQ_INCLUDE_DIRS})
+# ffitypes.h includes <ffi.h>.
+target_include_directories(linkpy_uq_ffitypes PUBLIC "${LINKPY_FFI_INCLUDE_DIR}")
 target_link_libraries(linkpy_uq_ffitypes PUBLIC "${LINKPY_FFI_LIB}")
 set_target_properties(linkpy_uq_ffitypes PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # linkpy_uq_allocscc(<out> SOURCES <files> [INCLUDE_DIRS <dirs>] [LINK <args>]
-#                    META_BASE <dir>)
+#                    [DEPENDS <files or targets>] META_BASE <dir>)
 #
 # Build <out> from SOURCES with allocscc and LINKPY_UQ_CFLAGS, writing its
 # -meta.so under META_BASE (the run's META_BASE must name the same directory).
-# LINK goes after the sources (-shared, libraries). The caller adds a target
-# depending on <out>.
+# LINK goes after the sources (-shared, libraries). DEPENDS names what else
+# <out> is rebuilt after, such as a CMake-built library LINK names. The caller
+# adds a target depending on <out>.
 function(linkpy_uq_allocscc out)
-    cmake_parse_arguments(ARG "" "META_BASE" "SOURCES;INCLUDE_DIRS;LINK" ${ARGN})
+    cmake_parse_arguments(ARG "" "META_BASE" "SOURCES;INCLUDE_DIRS;LINK;DEPENDS" ${ARGN})
     if(NOT ARG_SOURCES OR NOT ARG_META_BASE)
         message(FATAL_ERROR "linkpy_uq_allocscc(${out}): SOURCES and META_BASE are required")
     endif()
@@ -71,11 +74,31 @@ function(linkpy_uq_allocscc out)
                 ${ARG_SOURCES} -o "${out}" ${ARG_LINK}
         # allocscc leaves its intermediates in the working directory.
         WORKING_DIRECTORY "${out_dir}"
-        DEPENDS ${ARG_SOURCES}
+        DEPENDS ${ARG_SOURCES} ${ARG_DEPENDS}
         COMMENT "linkpy uniqtype: building ${out_name} with allocscc"
         VERBATIM)
 endfunction()
 
-foreach(_v LINKPY_UQ_INCLUDE_DIRS LINKPY_UQ_CFLAGS LINKPY_UQ_ENV)
+# The C compiler is the system's and the C++ one g++-16 (top of
+# linker/CMakeLists.txt). A C++ link of C objects (ffitypes.c) adds the C
+# compiler's runtime directory as -L, ahead of g++-16's, and it holds an older
+# libstdc++ that lacks what g++-16's headers call. The C++ driver links the C
+# runtime itself. Exported with the variables below, for the tests.
+set(CMAKE_C_IMPLICIT_LINK_DIRECTORIES ${CMAKE_CXX_IMPLICIT_LINK_DIRECTORIES})
+
+# The VM-neutral core each callee runtime links: function types from
+# liballocs, admissibility, libffi closures in the slots, the registry and
+# error C ABI a host module reaches. checkfail.cpp gives the runtimes the
+# link-time check's text without linkgen's libdw.
+add_library(linkpy_uq_core STATIC uqcore.cpp ../common/checkfail.cpp)
+target_include_directories(linkpy_uq_core
+    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../common"
+    PRIVATE ${LINKPY_UQ_INCLUDE_DIRS})
+target_compile_definitions(linkpy_uq_core PRIVATE
+    LINKPY_LIBALLOCS_PRELOAD="${LINKPY_LIBALLOCS_PRELOAD}")
+target_link_libraries(linkpy_uq_core PUBLIC linkpy_uq_ffitypes "${LINKPY_FFI_LIB}" ${CMAKE_DL_LIBS})
+set_target_properties(linkpy_uq_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+foreach(_v LINKPY_UQ_INCLUDE_DIRS LINKPY_UQ_CFLAGS LINKPY_UQ_ENV CMAKE_C_IMPLICIT_LINK_DIRECTORIES)
     set(${_v} "${${_v}}" PARENT_SCOPE)
 endforeach()

@@ -1,0 +1,154 @@
+// The uniqtype mode's core on its own: libfns.so's functions typed by
+// liballocs (resolve, type_info), a libffi closure in a slot, and the error
+// hand-off a host module reads.
+#include <climits>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+#include "uqcore.hpp"
+
+using namespace linkpy::uq;
+
+extern "C" {
+struct pt;
+union u;
+int add(int, int);
+double scale(double, int);
+double norm1(struct pt);
+int takes_union(union u);
+char *name(void);
+int deref(int *);
+int vsum(int, ...);
+struct bf;
+struct f2;
+struct tag;
+int takes_bf(struct bf);
+float sum_f2(struct f2);
+int tag0(struct tag);
+}
+
+static int failures;
+#define CHECK(c) \
+    do { if (!(c)) { std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #c); ++failures; } } while (0)
+
+static void *slots[10];
+
+static Function fn(const char *n, void *f, int i)
+{
+    Function r{};
+    r.name = n;
+    r.module = "fns";
+    r.fn = f;
+    r.slot = &slots[i];
+    return r;
+}
+
+static bool has(const std::string &s, const char *part) { return s.find(part) != std::string::npos; }
+
+// The test handler: the sum of the int arguments, widened as libffi wants it.
+static Function *seen;
+static void sum_ints(ffi_cif *cif, void *ret, void **args, void *user)
+{
+    seen = static_cast<Function *>(user);
+    int sum = 0;
+    for (unsigned i = 0; i < cif->nargs; ++i)
+        sum += *static_cast<int *>(args[i]);
+    *static_cast<ffi_sarg *>(ret) = sum;
+}
+
+int main()
+{
+    Function f_add = fn("add", (void *) add, 0), f_scale = fn("scale", (void *) scale, 1),
+             f_norm1 = fn("norm1", (void *) norm1, 2), f_union = fn("takes_union", (void *) takes_union, 3),
+             f_name = fn("name", (void *) name, 4), f_deref = fn("deref", (void *) deref, 5),
+             f_vsum = fn("vsum", (void *) vsum, 6);
+
+    std::string e;
+    CHECK((e = resolve(f_add)) == "");
+    CHECK(f_add.ret && f_add.ret->kind == Kind::SInt && f_add.params.size() == 2);
+    CHECK((e = resolve(f_scale)) == "");
+    CHECK(f_scale.ret && f_scale.ret->kind == Kind::Float && f_scale.params.size() == 2
+          && f_scale.params[0]->kind == Kind::Float && f_scale.params[1]->kind == Kind::SInt);
+    CHECK((e = resolve(f_norm1)) == "");
+    CHECK((e = resolve(f_union)).find("union") != std::string::npos);
+    std::fprintf(stderr, "takes_union: %s\n", e.c_str());
+    CHECK(has(e = resolve(f_name), "pointer"));
+    std::fprintf(stderr, "name: %s\n", e.c_str());
+    CHECK(has(e = resolve(f_vsum), "variadic"));
+    std::fprintf(stderr, "vsum: %s\n", e.c_str());
+
+    Function f_bf = fn("takes_bf", (void *) takes_bf, 7), f_f2 = fn("sum_f2", (void *) sum_f2, 8),
+             f_tag = fn("tag0", (void *) tag0, 9);
+    CHECK(has(e = resolve(f_bf), "bit-field a"));
+    std::fprintf(stderr, "takes_bf: %s\n", e.c_str());
+    CHECK(has(e = resolve(f_f2), "array of float"));
+    std::fprintf(stderr, "sum_f2: %s\n", e.c_str());
+    CHECK((e = resolve(f_tag)) == "");
+    CHECK(f_tag.params.size() == 1 && f_tag.params[0]->kind == Kind::Struct
+          && f_tag.params[0]->members.size() == 1 && !f_tag.params[0]->has_padding
+          && f_tag.params[0]->members[0].type->kind == Kind::CharArray
+          && f_tag.params[0]->members[0].type->length == 8);
+
+    // A pointer parameter resolves, but crosses to another VM only by reference.
+    CHECK((e = resolve(f_deref)) == "");
+    CHECK(f_deref.params.size() == 1 && f_deref.params[0]->kind == Kind::Pointer);
+    CHECK(has(e = cross_reject(f_deref, false), "by-reference does not cross language boundaries"));
+    std::fprintf(stderr, "deref: %s\n", e.c_str());
+    CHECK(cross_reject(f_deref, true) == "");
+    CHECK(cross_reject(f_add, false) == "");
+
+    // struct pt { int x; double y; }: 4 bytes after x that no member covers.
+    CHECK(f_norm1.params.size() == 1);
+    if (f_norm1.params.size() == 1)
+    {
+        const TypeInfo *t = f_norm1.params[0];
+        CHECK(t == type_info(t->t));
+        CHECK(t->kind == Kind::Struct && t->size == 16 && t->has_padding);
+        CHECK(t->members.size() == 2);
+        if (t->members.size() == 2)
+        {
+            CHECK(!std::strcmp(t->members[0].name, "x") && t->members[0].offset == 0
+                  && t->members[0].type->kind == Kind::SInt);
+            CHECK(!std::strcmp(t->members[1].name, "y") && t->members[1].offset == 8
+                  && t->members[1].type->kind == Kind::Float);
+        }
+    }
+
+    // add's slot holds a closure into the handler, with add's Function as its data.
+    CHECK(install_closure(f_add, sum_ints));
+    CHECK(slots[0] != nullptr);
+    if (slots[0])
+    {
+        int r = reinterpret_cast<int (*)(int, int)>(slots[0])(2, 3);
+        CHECK(r == 5);
+        CHECK(seen == &f_add);
+    }
+    std::size_t n = 0;
+    Function *const *all = linkpy_uq_functions(&n);
+    CHECK(n == 1 && all[0] == &f_add);
+
+    // The test runs in libfns.so's directory.
+    std::string dir = init_lib_dir(f_add);
+    char here[PATH_MAX];
+    CHECK(realpath(".", here) && dir == here);
+    std::fprintf(stderr, "init_lib_dir: %s\n", dir.c_str());
+
+    char buf[8] = "x";
+    CHECK(!linkpy_uq_take_error(buf, sizeof buf));
+    linkpy_uq_set_error("e");
+    CHECK(linkpy_uq_take_error(buf, sizeof buf) == 1 && !std::strcmp(buf, "e"));
+    CHECK(linkpy_uq_take_error(buf, sizeof buf) == 0);
+
+    CHECK(!linkpy_uq_in_host_call());
+    linkpy_uq_host_enter();
+    CHECK(linkpy_uq_in_host_call());
+    linkpy_uq_host_leave();
+    CHECK(!linkpy_uq_in_host_call());
+
+    if (failures)
+        return 1;
+    std::printf("ok\n");
+    return 0;
+}

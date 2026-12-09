@@ -32,3 +32,29 @@ set_tests_properties(uq_ffitypes_array PROPERTIES
     ENVIRONMENT "${LINKPY_UQ_ENV};META_BASE=${_uq_dir}/meta"
     # liballocs' own chatter on stderr comes first.
     PASS_REGULAR_EXPRESSION "(^|\n)ok\n")
+
+# The VM-neutral core (linkpy_uq_core) on its own: function types from
+# liballocs, a libffi closure in a slot, the error hand-off. libfns.so (lib.c)
+# carries the functions; main by the plain compiler, as for ffitypes_array.
+set(_uq_src "${CMAKE_CURRENT_SOURCE_DIR}/core")
+set(_uq_dir "${CMAKE_CURRENT_BINARY_DIR}/core")
+linkpy_uq_allocscc("${_uq_dir}/libfns.so" SOURCES "${_uq_src}/lib.c"
+    LINK -shared META_BASE "${_uq_dir}/meta")
+add_custom_target(uq_core_lib ALL DEPENDS "${_uq_dir}/libfns.so")
+add_executable(uq_core_main "${_uq_src}/main.cpp")
+set_target_properties(uq_core_main PROPERTIES
+    OUTPUT_NAME main RUNTIME_OUTPUT_DIRECTORY "${_uq_dir}"
+    BUILD_RPATH "${_uq_dir};${LINKPY_LIBALLOCS_DIR}/lib"
+    LINK_DEPENDS "${_uq_dir}/libfns.so")
+add_dependencies(uq_core_main uq_core_lib)
+# PIE (g++-16 does not default to it): a non-PIE main's &add is its own PLT
+# entry, which liballocs has no type for, not libfns.so's add.
+set_target_properties(uq_core_main PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_link_options(uq_core_main PRIVATE -pie)
+target_link_libraries(uq_core_main PRIVATE
+    "${_uq_dir}/libfns.so" linkpy_uq_core "${LINKPY_LIBALLOCS_DIR}/lib/liballocs.so")
+add_test(NAME uq_core COMMAND $<TARGET_FILE:uq_core_main>)
+set_tests_properties(uq_core PROPERTIES
+    WORKING_DIRECTORY "${_uq_dir}"
+    ENVIRONMENT "${LINKPY_UQ_ENV};META_BASE=${_uq_dir}/meta"
+    PASS_REGULAR_EXPRESSION "(^|\n)ok\n")

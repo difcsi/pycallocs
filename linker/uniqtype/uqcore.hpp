@@ -1,0 +1,83 @@
+#pragma once
+#include <cstddef>
+#include <string>
+#include <vector>
+#include <ffi.h>
+
+// The uniqtype mode's VM-neutral core, linked statically into each callee
+// runtime: a stub function's type from liballocs, read into TypeInfos the
+// converters walk, checked against what LinkPy can marshal, and its call made
+// a libffi closure in the function's slot. Nothing here throws; errors come
+// back as text, without the "linkpy: ERROR:" prefix the caller adds.
+
+struct uniqtype;
+
+namespace linkpy::uq {
+
+enum class Kind { Void, Bool, SInt, UInt, Float, CharPtr, Pointer, Struct, CharArray, Unsupported };
+
+struct TypeInfo;
+struct Member { const char *name; unsigned offset; const TypeInfo *type; };
+struct TypeInfo
+{
+    Kind kind;
+    unsigned size;
+    const struct uniqtype *t;
+    bool has_padding = false;    // Struct: bytes no member covers (zeroed on the way into C)
+    std::vector<Member> members; // Struct
+    unsigned length = 0;         // CharArray: N
+    std::string why;             // Unsupported: e.g. "union hw", "bit-field x", "array of float"
+};
+
+// Cached per uniqtype, never null. Pointer and CharPtr do not describe their
+// pointee: a by-reference value crosses as an address.
+const TypeInfo *type_info(const struct uniqtype *t);
+
+struct Function
+{
+    const char *name, *module;
+    void *fn;
+    void **slot;
+    const struct uniqtype *type;
+    const TypeInfo *ret;
+    std::vector<const TypeInfo *> params;
+    ffi_cif cif;
+    std::vector<ffi_type *> arg_ffi;
+    ffi_type *ret_ffi;
+    void *lang = nullptr; // the callee runtime's per-function state
+};
+
+// liballocs lookup + TypeInfo + admissibility + ffi_cif. "" or the error text.
+std::string resolve(Function &f);
+// What a cross-language call adds: a Pointer param needs cross_byref. "" or
+// the error text, which names the function itself (the auditor's wording).
+std::string cross_reject(const Function &f, bool cross_byref);
+
+using Handler = void (*)(ffi_cif *, void *ret, void **args, void *user);
+// A closure calling h with &f as its user data into *f.slot, and f into the
+// registry (linkpy_uq_functions). f must outlive the process's calls.
+bool install_closure(Function &f, Handler h);
+// The directory of the library holding f.fn, "" on failure.
+std::string init_lib_dir(const Function &f);
+
+// "linkpy: ERROR: <module>.<name>: <what>" on stderr, then abort().
+[[noreturn]] void fail(const Function &f, const std::string &what);
+
+// The C ABI a host module reaches with dlsym on the libinit.so handle. A call
+// from a host VM runs between host_enter and host_leave; a callee runtime that
+// sees in_host_call leaves its error with set_error for the host to raise,
+// rather than abort. The error is per thread.
+extern "C" {
+// Every Function with a closure installed, in installation order. The array
+// is valid until the next install_closure.
+Function *const *linkpy_uq_functions(size_t *n);
+void linkpy_uq_host_enter();
+void linkpy_uq_host_leave();
+int linkpy_uq_in_host_call();
+// Copies msg; an error already pending is kept (the first is the cause).
+void linkpy_uq_set_error(const char *msg);
+// 1 and the message, truncated to n - 1 bytes, if one was pending.
+int linkpy_uq_take_error(char *buf, size_t n);
+}
+
+} // namespace linkpy::uq

@@ -19,7 +19,6 @@
 
 namespace linkpy::gen {
 
-const char *lang_name(Callee c) { return c == Callee::Lua ? "Lua" : "Python"; }
 // Namespace qualifier gen_code emits before run_function[_void], selecting the
 // callee-language marshaller in the (possibly two-marshaller) linkstub TU.
 const char *callee_ns(Callee c) { return c == Callee::Lua ? "linkpy::lua" : "linkpy::py"; }
@@ -116,36 +115,6 @@ std::vector<FunLinkEntry> load_linkmap(const std::string &dwarf_path)
     }
 
     return linkmap;
-}
-
-std::string check_failure(const check::CheckReport &report, const std::vector<FunLinkEntry> &linkmap,
-                          Callee callee, const std::string &hint)
-{
-    std::ostringstream err;
-    if (!report.complete)
-    {
-        err << report.errors;
-        err << "linkpy: ERROR: refusing to load libinit.so: the check of its " << lang_name(callee)
-            << " functions did not finish (" << hint << ")" << std::endl;
-        return err.str();
-    }
-    if (report.missing.empty())
-        return "";
-    for (const auto &[index, why] : report.missing)
-    {
-        const FunLinkEntry &entry = linkmap[index];
-        err << "linkpy: ERROR: " << entry.module_name << "." << entry.name;
-        if (!entry.decl_file.empty())
-            err << " (stub " << entry.decl_file << ":" << entry.decl_line << ")";
-        err << ": " << why << std::endl;
-    }
-    err << "linkpy: module search path:";
-    for (const auto &dir : report.search_path)
-        err << " " << dir;
-    err << std::endl;
-    err << "linkpy: ERROR: refusing to load libinit.so: " << report.missing.size() << " of "
-        << linkmap.size() << " " << lang_name(callee) << " function(s) missing" << std::endl;
-    return err.str();
 }
 
 std::string validate(const std::vector<FunLinkEntry> &linkmap, const Options &opts)
