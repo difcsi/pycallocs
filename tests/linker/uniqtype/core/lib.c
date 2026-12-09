@@ -27,6 +27,10 @@ char *name(void) { return name_buf; }
 
 int deref(int *p) { return *p; }
 
+/* Only a pointer to plain char is a string, as in the JIT path. */
+int slen(const char *s) { int n = 0; while (s[n]) ++n; return n; }
+int ufirst(unsigned char *p) { return p[0]; }
+
 int vsum(int n, ...)
 {
     va_list ap;

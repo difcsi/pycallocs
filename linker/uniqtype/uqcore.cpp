@@ -197,9 +197,15 @@ void fill(TypeInfo &ti)
         else
             ti.why = spell(t);
         return;
+    // Only char * is a string, as in the JIT marshallers and the auditor's
+    // cross rule; unsigned char * is a buffer. signed char * shares char's
+    // encoding and so is a string too: uniqtypes cannot tell them apart.
     case ADDRESS:
-        ti.kind = is_char(t->related[0].un.t.ptr) ? Kind::CharPtr : Kind::Pointer;
+    {
+        const struct uniqtype *p = t->related[0].un.t.ptr;
+        ti.kind = is_char(p) && p->un.base.enc == DW_ATE_signed_char ? Kind::CharPtr : Kind::Pointer;
         return;
+    }
     case ARRAY:
     {
         const struct uniqtype *elem = UNIQTYPE_ARRAY_ELEMENT_TYPE(t);

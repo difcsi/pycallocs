@@ -20,6 +20,8 @@ double norm1(struct pt);
 int takes_union(union u);
 char *name(void);
 int deref(int *);
+int slen(const char *);
+int ufirst(unsigned char *);
 int vsum(int, ...);
 struct bf;
 struct f2;
@@ -33,7 +35,7 @@ static int failures;
 #define CHECK(c) \
     do { if (!(c)) { std::fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #c); ++failures; } } while (0)
 
-static void *slots[10];
+static void *slots[12];
 
 static Function fn(const char *n, void *f, int i)
 {
@@ -97,6 +99,12 @@ int main()
     CHECK(has(e = cross_reject(f_deref, false), "by-reference does not cross language boundaries"));
     std::fprintf(stderr, "deref: %s\n", e.c_str());
     CHECK(cross_reject(f_deref, true) == "");
+
+    // A string is a pointer to plain char; unsigned char * is a buffer.
+    Function f_slen = fn("slen", (void *) slen, 10), f_ufirst = fn("ufirst", (void *) ufirst, 11);
+    CHECK((e = resolve(f_slen)) == "" && f_slen.params.size() == 1 && f_slen.params[0]->kind == Kind::CharPtr);
+    CHECK((e = resolve(f_ufirst)) == "" && f_ufirst.params.size() == 1
+          && f_ufirst.params[0]->kind == Kind::Pointer);
     CHECK(cross_reject(f_add, false) == "");
 
     // struct pt { int x; double y; }: 4 bytes after x that no member covers.
