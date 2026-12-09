@@ -550,10 +550,17 @@ int linkpy_uq_bind_pending(char *buf, size_t n)
         for (Deferred &d : deferred)
             all.push_back(&d);
     }
+    // No function to name yet: the form's <module>.<name> is this one's.
+    catch (const std::bad_alloc &)
+    {
+        if (n)
+            std::snprintf(buf, n, "linkpy_uq_bind_pending: out of memory listing the libraries to bind");
+        return 1;
+    }
     catch (...)
     {
         if (n)
-            std::snprintf(buf, n, "out of memory listing the libraries to bind");
+            std::snprintf(buf, n, "linkpy_uq_bind_pending: cannot list the libraries to bind");
         return 1;
     }
     int failed = 0;

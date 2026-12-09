@@ -110,7 +110,8 @@ LINKPY_UQ_API int linkpy_uq_take_error(char *buf, size_t n);
 // Runs every deferred bind still pending (dlopen: defer), as a host does
 // right after loading a library. 0 if all succeeded; 1 if one failed, with
 // "<module>.<name>: <what>" in buf, truncated to n - 1 bytes, as a refused
-// load: calls into that library abort. A failure is reported once.
+// load: calls into that library abort. A failure is reported once. If the
+// libraries cannot be listed, "linkpy_uq_bind_pending: <what>" instead.
 LINKPY_UQ_API int linkpy_uq_bind_pending(char *buf, size_t n);
 // Not called from C: a lazy thunk jumps to it with %r11 = its slot, and the
 // argument registers as the caller left them (uqcore.cpp).
