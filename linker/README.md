@@ -582,7 +582,10 @@ A VM host loads the library with `linkpy.load` as before. `linkpy.load`
 recognises a uniqtype-mode library by its `linkpy_uniqtype_mode` symbol and
 hands it to `_linkpy_uq` (on `PYTHONPATH`) or `linkpy_uq` (on `LUA_CPATH`),
 which opens it `RTLD_LOCAL` and makes it global only once it has been
-accepted. A host refuses a callee in its own language with linkgen's wording.
+accepted. A host refuses a callee in its own language, as the auditor refuses
+a same-language linkstub, with a host's wording: `linkpy: ERROR: <path>: the
+host language matches the callee language (<lang>); a same-language stub
+library would alias two interpreters in one process`.
 The link-time check (each foreign function exists) runs at load, with the
 JIT path's code and cache, unless `LINKPY_CHECK=0`.
 
