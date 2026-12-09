@@ -147,4 +147,18 @@ if(LUA_FOUND)
     target_link_libraries(linkpy_uq_conv_lua PUBLIC linkpy_uq_core PkgConfig::LUA)
     set_target_properties(linkpy_uq_conv_lua PROPERTIES POSITION_INDEPENDENT_CODE ON
         CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+
+    # The runtime a Lua callee's stub library links: linkpy_uq_bind, the
+    # state, the handler every closure calls. luacheck.cpp and its company
+    # are the link-time check's.
+    add_library(linkpy_uq_lua SHARED callee_lua.cpp
+        ../lua/luacpputils.cpp ../lua/luacheck.cpp ../common/linkcheck.cpp
+        ../common/linkstub_cache.cpp ../common/linkmap.cpp)
+    target_include_directories(linkpy_uq_lua PRIVATE ../lua ../common)
+    target_link_libraries(linkpy_uq_lua PRIVATE linkpy_uq_conv_lua linkpy_uq_core
+        PkgConfig::LUA "${LINKPY_FFI_LIB}")
+    set_target_properties(linkpy_uq_lua PROPERTIES
+        CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+    # As linkpy_uq_py's: its calls stay inside it beside the Python runtime.
+    target_link_options(linkpy_uq_lua PRIVATE "LINKER:-Bsymbolic-functions")
 endif()

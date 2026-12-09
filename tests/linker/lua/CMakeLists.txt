@@ -11,12 +11,12 @@
 #   lua_generated_header — header derived from ---@ hints by luahgen (no
 #                          hand-written .lua.h): the full Lua pipeline end to end.
 
-add_linkpy_test(simple_divide LANG lua PRELINK)
+add_linkpy_test(simple_divide LANG lua PRELINK UNIQTYPE)
 # dlopen_divide: the Lua mirror of the Python dlopen test -- resolves divide() at
 # runtime via dlopen + dlsym instead of load-time linking (see ../cpython).
-add_linkpy_test(dlopen_divide LANG lua DLOPEN)
-add_linkpy_test(struct LANG lua)
-add_linkpy_test(struct_arg LANG lua PRELINK)
+add_linkpy_test(dlopen_divide LANG lua DLOPEN UNIQTYPE)
+add_linkpy_test(struct LANG lua UNIQTYPE)
+add_linkpy_test(struct_arg LANG lua PRELINK UNIQTYPE)
 # prelink_same_source: the auditor's cached linkstub.cpp and linkpygen's are
 # byte-identical (see ../cpython/check_prelink_same_source.sh).
 get_test_property(lua_struct_arg ENVIRONMENT _struct_arg_env)
@@ -26,7 +26,7 @@ add_test(NAME lua_prelink_same_source
 set_tests_properties(lua_prelink_same_source PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/struct_arg"
     ENVIRONMENT "${_struct_arg_env}")
-add_linkpy_test(generated_header LANG lua GENERATE_HEADERS)
+add_linkpy_test(generated_header LANG lua GENERATE_HEADERS UNIQTYPE)
 
 # missing_function: a stub whose Lua function does not exist refuses the load,
 # whether the init library is a start-up dependency or dlopen()ed (as
@@ -88,14 +88,14 @@ set_tests_properties(lua_check_cache PROPERTIES
 # rebind: each call sees the module as it is at that moment -- a function
 # reassigned in the module's table and a module replaced in package.loaded --
 # so the function may not be kept across calls (see ../cpython).
-add_linkpy_test(rebind LANG lua)
+add_linkpy_test(rebind LANG lua UNIQTYPE)
 
 # init_lib_dir: the Lua module sits next to libinit.so (copied there at
 # configure time), with no LUA_PATH pointing at it, and the program runs from
 # another directory (./?.lua would find it otherwise): the init library's
 # directory must be on the module search path, the prelinked linkstub's too
 # (see ../cpython).
-add_linkpy_test(init_lib_dir LANG lua PRELINK)
+add_linkpy_test(init_lib_dir LANG lua PRELINK UNIQTYPE)
 foreach(_t init_lib_dir init_lib_dir_prelinked)
     file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/init_lib_dir/beside/beside.lua"
          DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/${_t}")
@@ -108,7 +108,7 @@ endforeach()
 # so the linkstub's state must start at the first call, not at load time (the
 # module is only reachable through that LUA_PATH; see ../cpython). Nothing is
 # reachable at load time, so the link-time check is off.
-add_linkpy_test(env_after_load LANG lua DLOPEN)
+add_linkpy_test(env_after_load LANG lua DLOPEN UNIQTYPE)
 set_property(TEST lua_env_after_load APPEND PROPERTY ENVIRONMENT
     "LATE_MODULE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/env_after_load/elsewhere" "LINKPY_CHECK=0")
 
@@ -130,7 +130,7 @@ set_tests_properties(lua_linkstub_pch PROPERTIES
 # byref test; enable both with -DLINKPY_BYREF_TESTS=ON).
 # ---------------------------------------------------------------------------
 if(LINKPY_BYREF_TESTS)
-    add_linkpy_byref_test(ptr_arg LANG lua)
+    add_linkpy_byref_test(ptr_arg LANG lua UNIQTYPE)
 else()
     message(STATUS "linkpy: Lua by-reference (ptr_arg) test disabled; "
                    "-DLINKPY_BYREF_TESTS=ON (with liballocs paths) to enable")
@@ -151,3 +151,50 @@ foreach(_variant with_transition direct)
     add_test(NAME ${_t} COMMAND ${_t})
 endforeach()
 target_compile_definitions(lua_call_native_direct PRIVATE NO_TRANSITION)
+
+if(LINKPY_UNIQTYPE)
+    # uq_no_preload: without the liballocs preload no stub function has a
+    # type, so the uniqtype libinit.so refuses to load (see ../cpython).
+    get_test_property(lua_simple_divide_uniqtype ENVIRONMENT _uq_env)
+    list(FILTER _uq_env EXCLUDE REGEX "^LD_PRELOAD=")
+    add_test(NAME lua_uq_no_preload
+        COMMAND sh "${LINKPY_TESTS_DIR}/uniqtype/check_refused.sh"
+                "^linkpy: ERROR: [a-z]+\\.[a-z]+: no liballocs type for this function; run with LD_PRELOAD="
+                $<TARGET_FILE:lua_simple_divide_uniqtype_main>)
+    set_tests_properties(lua_uq_no_preload PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide_uniqtype"
+        ENVIRONMENT "${_uq_env}")
+
+    # uq_missing_function: the link-time check refuses a start-up library
+    # whose function is missing; a dlopen()ed one is checked at its bind,
+    # the first call, which aborts with the same report.
+    foreach(_fixture simple_divide dlopen_divide)
+        if(_fixture STREQUAL simple_divide)
+            set(_t lua_uq_missing_function)
+            set(_mode refused)
+        else()
+            set(_t lua_uq_missing_function_dlopen)
+            set(_mode first_call)
+        endif()
+        get_test_property(lua_${_fixture}_uniqtype ENVIRONMENT _fixture_env)
+        add_test(NAME ${_t}
+            COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_missing_function_uq.sh" ${_mode}
+                    $<TARGET_FILE:lua_${_fixture}_uniqtype_main>)
+        set_tests_properties(${_t} PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${_fixture}_uniqtype"
+            ENVIRONMENT "${_fixture_env}")
+    endforeach()
+
+    # The twins' share of their plain tests' set-up above.
+    set_property(TEST lua_env_after_load_uniqtype APPEND PROPERTY ENVIRONMENT
+        "LATE_MODULE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/env_after_load/elsewhere" "LINKPY_CHECK=0")
+    # Its dlopen("libinit.so") is the auditor's to redirect in the plain test.
+    # Not main's rpath: liballocs' dlopen wrapper is the caller the loader sees.
+    set_property(TEST lua_env_after_load_uniqtype APPEND PROPERTY ENVIRONMENT_MODIFICATION
+        "LD_LIBRARY_PATH=path_list_append:${CMAKE_CURRENT_BINARY_DIR}/env_after_load_uniqtype")
+    file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/init_lib_dir/beside/beside.lua"
+         DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/init_lib_dir_uniqtype")
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/init_lib_dir_uniqtype/elsewhere")
+    set_tests_properties(lua_init_lib_dir_uniqtype PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/init_lib_dir_uniqtype/elsewhere")
+endif()

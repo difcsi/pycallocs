@@ -70,6 +70,14 @@ set_tests_properties(uq_core_visibility PROPERTIES PASS_REGULAR_EXPRESSION "^ok\
 add_test(NAME uq_py_visibility
     COMMAND sh "${_uq_src}/visibility.sh" -a "^(_?Py|PY_)" $<TARGET_FILE:linkpy_uq_py>)
 set_tests_properties(uq_py_visibility PROPERTIES PASS_REGULAR_EXPRESSION "^ok\n$")
+# The Lua runtime: the C ABI, and Lua's API should it embed a static Lua,
+# which the modules it loads bind to.
+if(LUA_FOUND)
+    add_test(NAME uq_lua_visibility
+        COMMAND sh "${_uq_src}/visibility.sh" -a "^(lua|luaL|luaopen)_"
+                $<TARGET_FILE:linkpy_uq_lua> $<TARGET_FILE:linkpy_uq_conv_lua>)
+    set_tests_properties(uq_lua_visibility PROPERTIES PASS_REGULAR_EXPRESSION "^ok\n$")
+endif()
 
 # lazy_race: first calls into a deferred (dlopen()ed) stub library on two
 # threads while a third dlopen()s another, whose constructor defers.
@@ -140,3 +148,14 @@ file(GLOB _uq_headers CONFIGURE_DEPENDS "${_uq_src}/include/*.py.h")
 _add_linkpy_uq_twin(python_uq_raise NAME python_uq_raise EXT py
     FIXTURE "${_uq_src}" WORK_DIR "${_uq_dir}" INCLUDE_DIR "${_uq_src}/include" HEADERS ${_uq_headers}
     CHECK "${_uq_src}/check.sh")
+
+# lua_uq_raise: a Lua function that raises, and results that do not convert
+# (not an integer, past the 64-bit range, negative for an unsigned), called
+# from C: each prints what failed and aborts, naming the function.
+if(LUA_FOUND)
+    set(_uq_src "${CMAKE_CURRENT_SOURCE_DIR}/raise_lua")
+    file(GLOB _uq_headers CONFIGURE_DEPENDS "${_uq_src}/include/*.lua.h")
+    _add_linkpy_uq_twin(lua_uq_raise NAME lua_uq_raise EXT lua
+        FIXTURE "${_uq_src}" WORK_DIR "${CMAKE_CURRENT_BINARY_DIR}/raise_lua"
+        INCLUDE_DIR "${_uq_src}/include" HEADERS ${_uq_headers} CHECK "${_uq_src}/check.sh")
+endif()
