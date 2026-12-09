@@ -20,6 +20,9 @@ struct linkpy_uq_fn
 
 /* Defined by each callee runtime. */
 void linkpy_uq_bind(const struct linkpy_uq_fn *fns, int n);
+/* Where a slot's initial lazy thunk jumps, with %r11 = the slot: the
+ * runtime binds the library then (dlopen, uqcore.hpp's defer). */
+void linkpy_uq_lazy(void);
 
 /* Defined (= 1) in the generated init file: a host module asks the loaded
  * library for it to tell the uniqtype mode from the JIT's. */
