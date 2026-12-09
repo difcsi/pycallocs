@@ -296,6 +296,8 @@ std::string resolve(Function &f)
         const TypeInfo *p = type_info(f.type->related[nret + i].un.t.ptr);
         if (p->kind == Kind::Unsupported)
             return "parameter " + std::to_string(i + 1) + ": " + p->why + " is not supported";
+        if (p->kind == Kind::Void)
+            return "parameter " + std::to_string(i + 1) + " has type void";
         f.params.push_back(p);
     }
 
