@@ -636,9 +636,9 @@ static int uniqtype_mode_lib(const char *path)
     return uq;
 }
 
-// An object's DT_RPATH (tag DT_RPATH) or DT_RUNPATH, from its file's .dynamic;
-// "" when it has none.
-static std::string dynamic_path(const MappedFile &f, ElfW(Sxword) tag)
+// Whether an object has the tag DT_RPATH or DT_RUNPATH in its file's
+// .dynamic, and its string (empty when unreadable) in `path`.
+static bool dynamic_path(const MappedFile &f, ElfW(Sxword) tag, std::string &path)
 {
     unsigned n = 0;
     const ElfW(Shdr) *sh = f.sections(n);
@@ -651,10 +651,11 @@ static std::string dynamic_path(const MappedFile &f, ElfW(Sxword) tag)
             if (dyn[j].d_tag == tag)
             {
                 const char *s = f.str(sh[sh[i].sh_link], dyn[j].d_un.d_val);
-                return s != nullptr ? s : "";
+                path = s != nullptr ? s : "";
+                return true;
             }
     }
-    return "";
+    return false;
 }
 
 // The length of the dynamic string token `ref` ($ORIGIN, ${ORIGIN}) at
@@ -707,6 +708,7 @@ static void add_dirs(std::vector<std::string> &dirs, const std::string &list, co
 struct ObjectPaths
 {
     std::string rpath, runpath, origin;
+    bool has_runpath = false; // the tag, even with an empty string, as glibc tests it
     explicit ObjectPaths(const link_map *l)
     {
         std::string file = l->l_name; // "" for the program
@@ -719,9 +721,9 @@ struct ObjectPaths
         const std::size_t slash = file.rfind('/');
         origin = slash == std::string::npos ? "." : file.substr(0, slash);
         const MappedFile f(file.c_str());
-        runpath = dynamic_path(f, DT_RUNPATH);
-        if (runpath.empty()) // ignored beside a DT_RUNPATH
-            rpath = dynamic_path(f, DT_RPATH);
+        has_runpath = dynamic_path(f, DT_RUNPATH, runpath);
+        if (!has_runpath) // ignored beside a DT_RUNPATH
+            dynamic_path(f, DT_RPATH, rpath);
     }
 };
 
@@ -740,7 +742,7 @@ static bool finds_uniqtype_mode_lib(const link_map *req)
         prog = prog->l_prev;
     const ObjectPaths r(req), p(prog);
     std::vector<std::string> dirs;
-    if (r.runpath.empty()) // which stops the search of every DT_RPATH
+    if (!r.has_runpath) // which stops the search of every DT_RPATH
     {
         add_dirs(dirs, r.rpath, ":", r.origin);
         if (prog != req)
