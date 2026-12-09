@@ -175,15 +175,22 @@ if(LINKPY_UNIQTYPE)
     # uq_missing_function: the link-time check refuses a start-up library
     # whose function is missing; a dlopen()ed one's refusal is the loader's
     # (linkpy_uq_bind_pending), so a call into it aborts with the same report.
-    foreach(_fixture simple_divide dlopen_divide)
-        if(_fixture STREQUAL simple_divide)
+    # _lazy: the dlopen()ed one through the lazy fallback, whose first call
+    # refuses the call into it.
+    foreach(_mode refused first_call lazy)
+        set(_fixture dlopen_divide)
+        if(_mode STREQUAL refused)
             set(_t lua_uq_missing_function)
-            set(_mode refused)
-        else()
+            set(_fixture simple_divide)
+        elseif(_mode STREQUAL first_call)
             set(_t lua_uq_missing_function_dlopen)
-            set(_mode first_call)
+        else()
+            set(_t lua_uq_missing_function_lazy)
         endif()
         get_test_property(lua_${_fixture}_uniqtype ENVIRONMENT _fixture_env)
+        if(_mode STREQUAL lazy)
+            list(APPEND _fixture_env LINKPY_UQ_FORCE_LAZY=1)
+        endif()
         add_test(NAME ${_t}
             COMMAND sh "${LINKPY_TESTS_DIR}/uniqtype/check_missing_function_uq.sh" lua ${_mode}
                     $<TARGET_FILE:lua_${_fixture}_uniqtype_main>)

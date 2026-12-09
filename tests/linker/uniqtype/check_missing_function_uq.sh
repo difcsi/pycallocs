@@ -1,5 +1,5 @@
 #!/bin/sh
-# Usage: check_missing_function_uq.sh <py|lua> <refused|first_call> <main>.
+# Usage: check_missing_function_uq.sh <py|lua> <refused|first_call|lazy> <main>.
 # $3 is a uniqtype main whose stubs include mytest.divide
 # (simple_divide_uniqtype, dlopen_divide_uniqtype), run from its work
 # directory. Run it beside a copy of its modules whose mytest has no
@@ -7,6 +7,8 @@
 # mytest.divide. A start-up library refuses the load (exit 1, before main
 # gets a result); a dlopen()ed one's refusal is the loader's
 # (linkpy_uq_bind_pending), so a call into it aborts with the same report.
+# lazy (run with LINKPY_UQ_FORCE_LAZY=1): the dlopen()ed one binds at its
+# first call, which refuses the call into it.
 set -e
 lang=$1
 mode=$2
@@ -26,6 +28,8 @@ fi
 # A dlopen() main loads ./libinit.so.
 ln -s "$PWD/libinit.so" "$work/libinit.so"
 export LINKPY_CACHE_DIR=$cache
+refusing="refusing to load"
+[ "$mode" != lazy ] || refusing="refusing to call into"
 run() {
     status=0
     (cd "$work" && "$main") > "$work/out" 2> "$work/err" || status=$?
@@ -40,7 +44,7 @@ run() {
 }
 run
 grep -q '^linkpy: ERROR: mytest\.divide: module mytest has no function divide$' "$work/err"
-grep -q "^linkpy: ERROR: refusing to load libinit\.so: $missing" "$work/err"
+grep -q "^linkpy: ERROR: $refusing libinit\.so: $missing" "$work/err"
 echo "load refused"
 
 if [ "$lang" = lua ]; then
@@ -48,7 +52,7 @@ if [ "$lang" = lua ]; then
     rm "$work/src/mytest.lua"
     run
     grep -q "^linkpy: ERROR: mytest\.divide: cannot load module mytest: module 'mytest' not found" "$work/err"
-    grep -q "^linkpy: ERROR: refusing to load libinit\.so: $missing" "$work/err"
+    grep -q "^linkpy: ERROR: $refusing libinit\.so: $missing" "$work/err"
     echo "load refused"
 elif [ "$mode" = refused ]; then
     # An interpreter the check cannot run refuses the load too.
