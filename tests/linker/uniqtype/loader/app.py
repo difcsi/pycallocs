@@ -1,11 +1,13 @@
 """linkpy.load's handling of _linkpy_uq, run beside py_calls_lua_point's
-uniqtype-mode library: a _linkpy_uq that is there but does not import is
-reported as such; a library that does not load yet is not refused for good.
-The test passes on the texts."""
+uniqtype-mode library; argv[1] is py_calls_lua_reject_ptr's, which the host
+refuses. A _linkpy_uq that is there but does not import is reported as
+such; a library that does not load yet is not refused for good; a refusal
+raised again is a fresh exception. The test passes on the texts."""
 import os
 import shutil
 import sys
 import tempfile
+import traceback
 
 import linkpy
 
@@ -33,4 +35,20 @@ os.symlink(os.path.abspath("libinit.so"), later)
 m = linkpy.load("shapes", later)
 print("then", m.describe(m.make_point(3, 4)), flush=True)
 shutil.rmtree(tmp)
-print("ok")
+
+# A refusal, three times: the same text, a new exception each time, whose
+# traceback does not grow.
+raised = []
+for _ in range(3):
+    try:
+        linkpy.load("shapes", sys.argv[1])
+    except ImportError as e:
+        raised.append(e)
+if len(raised) != 3 or len({str(e) for e in raised}) != 1:
+    raise SystemExit(f"refused differently: {raised}")
+if raised[1] is raised[2]:
+    raise SystemExit("the same exception raised again")
+depths = [len(traceback.extract_tb(e.__traceback__)) for e in raised[1:]]
+if depths[0] != depths[1]:
+    raise SystemExit(f"the traceback grew: {depths}")
+print("refused again, afresh")

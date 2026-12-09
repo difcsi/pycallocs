@@ -25,14 +25,15 @@ if(LINKPY_UNIQTYPE)
             PASS_REGULAR_EXPRESSION "${_uq_arg_regex}")
     endforeach()
     # linkpy.py's handling of _linkpy_uq: a broken one, a library not there
-    # yet.
+    # yet, a refusal raised again (py_calls_lua_reject_ptr's library).
     get_test_property(cross_py_calls_lua_point_uniqtype ENVIRONMENT _uq_env)
     get_test_property(cross_py_calls_lua_point_uniqtype WORKING_DIRECTORY _uq_dir)
     add_test(NAME cross_py_calls_lua_point_loader
-        COMMAND "${PYTHON}" "${LINKPY_TESTS_DIR}/uniqtype/loader/app.py")
+        COMMAND "${PYTHON}" "${LINKPY_TESTS_DIR}/uniqtype/loader/app.py"
+                "${CMAKE_CURRENT_BINARY_DIR}/py_calls_lua_reject_ptr_uniqtype/libinit.so")
     set_tests_properties(cross_py_calls_lua_point_loader PROPERTIES
         WORKING_DIRECTORY "${_uq_dir}" ENVIRONMENT "${_uq_env}"
-        PASS_REGULAR_EXPRESSION "broken: linkpy: _linkpy_uq [^\n]*a bad build\n.*not loaded: OSError\n.*then 7\n.*ok\n")
+        PASS_REGULAR_EXPRESSION "broken: linkpy: _linkpy_uq [^\n]*a bad build\n.*not loaded: OSError\n.*then 7\n.*refused again, afresh\n")
     # linkpy.lua's: a library not there yet.
     get_test_property(cross_lua_calls_py_point_uniqtype ENVIRONMENT _uq_env)
     get_test_property(cross_lua_calls_py_point_uniqtype WORKING_DIRECTORY _uq_dir)

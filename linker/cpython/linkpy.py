@@ -24,8 +24,9 @@ import sys
 
 # path -> the linkstub's handle, or None for a uniqtype-mode library.
 _handles = {}
-# path -> the ImportError its registration raised: a refused library is
-# refused again, not half-registered.
+# path -> the text of the ImportError its registration raised: a refused
+# library is refused again, not half-registered. Each raise is a new
+# ImportError, so the first one's traceback does not grow.
 _refused = {}
 
 
@@ -45,14 +46,14 @@ def _register_uniqtype(path):
     try:
         return _linkpy_uq.register(path)
     except ImportError as e:
-        _refused[path] = e
+        _refused[path] = str(e)
         raise
 
 
 def load(name, path="./libinit.so"):
     """Return the foreign module `name` provided by the init library `path`."""
     if path in _refused:
-        raise _refused[path]
+        raise ImportError(_refused[path])
     if path not in _handles and _register_uniqtype(path) is not None:
         _handles[path] = None
     if path not in _handles:
@@ -63,10 +64,10 @@ def load(name, path="./libinit.so"):
         # embedded VM) loaded.
         lib = ctypes.CDLL(path, mode=ctypes.RTLD_GLOBAL)
         if hasattr(lib, "linkpy_uniqtype_mode"):
-            _refused[path] = ImportError(
+            _refused[path] = (
                 f"linkpy: {path} is a uniqtype-mode stub library, and its host "
                 "module _linkpy_uq is not importable (is it on PYTHONPATH?)")
-            raise _refused[path]
+            raise ImportError(_refused[path])
         _handles[path] = lib
     if name not in sys.modules and _handles[path] is None:
         raise ImportError(f"linkpy: '{name}' is not a module of {path}")
