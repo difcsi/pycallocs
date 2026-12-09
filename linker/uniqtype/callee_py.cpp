@@ -309,8 +309,12 @@ extern "C" LINKPY_UQ_API void linkpy_uq_bind(const struct linkpy_uq_fn *fns, int
                 add_lib_dir(funcs[0]);
         }
     }
-    catch (...)
+    catch (const std::bad_alloc &)
     {
         bind_failed(module, name, "out of memory");
+    }
+    catch (...)
+    {
+        bind_failed(module, name, "unexpected C++ exception while binding");
     }
 }
