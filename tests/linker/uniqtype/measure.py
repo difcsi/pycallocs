@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """measure.py [--build DIR] [--runs R] [--calls N] [--wall auto|yes|no] [--routes a,b]
+              [--only per-call|startup] [--perf PATH]
 
 Uniqtype mode against the JIT path, per route (c-py, c-lua, py-lua, lua-py),
 both under the liballocs preload (the JIT tests run without it; the
