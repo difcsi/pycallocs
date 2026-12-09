@@ -339,6 +339,21 @@ if(LINKPY_UNIQTYPE)
             ENVIRONMENT "${_fixture_env}")
     endforeach()
 
+    # simple_divide_uniqtype_audited: the uniqtype twin run under the auditor
+    # too, with the plain test's environment: the auditor leaves a uniqtype
+    # libinit.so to load as itself, so it compiles nothing into a fresh cache.
+    get_test_property(python_simple_divide_uniqtype ENVIRONMENT _uq_audited_env)
+    list(FILTER _uq_audited_env EXCLUDE REGEX "^LINKPY_CACHE_DIR=")
+    set(_audit_env "${_simple_divide_env}")
+    list(FILTER _audit_env EXCLUDE REGEX "^LINKPY_CACHE_DIR=")
+    add_test(NAME python_simple_divide_uniqtype_audited
+        COMMAND ${CMAKE_COMMAND} -DMAIN=$<TARGET_FILE:python_simple_divide_uniqtype_main>
+                "-DCACHE=${CMAKE_CURRENT_BINARY_DIR}/simple_divide_uniqtype/audited-cache"
+                "-DEXPECT=Result: 2" -P "${LINKPY_TESTS_DIR}/uniqtype/check_audited.cmake")
+    set_tests_properties(python_simple_divide_uniqtype_audited PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide_uniqtype"
+        ENVIRONMENT "${_uq_audited_env};${_audit_env}")
+
     # The twins' share of their plain tests' set-up above.
     set_property(TEST python_env_after_load_uniqtype APPEND PROPERTY ENVIRONMENT
         "LATE_MODULE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/env_after_load/elsewhere" "LINKPY_CHECK=0")

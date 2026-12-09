@@ -1,5 +1,9 @@
 #include <link.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/auxv.h>
 #include <string.h>
 #include <cstdlib>
 #include <iostream>
@@ -543,20 +547,212 @@ static bool is_init_lib(const char *name)
     return std::filesystem::path(name).filename() == "libinit.so";
 }
 
+// A regular file's contents, mapped read-only for the ELF readers below:
+// open/mmap and nothing that throws (glibc bug 30515: an exception during a
+// start-up load aborts, caught or not). Empty when there is no such file.
+struct MappedFile
+{
+    const unsigned char *p = nullptr;
+    std::size_t size = 0;
+    bool exists = false;
+    explicit MappedFile(const char *path)
+    {
+        const int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0)
+            return;
+        struct stat st;
+        if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode))
+        {
+            exists = true;
+            void *m = st.st_size > 0 ? mmap(nullptr, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+            if (m != MAP_FAILED)
+                p = static_cast<const unsigned char *>(m), size = st.st_size;
+        }
+        close(fd);
+    }
+    ~MappedFile()
+    {
+        if (p != nullptr)
+            munmap(const_cast<unsigned char *>(p), size);
+    }
+    MappedFile(const MappedFile &) = delete;
+    MappedFile &operator=(const MappedFile &) = delete;
+
+    // The section headers of a native ELF file, every one inside it, or nullptr.
+    const ElfW(Shdr) *sections(unsigned &n) const
+    {
+        if (size < sizeof(ElfW(Ehdr)) || memcmp(p, ELFMAG, SELFMAG) != 0
+            || p[EI_CLASS] != (__ELF_NATIVE_CLASS == 64 ? ELFCLASS64 : ELFCLASS32))
+            return nullptr;
+        const auto *eh = reinterpret_cast<const ElfW(Ehdr) *>(p);
+        if (eh->e_shentsize != sizeof(ElfW(Shdr)) || eh->e_shoff > size
+            || eh->e_shnum > (size - eh->e_shoff) / sizeof(ElfW(Shdr)))
+            return nullptr;
+        n = eh->e_shnum;
+        return reinterpret_cast<const ElfW(Shdr) *>(p + eh->e_shoff);
+    }
+    bool inside(const ElfW(Shdr) &s) const { return s.sh_offset <= size && s.sh_size <= size - s.sh_offset; }
+    // The NUL-terminated string at `off` in string table `s`, or nullptr.
+    const char *str(const ElfW(Shdr) &s, std::size_t off) const
+    {
+        const char *t = reinterpret_cast<const char *>(p + s.sh_offset);
+        return off < s.sh_size && memchr(t + off, '\0', s.sh_size - off) ? t + off : nullptr;
+    }
+};
+
+// Whether the libinit.so at `path` is a uniqtype-mode one: pystubgen
+// --uniqtype's init file defines linkpy_uniqtype_mode, read from its .dynsym.
+// Complete as built, it loads as itself. 1 if so, 0 if not, -1 when no such
+// file is there; each file's answer is kept.
+static int uniqtype_mode_lib(const char *path)
+{
+    static std::map<std::string, int> known;
+    const auto it = known.find(path);
+    if (it != known.end())
+        return it->second;
+    const MappedFile f(path);
+    if (!f.exists)
+        return -1; // not kept: it may be put there later, for a dlopen
+    int uq = 0;
+    unsigned n = 0;
+    const ElfW(Shdr) *sh = f.sections(n);
+    for (unsigned i = 0; sh != nullptr && i < n && !uq; ++i)
+    {
+        if (sh[i].sh_type != SHT_DYNSYM || sh[i].sh_link >= n || !f.inside(sh[i]) || !f.inside(sh[sh[i].sh_link]))
+            continue;
+        const auto *sym = reinterpret_cast<const ElfW(Sym) *>(f.p + sh[i].sh_offset);
+        for (std::size_t j = 0; j < sh[i].sh_size / sizeof(ElfW(Sym)) && !uq; ++j)
+        {
+            const char *s = f.str(sh[sh[i].sh_link], sym[j].st_name);
+            uq = sym[j].st_shndx != SHN_UNDEF && s != nullptr && strcmp(s, "linkpy_uniqtype_mode") == 0;
+        }
+    }
+    known.emplace(path, uq);
+    return uq;
+}
+
+// An object's DT_RPATH (tag DT_RPATH) or DT_RUNPATH, from its file's .dynamic;
+// "" when it has none.
+static std::string dynamic_path(const MappedFile &f, ElfW(Sxword) tag)
+{
+    unsigned n = 0;
+    const ElfW(Shdr) *sh = f.sections(n);
+    for (unsigned i = 0; sh != nullptr && i < n; ++i)
+    {
+        if (sh[i].sh_type != SHT_DYNAMIC || sh[i].sh_link >= n || !f.inside(sh[i]) || !f.inside(sh[sh[i].sh_link]))
+            continue;
+        const auto *dyn = reinterpret_cast<const ElfW(Dyn) *>(f.p + sh[i].sh_offset);
+        for (std::size_t j = 0; j < sh[i].sh_size / sizeof(ElfW(Dyn)) && dyn[j].d_tag != DT_NULL; ++j)
+            if (dyn[j].d_tag == tag)
+            {
+                const char *s = f.str(sh[sh[i].sh_link], dyn[j].d_un.d_val);
+                return s != nullptr ? s : "";
+            }
+    }
+    return "";
+}
+
+// The directories of a search path list, $ORIGIN expanded; an entry with
+// another token ($LIB, $PLATFORM) is left out.
+static void add_dirs(std::vector<std::string> &dirs, const std::string &list, const std::string &origin)
+{
+    for (std::size_t at = 0; !list.empty() && at <= list.size();)
+    {
+        std::size_t end = list.find_first_of(":;", at);
+        if (end == std::string::npos)
+            end = list.size();
+        std::string d = list.substr(at, end - at);
+        at = end + 1;
+        for (const char *tok : {"${ORIGIN}", "$ORIGIN"})
+            for (std::size_t t; (t = d.find(tok)) != std::string::npos;)
+                d.replace(t, strlen(tok), origin);
+        if (d.find('$') == std::string::npos)
+            dirs.push_back(d.empty() ? "." : d);
+    }
+}
+
+// What the loader searches for an object's bare-named dependencies.
+struct ObjectPaths
+{
+    std::string rpath, runpath, origin;
+    explicit ObjectPaths(const link_map *l)
+    {
+        std::string file = l->l_name; // "" for the program
+        if (file.empty())
+        {
+            char exe[PATH_MAX];
+            const ssize_t len = readlink("/proc/self/exe", exe, sizeof exe);
+            file.assign(exe, len > 0 ? len : 0);
+        }
+        const std::size_t slash = file.rfind('/');
+        origin = slash == std::string::npos ? "." : file.substr(0, slash);
+        const MappedFile f(file.c_str());
+        runpath = dynamic_path(f, DT_RUNPATH);
+        if (runpath.empty()) // ignored beside a DT_RUNPATH
+            rpath = dynamic_path(f, DT_RPATH);
+    }
+};
+
+// Whether the libinit.so the loader finds for a bare name, asked for by
+// `req`, is a uniqtype-mode one: the first libinit.so in the directories it
+// searches before its cache, in its order (glibc's _dl_map_object): the
+// DT_RPATH of `req` and of the program (of the objects that loaded `req`
+// too, which are not known here), LD_LIBRARY_PATH, the DT_RUNPATH of `req`.
+// Decided here, before that search, because a library redirected during it
+// keeps the path found as its name (l_name), not the linkstub's, and
+// liballocs reads the linkstub's metadata from the file of that name.
+static bool finds_uniqtype_mode_lib(const link_map *req)
+{
+    const link_map *prog = req;
+    while (prog->l_prev != nullptr)
+        prog = prog->l_prev;
+    const ObjectPaths r(req), p(prog);
+    std::vector<std::string> dirs;
+    if (r.runpath.empty()) // which stops the search of every DT_RPATH
+    {
+        add_dirs(dirs, r.rpath, r.origin);
+        if (prog != req)
+            add_dirs(dirs, p.rpath, p.origin);
+    }
+    const char *lib_path = linkpy_getenv("LD_LIBRARY_PATH");
+    if (lib_path != nullptr && getauxval(AT_SECURE) == 0)
+        add_dirs(dirs, lib_path, p.origin);
+    add_dirs(dirs, r.runpath, r.origin);
+    for (const std::string &d : dirs)
+    {
+        const int uq = uniqtype_mode_lib((d + "/libinit.so").c_str());
+        if (uq >= 0)
+            return uq > 0;
+    }
+    return false;
+}
+
 char *la_objsearch(const char *name, uintptr_t *cookie, unsigned int flag)
 {
-    if (is_init_lib(name))
+    if (!is_init_lib(name))
+        return (char *)name;
+    // A uniqtype-mode libinit.so loads as itself. A bare name is decided
+    // before the loader's search; the paths it then tries are checked too, in
+    // case it finds a library elsewhere than finds_uniqtype_mode_lib expects
+    // (redirected there, a JIT-mode one at least gets its linkstub). The
+    // cookie is the requesting object's link_map: no la_objopen changes it.
+    bool as_itself;
+    if (flag != LA_SER_ORIG)
+        as_itself = uniqtype_mode_lib(name) != 0; // or not here: the loader tries the next
+    else if (strchr(name, '/') == nullptr)
+        as_itself = cookie != nullptr && finds_uniqtype_mode_lib(reinterpret_cast<const link_map *>(*cookie));
+    else
+        as_itself = uniqtype_mode_lib(name) > 0;
+    if (as_itself)
+        return (char *)name;
+    if (!INIT)
     {
-        if (!INIT)
-        {
-            g_linkstub_path = linkstub_locate();
-            INIT = true;
-        }
-        char *new_name = new char[g_linkstub_path.length() + 1];
-        strcpy(new_name, g_linkstub_path.c_str());
-        return new_name;
+        g_linkstub_path = linkstub_locate();
+        INIT = true;
     }
-    return (char *)name;
+    char *new_name = new char[g_linkstub_path.length() + 1];
+    strcpy(new_name, g_linkstub_path.c_str());
+    return new_name;
 }
 
 #ifdef DEBUG
