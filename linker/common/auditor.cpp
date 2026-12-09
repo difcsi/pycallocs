@@ -6,6 +6,7 @@
 #include <sys/auxv.h>
 #include <string.h>
 #include <cstdlib>
+#include <cctype>
 #include <iostream>
 #include <algorithm>
 #include <vector>
@@ -656,6 +657,21 @@ static std::string dynamic_path(const MappedFile &f, ElfW(Sxword) tag)
     return "";
 }
 
+// The length of the dynamic string token `ref` ($ORIGIN, ${ORIGIN}) at
+// d[at] = '$', or 0 when there is none: as glibc's is_dst, a bare token
+// ends where a name could not go on, so $ORIGINAL is not $ORIGIN.
+static std::size_t dst_len(const std::string &d, std::size_t at, const char *ref)
+{
+    const std::size_t n = strlen(ref);
+    if (d.compare(at + 1, n + 2, std::string("{") + ref + "}") == 0)
+        return n + 3;
+    const std::size_t end = at + 1 + n;
+    if (d.compare(at + 1, n, ref) != 0
+        || (end < d.size() && (isalnum(static_cast<unsigned char>(d[end])) || d[end] == '_')))
+        return 0;
+    return n + 1;
+}
+
 // The directories of a search path list, $ORIGIN expanded; an entry with
 // another token ($LIB, $PLATFORM) is left out.
 static void add_dirs(std::vector<std::string> &dirs, const std::string &list, const std::string &origin)
@@ -665,13 +681,23 @@ static void add_dirs(std::vector<std::string> &dirs, const std::string &list, co
         std::size_t end = list.find_first_of(":;", at);
         if (end == std::string::npos)
             end = list.size();
-        std::string d = list.substr(at, end - at);
+        const std::string d = list.substr(at, end - at);
         at = end + 1;
-        for (const char *tok : {"${ORIGIN}", "$ORIGIN"})
-            for (std::size_t t; (t = d.find(tok)) != std::string::npos;)
-                d.replace(t, strlen(tok), origin);
-        if (d.find('$') == std::string::npos)
-            dirs.push_back(d.empty() ? "." : d);
+        // Built anew, so an origin with a '$' in it is not expanded again.
+        std::string dir;
+        bool known = true;
+        for (std::size_t i = 0; i < d.size() && known; ++i)
+        {
+            const std::size_t len = d[i] == '$' ? dst_len(d, i, "ORIGIN") : 0;
+            if (len > 0)
+                dir += origin, i += len - 1;
+            else if (d[i] == '$' && (dst_len(d, i, "LIB") > 0 || dst_len(d, i, "PLATFORM") > 0))
+                known = false;
+            else
+                dir += d[i];
+        }
+        if (known)
+            dirs.push_back(dir.empty() ? "." : dir);
     }
 }
 
