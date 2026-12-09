@@ -39,12 +39,16 @@ struct Abi
     int (*bind_pending)(char *, size_t);
 };
 
-// One per function, for the process's life, as its Function is.
+// One per function, for the process's life, as its Function is. Its
+// callable is a builtin as the JIT bindings' is, with hostgen's doc; its
+// __self__ is the capsule holding this rather than the module, so its
+// __qualname__ is PyCapsule.<name>.
 struct Callable
 {
     PyMethodDef def;
     Function *f;
     const Abi *abi;
+    std::string doc;
 };
 
 constexpr std::size_t align16(std::size_t n) { return (n + 15) & ~std::size_t{15}; }
@@ -170,11 +174,20 @@ PyObject *add_modules(const std::vector<std::pair<std::string, std::vector<Funct
         bool ok = mod && PyList_Append(names, modname) == 0;
         for (std::size_t i = 0; ok && i < fs.size(); ++i)
         {
-            auto *c = new (std::nothrow) Callable{
-                {fs[i]->name, reinterpret_cast<PyCFunction>(reinterpret_cast<void (*)()>(call)),
-                 METH_FASTCALL, nullptr},
-                fs[i], abi};
-            PyObject *cap = c ? PyCapsule_New(c, nullptr, nullptr) : PyErr_NoMemory();
+            Callable *c = nullptr;
+            try
+            {
+                c = new Callable{
+                    {fs[i]->name, reinterpret_cast<PyCFunction>(reinterpret_cast<void (*)()>(call)),
+                     METH_FASTCALL, nullptr},
+                    fs[i], abi, std::string("linkpy cross-language: ") + name + "." + fs[i]->name};
+                c->def.ml_doc = c->doc.c_str();
+            }
+            catch (const std::bad_alloc &)
+            {
+                PyErr_NoMemory();
+            }
+            PyObject *cap = c ? PyCapsule_New(c, nullptr, nullptr) : nullptr;
             PyObject *fn = cap ? PyCFunction_NewEx(&c->def, cap, modname) : nullptr;
             ok = fn && PyModule_Add(mod, fs[i]->name, fn) == 0;
             Py_XDECREF(cap);
