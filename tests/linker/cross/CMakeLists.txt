@@ -115,6 +115,33 @@ if(LINKPY_BYREF_TESTS)
     add_linkpy_cross_test(lua_calls_py_bump HOST lua CALLEE python BYREF UNIQTYPE)
     add_linkpy_cross_test(lua_calls_py_byref_edges HOST lua CALLEE python BYREF UNIQTYPE)
 
+    # _with_uq_module: the JIT tests again with the uniqtype host module
+    # reachable, as in an install that has it. linkpy then opens the init
+    # library through it first (RTLD_LOCAL, to tell whether it is
+    # uniqtype-mode), and the linkstub must still be made global after.
+    if(LINKPY_UNIQTYPE)
+        foreach(_t lua_calls_py_bump py_calls_lua_bump)
+            get_test_property(cross_${_t} ENVIRONMENT _env)
+            get_test_property(cross_${_t} WORKING_DIRECTORY _dir)
+            if(_t MATCHES "^lua")
+                set(_from "LUA_CPATH=${LINKPY_LUAPROXY_DIR}/?.so")
+                set(_to "${_from}\\;${LINKPY_UQ_LUA_DIR}/?.so")
+                set(_run "${LINKPY_LUA_INTERP}" "${CMAKE_CURRENT_SOURCE_DIR}/${_t}/src/app.lua")
+            else()
+                set(_from "PYTHONPATH=${LINKPY_ROOT}/cpython:")
+                set(_to "${_from}${LINKPY_UQ_PYTHON_DIR}:")
+                set(_run "${PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/${_t}/src/app.py")
+            endif()
+            string(REPLACE "${_from}" "${_to}" _uq_env "${_env}")
+            if(_uq_env STREQUAL _env)
+                message(FATAL_ERROR "cross_${_t}_with_uq_module: no ${_from} in its environment")
+            endif()
+            add_test(NAME cross_${_t}_with_uq_module COMMAND ${_run})
+            set_tests_properties(cross_${_t}_with_uq_module PROPERTIES
+                WORKING_DIRECTORY "${_dir}" ENVIRONMENT "${_uq_env}")
+        endforeach()
+    endif()
+
     # Benchmarks (tests/linker/bench/cross_bench.py): one by-reference app,
     # run under stock Lua with the luaproxy extension and under the contrib/lua
     # fork, where the object handed over is a native foreign value.
