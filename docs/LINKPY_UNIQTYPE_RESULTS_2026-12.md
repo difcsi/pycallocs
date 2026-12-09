@@ -96,7 +96,7 @@ that gap, not to fix it with initial-exec TLS.
 | | uniqtype | 2264 | 2203 | 813 | 748 |
 
 The uniqtype mode's cold and warm starts are the same, as there is nothing to compile.
-The liballocs preload dominates both modes' warm starts.
+How much of a warm start is the liballocs preload's was not measured.
 
 ## Against the spec's Success criteria
 
@@ -125,7 +125,9 @@ The liballocs preload dominates both modes' warm starts.
    - **Met:**
      - C → Python divide (0.81);
      - C → Python structs (1.00);
-     - Python host → Lua describe (0.83).
+     - Python host → Lua describe (0.83). This rests on a JIT figure that looks
+       anomalous and was not investigated: ~34k instructions per call, against ~6.5k
+       for Lua host → Python describe.
    - **Missed:**
      - C → Lua divide (1.64): this was expected. The JIT call is ~1230 instructions, so
        libffi's fixed 260–395 is a large share of it.
