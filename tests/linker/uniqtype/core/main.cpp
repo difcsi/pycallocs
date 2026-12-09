@@ -172,6 +172,11 @@ int main()
     linkpy_uq_set_error("e");
     CHECK(linkpy_uq_take_error(buf, sizeof buf) == 1 && !std::strcmp(buf, "e"));
     CHECK(linkpy_uq_take_error(buf, sizeof buf) == 0);
+    // An error already pending is kept: the first is the cause.
+    linkpy_uq_set_error("first");
+    linkpy_uq_set_error("second");
+    CHECK(linkpy_uq_take_error(buf, sizeof buf) == 1 && !std::strcmp(buf, "first"));
+    CHECK(linkpy_uq_take_error(buf, sizeof buf) == 0);
 
     // host_enter arms one closure entry: the host's own. An entry nested in
     // it (the callee calling C calling another stub) is not the host's.
