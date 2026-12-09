@@ -509,7 +509,10 @@ bool bind_now(Function *fs, std::size_t n, LazyBind bind)
     // Bound before it is in the list, which only then lets another thread
     // take its lock (linkpy_uq_bind_pending, linkpy_uq_refuse) and wait there
     // for the loader's, which this dlopen holds, while this waits for its
-    // lock. No other thread can reach its slots before dlopen returns.
+    // lock. No other thread reaches its slots before dlopen returns, unless
+    // a C program dlopen()s it RTLD_GLOBAL: another thread's lazy PLT
+    // resolution can then reach a slot still at its thunk during the
+    // constructor, and abort. The hosts open RTLD_LOCAL.
     Deferred done;
     done.fs = fs;
     done.n = n;
