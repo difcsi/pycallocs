@@ -30,6 +30,9 @@ struct TypeInfo
     std::vector<Member> members; // Struct
     unsigned length = 0;         // CharArray: N
     std::string why;             // Unsupported: e.g. "union hw", "bit-field x", "array of float"
+    // The callee runtime's per-type state, e.g. a Struct's interned member
+    // names; the process has one callee language.
+    mutable void *lang = nullptr;
 };
 
 // Cached per uniqtype, never null. Pointer and CharPtr do not describe their

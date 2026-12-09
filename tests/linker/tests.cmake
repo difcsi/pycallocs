@@ -252,16 +252,18 @@ endfunction()
 # ---------------------------------------------------------------------------
 # _add_linkpy_uq_twin(<test> EXT <py|lua> FIXTURE <dir> WORK_DIR <dir>
 #                     INCLUDE_DIR <dir> HEADERS <h>... [DLOPEN] [HEADERS_TARGET <t>]
-#                     [NAME <name>])
+#                     [NAME <name>] [REFUSED <regex>])
 #
 # <test>_uniqtype for add_linkpy_test: a libinit.so from linkpy_uq_stublib
 # (the types are liballocs', read from its -meta.so) and the fixture's main
 # against it. It runs in <work>_uniqtype with the liballocs runtime and no
 # auditor: no LD_AUDIT, TEMPLATE_PATH, LINKSTUB_BUILD_CMD or INIT_DWARF_PATH.
-# With NAME, a uniqtype-only test of that name, run in <work> itself.
+# With NAME, a uniqtype-only test of that name, run in <work> itself. With
+# REFUSED, the test is that the load is refused with a line matching <regex>
+# (check_refused.sh).
 # ---------------------------------------------------------------------------
 function(_add_linkpy_uq_twin test)
-    cmake_parse_arguments(A "DLOPEN" "EXT;FIXTURE;WORK_DIR;INCLUDE_DIR;HEADERS_TARGET;NAME" "HEADERS" ${ARGN})
+    cmake_parse_arguments(A "DLOPEN" "EXT;FIXTURE;WORK_DIR;INCLUDE_DIR;HEADERS_TARGET;NAME;REFUSED" "HEADERS" ${ARGN})
     set(name "${test}_uniqtype")
     set(dir "${A_WORK_DIR}_uniqtype")
     if(A_NAME)
@@ -299,7 +301,12 @@ function(_add_linkpy_uq_twin test)
         target_link_libraries(${name}_main PRIVATE ${name}_lib)
     endif()
 
-    add_test(NAME ${name} COMMAND ${name}_main)
+    if(A_REFUSED)
+        add_test(NAME ${name} COMMAND sh "${LINKPY_TESTS_DIR}/uniqtype/check_refused.sh"
+                                         "${A_REFUSED}" $<TARGET_FILE:${name}_main>)
+    else()
+        add_test(NAME ${name} COMMAND ${name}_main)
+    endif()
     set_tests_properties(${name} PROPERTIES
         WORKING_DIRECTORY "${dir}"
         ENVIRONMENT "${LINKPY_UQ_ENV};META_BASE=${dir}/meta;LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache-uq")

@@ -1,6 +1,7 @@
 #include "conv_py.hpp"
 #include <cstdint>
 #include <cstring>
+#include <new>
 
 namespace linkpy::uq::py {
 
@@ -78,6 +79,140 @@ bool int_from_py(PyObject *o, const TypeInfo &t, void *dst)
     return false;
 }
 
+// A Struct's member names, interned once and kept in t.lang for the
+// process, as field_name<M>() keeps the JIT path's.
+PyObject *const *names_of(const TypeInfo &t)
+{
+    if (t.lang)
+        return static_cast<PyObject *const *>(t.lang);
+    const std::size_t n = t.members.size();
+    auto *names = new (std::nothrow) PyObject *[n ? n : 1];
+    if (!names)
+    {
+        PyErr_NoMemory();
+        return nullptr;
+    }
+    for (std::size_t i = 0; i < n; ++i)
+        if (!(names[i] = PyUnicode_InternFromString(t.members[i].name)))
+        {
+            while (i--)
+                Py_DECREF(names[i]);
+            delete[] names;
+            return nullptr;
+        }
+    t.lang = names;
+    return names;
+}
+
+// Looked up once: importing types per crossing cost more than the namespace.
+PyObject *namespace_type()
+{
+    static PyObject *cls;
+    if (!cls)
+    {
+        PyObject *types = PyImport_ImportModule("types");
+        if (!types)
+            return nullptr;
+        cls = PyObject_GetAttrString(types, "SimpleNamespace");
+        Py_DECREF(types);
+    }
+    return cls;
+}
+
+// As T_to_PyObject: a SimpleNamespace, one attribute per member.
+PyObject *struct_to_py(const TypeInfo &t, const char *src)
+{
+    PyObject *const *names = names_of(t);
+    PyObject *cls = names ? namespace_type() : nullptr;
+    PyObject *ns = cls ? PyObject_CallNoArgs(cls) : nullptr;
+    if (!ns)
+        return nullptr;
+    for (std::size_t i = 0; i < t.members.size(); ++i)
+    {
+        const Member &m = t.members[i];
+        PyObject *v = to_py(*m.type, src + m.offset);
+        if (!v || PyObject_SetAttr(ns, names[i], v) < 0)
+        {
+            Py_XDECREF(v);
+            Py_DECREF(ns);
+            return nullptr;
+        }
+        Py_DECREF(v);
+    }
+    return ns;
+}
+
+// As PyObject_into_array: a bytes or bytearray of at most N bytes, the
+// tail zeroed, so a char[N] reaches C NUL-terminated. field is the member's
+// name, for the message.
+bool array_from_py(PyObject *o, const TypeInfo &t, char *dst, const char *field)
+{
+    const char *buf;
+    Py_ssize_t n;
+    if (PyBytes_Check(o))
+    {
+        buf = PyBytes_AS_STRING(o);
+        n = PyBytes_GET_SIZE(o);
+    }
+    else if (PyByteArray_Check(o))
+    {
+        buf = PyByteArray_AS_STRING(o);
+        n = PyByteArray_GET_SIZE(o);
+    }
+    else
+    {
+        PyErr_Format(PyExc_TypeError, "field '%s' must be bytes or bytearray", field);
+        return false;
+    }
+    if (n > static_cast<Py_ssize_t>(t.length))
+    {
+        PyErr_Format(PyExc_ValueError, "field '%s': %zd bytes do not fit a char[%u]", field, n, t.length);
+        return false;
+    }
+    std::memcpy(dst, buf, static_cast<std::size_t>(n));
+    std::memset(dst + n, 0, t.length - static_cast<std::size_t>(n));
+    return true;
+}
+
+// As PyObject_to_T: getattr per member. Only a struct with padding of its
+// own is cleared first; the members cover the rest.
+bool struct_from_py(PyObject *o, const TypeInfo &t, char *dst)
+{
+    PyObject *const *names = names_of(t);
+    if (!names)
+        return false;
+    if (t.has_padding)
+        std::memset(dst, 0, t.size);
+    for (std::size_t i = 0; i < t.members.size(); ++i)
+    {
+        const Member &m = t.members[i];
+        PyObject *a = PyObject_GetAttr(o, names[i]);
+        // Another error (a property's) is kept: it says more.
+        if (!a)
+        {
+            if (PyErr_ExceptionMatches(PyExc_AttributeError))
+                PyErr_Format(PyExc_AttributeError, "Missing attribute '%s'", m.name);
+            return false;
+        }
+        bool ok;
+        if (m.type->kind == Kind::CharArray)
+            ok = array_from_py(a, *m.type, dst + m.offset, m.name);
+        // Its UTF-8 is a's, which a result's member outlives. The JIT path
+        // cannot convert one either.
+        else if (m.type->kind == Kind::CharPtr)
+        {
+            PyErr_Format(PyExc_TypeError, "field '%s': a char * member cannot cross from Python", m.name);
+            ok = false;
+        }
+        else
+            ok = from_py(a, *m.type, dst + m.offset);
+        Py_DECREF(a);
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
 } // namespace
 
 PyObject *to_py(const TypeInfo &t, const void *src)
@@ -117,6 +252,9 @@ PyObject *to_py(const TypeInfo &t, const void *src)
             Py_RETURN_NONE;
         return PyUnicode_FromString(s);
     }
+    case Kind::Struct: return struct_to_py(t, static_cast<const char *>(src));
+    // Whole, as T_to_PyObject: a length member, if any, says how much counts.
+    case Kind::CharArray: return PyBytes_FromStringAndSize(static_cast<const char *>(src), t.length);
     default:
         not_yet(t, "into Python");
         return nullptr;
@@ -182,6 +320,9 @@ bool from_py(PyObject *o, const TypeInfo &t, void *dst)
         store(dst, s);
         return true;
     }
+    case Kind::Struct: return struct_from_py(o, t, static_cast<char *>(dst));
+    // Only a struct member: C passes and returns no arrays.
+    case Kind::CharArray: return array_from_py(o, t, static_cast<char *>(dst), "?");
     default: return not_yet(t, "from Python");
     }
 }

@@ -10,13 +10,13 @@ add_linkpy_test(simple_divide LANG python PRELINK UNIQTYPE)
 # basename), so the dlsym'd trampoline marshals into Python -- covering the
 # runtime-loading path the same auditor already drives for load-time deps.
 add_linkpy_test(dlopen_divide LANG python DLOPEN PRELINK UNIQTYPE)
-add_linkpy_test(struct LANG python)
+add_linkpy_test(struct LANG python UNIQTYPE)
 # struct_arg passes a struct *argument* from C into Python (exercises
 # T_to_PyObject + the reflexive argument marshalling), the mirror of struct.
-add_linkpy_test(struct_arg LANG python PRELINK)
+add_linkpy_test(struct_arg LANG python PRELINK UNIQTYPE)
 # generated_header ships no hand-written .py.h: pyhgen.py derives it from the
 # python type hints (incl. a struct), exercising header generation end to end.
-add_linkpy_test(generated_header LANG python GENERATE_HEADERS)
+add_linkpy_test(generated_header LANG python GENERATE_HEADERS UNIQTYPE)
 
 add_linkpy_typecheck_tests(LANG python)
 
@@ -65,22 +65,22 @@ endif()
 # bytes_array: fixed-size char/unsigned char arrays inside by-value structs
 # cross as Python bytes in both directions (embedded NULs survive; the
 # Python -> C copy is zero-filled so C sees a NUL-terminated char[N]).
-add_linkpy_test(bytes_array LANG python PRELINK)
+add_linkpy_test(bytes_array LANG python PRELINK UNIQTYPE)
 # str_field: char* / const char* FIELDS of a by-value struct arrive in Python
 # as str (NULL -> None), the same mapping top-level char* arguments get.
-add_linkpy_test(str_field LANG python)
+add_linkpy_test(str_field LANG python UNIQTYPE)
 
 # Benchmarks, run as ordinary tests (they pass on exit code and print their
 # numbers; see them with `ctest -R python_bench -V`, LINKPY_BENCH_CALLS sets the
 # iteration count). bench_divide is the fixed cost of one trampoline call;
 # bench_structs the by-value structs carrying fixed-capacity arrays in both
 # directions plus a flat struct of strings as an argument.
-add_linkpy_test(bench_divide LANG python)
-add_linkpy_test(bench_structs LANG python)
+add_linkpy_test(bench_divide LANG python UNIQTYPE)
+add_linkpy_test(bench_structs LANG python UNIQTYPE)
 
 # padded: a by-value result with padding between its members arrives with its
 # padding zero -- the C caller compares, hashes or writes the struct whole.
-add_linkpy_test(padded LANG python)
+add_linkpy_test(padded LANG python UNIQTYPE)
 
 # marshaller_refs: the marshaller driven directly by a C++ host that catches
 # its exceptions and keeps calling; a failed call (the function raises, an
