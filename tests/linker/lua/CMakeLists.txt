@@ -112,6 +112,13 @@ add_linkpy_test(env_after_load LANG lua DLOPEN UNIQTYPE)
 set_property(TEST lua_env_after_load APPEND PROPERTY ENVIRONMENT
     "LATE_MODULE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/env_after_load/elsewhere" "LINKPY_CHECK=0")
 
+# Benchmarks, as ../cpython's, with the same mains: bench_divide is the fixed
+# cost of one trampoline call; bench_structs (uniqtype only, below) the
+# by-value structs carrying fixed-capacity arrays in both directions, and a
+# flat struct of strings. See them with `ctest -R lua_bench -V`;
+# LINKPY_BENCH_CALLS sets the iteration count.
+add_linkpy_test(bench_divide LANG lua UNIQTYPE)
+
 add_linkpy_typecheck_tests(LANG lua)
 
 # linkstub_pch: the JIT compile loads the Lua flavour's precompiled header
@@ -184,6 +191,15 @@ if(LINKPY_UNIQTYPE)
             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${_fixture}_uniqtype"
             ENVIRONMENT "${_fixture_env}")
     endforeach()
+
+    # bench_structs has no JIT twin: the Lua marshallers (luacpputils.hpp)
+    # take no array members, nor char * ones into Lua, and its linkstub does
+    # not compile.
+    set(_uq_src "${CMAKE_CURRENT_SOURCE_DIR}/bench_structs")
+    file(GLOB _uq_headers CONFIGURE_DEPENDS "${_uq_src}/include/*.lua.h")
+    _add_linkpy_uq_twin(lua_bench_structs NAME lua_bench_structs_uniqtype EXT lua
+        FIXTURE "${_uq_src}" WORK_DIR "${CMAKE_CURRENT_BINARY_DIR}/bench_structs_uniqtype"
+        INCLUDE_DIR "${_uq_src}/include" HEADERS ${_uq_headers})
 
     # The twins' share of their plain tests' set-up above.
     set_property(TEST lua_env_after_load_uniqtype APPEND PROPERTY ENVIRONMENT
