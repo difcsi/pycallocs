@@ -58,3 +58,6 @@ set_tests_properties(uq_core PROPERTIES
     WORKING_DIRECTORY "${_uq_dir}"
     ENVIRONMENT "${LINKPY_UQ_ENV};META_BASE=${_uq_dir}/meta"
     PASS_REGULAR_EXPRESSION "(^|\n)ok\n")
+add_test(NAME uq_core_visibility
+    COMMAND sh "${_uq_src}/visibility.sh" $<TARGET_FILE:linkpy_uq_core> $<TARGET_FILE:linkpy_uq_ffitypes>)
+set_tests_properties(uq_core_visibility PROPERTIES PASS_REGULAR_EXPRESSION "^ok\n$")

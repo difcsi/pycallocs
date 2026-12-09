@@ -70,20 +70,21 @@ std::string init_lib_dir(const Function &f);
 // with set_error for the host to raise, rather than abort. A closure entered
 // under it (the callee calling C calling another stub) gets 0: its caller is
 // C. All of this is per thread.
+#define LINKPY_UQ_API __attribute__((visibility("default")))
 extern "C" {
 // Every Function with a closure installed, in installation order. The array
 // is valid until the next install_closure.
-Function *const *linkpy_uq_functions(size_t *n);
+LINKPY_UQ_API Function *const *linkpy_uq_functions(size_t *n);
 // Arms the next closure entry as the host's.
-void linkpy_uq_host_enter();
+LINKPY_UQ_API void linkpy_uq_host_enter();
 // Disarms it, in case no closure entry took it.
-void linkpy_uq_host_leave();
+LINKPY_UQ_API void linkpy_uq_host_leave();
 // Call at handler entry: 1 once if the host armed this entry, then 0.
-int linkpy_uq_in_host_call();
+LINKPY_UQ_API int linkpy_uq_in_host_call();
 // Copies msg; an error already pending is kept (the first is the cause).
-void linkpy_uq_set_error(const char *msg);
+LINKPY_UQ_API void linkpy_uq_set_error(const char *msg);
 // 1 and the message, truncated to n - 1 bytes, if one was pending.
-int linkpy_uq_take_error(char *buf, size_t n);
+LINKPY_UQ_API int linkpy_uq_take_error(char *buf, size_t n);
 }
 
 } // namespace linkpy::uq

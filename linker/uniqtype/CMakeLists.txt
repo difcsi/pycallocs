@@ -45,7 +45,9 @@ target_include_directories(linkpy_uq_ffitypes PRIVATE ${LINKPY_UQ_INCLUDE_DIRS})
 # ffitypes.h includes <ffi.h>.
 target_include_directories(linkpy_uq_ffitypes PUBLIC "${LINKPY_FFI_INCLUDE_DIR}")
 target_link_libraries(linkpy_uq_ffitypes PUBLIC "${LINKPY_FFI_LIB}")
-set_target_properties(linkpy_uq_ffitypes PROPERTIES POSITION_INDEPENDENT_CODE ON)
+# Hidden, as is the core: each uniqtype runtime links its own copy.
+set_target_properties(linkpy_uq_ffitypes PROPERTIES POSITION_INDEPENDENT_CODE ON
+    C_VISIBILITY_PRESET hidden)
 
 # linkpy_uq_allocscc(<out> SOURCES <files> [INCLUDE_DIRS <dirs>] [LINK <args>]
 #                    [DEPENDS <files or targets>] META_BASE <dir>)
@@ -97,7 +99,11 @@ target_include_directories(linkpy_uq_core
 target_compile_definitions(linkpy_uq_core PRIVATE
     LINKPY_LIBALLOCS_PRELOAD="${LINKPY_LIBALLOCS_PRELOAD}")
 target_link_libraries(linkpy_uq_core PUBLIC linkpy_uq_ffitypes "${LINKPY_FFI_LIB}" ${CMAKE_DL_LIBS})
-set_target_properties(linkpy_uq_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+# Hidden but for the linkpy_uq_* C ABI (LINKPY_UQ_API): with two uniqtype
+# runtimes in a process (a Python and a Lua callee), an exported symbol would
+# bind both to the first one's copy and its state.
+set_target_properties(linkpy_uq_core PROPERTIES POSITION_INDEPENDENT_CODE ON
+    C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 
 foreach(_v LINKPY_UQ_INCLUDE_DIRS LINKPY_UQ_CFLAGS LINKPY_UQ_ENV CMAKE_C_IMPLICIT_LINK_DIRECTORIES)
     set(${_v} "${${_v}}" PARENT_SCOPE)
