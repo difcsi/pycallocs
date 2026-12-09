@@ -85,18 +85,25 @@ std::string lib_name(const Function &f);
 // Whether the liballocs runtime (the preload) is up, rather than absent or
 // only its dummyweaks.
 bool liballocs_live();
-// A dlopen()ed stub library's constructor runs before liballocs hears of the
-// library (librunt tells it once dlopen returns), so its functions have no
-// type yet. defer leaves fs' slots to the lazy thunks the init file put
-// there, as a PLT does: linkpy_uq_bind_pending, or else the first call
-// through any of them, runs bind(fs, n, bad) once, under the library's own
-// lock. bind returns "" with every slot filled, or what failed for fs[bad],
-// or with bad = n a report of whole lines naming what failed itself (the
-// link-time check's), without aborting: a call made through a failed
-// library's thunk then fails, as a refused load would have. fs must outlive
-// the process's calls.
-// false if out of memory.
+// Whether a dlopen() is loading the library whose constructor asks, rather
+// than ld.so starting the process. A refusal there is not the constructor's
+// to make with exit(1): the loader, a host above all, refuses it
+// (linkpy_uq_bind_pending).
+bool in_dlopen();
+
+// A dlopen()ed stub library is bound by bind(fs, n, bad), once, under the
+// library's own lock. bind returns "" with every slot filled, or what failed
+// for fs[bad], or with bad = n a report of whole lines naming what failed
+// itself (the link-time check's), without aborting. A failure is kept for
+// linkpy_uq_bind_pending to report, and fs' slots stay on the lazy thunks the
+// init file put there, so a call through them fails, as a refused load would
+// have. fs must outlive the process's calls. Both false if out of memory.
 using LazyBind = std::string (*)(Function *fs, std::size_t n, std::size_t &bad);
+// liballocs has typed the library (it hears of a dlopen()ed one before its
+// constructors run): bind now.
+bool bind_now(Function *fs, std::size_t n, LazyBind bind);
+// It has not: the thunks bind at linkpy_uq_bind_pending or the first call
+// through any of them, as a PLT does.
 bool defer(Function *fs, std::size_t n, LazyBind bind);
 
 // "linkpy: ERROR: <module>.<name>: <what>" on stderr, then abort().
@@ -136,7 +143,8 @@ LINKPY_UQ_API int linkpy_uq_take_error(char *buf, size_t n);
 // a second interpreter (the auditor's same-language refusal).
 LINKPY_UQ_API const char *linkpy_uq_callee_lang();
 // Runs every deferred bind still pending (dlopen: defer), as a host does
-// right after loading a library. 0 if all succeeded; 1 if one failed, with
+// right after loading a library, and reports a dlopen()ed library's failed
+// bind (bind_now's too). 0 if all succeeded; 1 if one failed, with
 // the text to report as is in buf, truncated to n - 1 bytes: a C host
 // writes it to stderr, a VM host raises it. It is "linkpy: ERROR:
 // <module>.<name>: <what>", or a failed link-time check's report

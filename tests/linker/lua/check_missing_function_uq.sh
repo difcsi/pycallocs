@@ -4,8 +4,9 @@
 # dlopen_divide_uniqtype), run from its work directory. Run it beside a copy
 # of its modules whose mytest.lua has no divide(), on a fresh check cache:
 # the link-time check reports mytest.divide. A start-up library refuses the
-# load (exit 1, before main gets a result); a dlopen()ed one is bound at its
-# first call, too late to refuse, so that call aborts with the same report.
+# load (exit 1, before main gets a result); a dlopen()ed one's refusal is the
+# loader's (linkpy_uq_bind_pending), so a call into it aborts with the same
+# report.
 # The Lua mirror of ../uniqtype/check_missing_function_uq.sh.
 set -e
 mode=$1

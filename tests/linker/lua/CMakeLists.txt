@@ -173,8 +173,8 @@ if(LINKPY_UNIQTYPE)
         ENVIRONMENT "${_uq_env}")
 
     # uq_missing_function: the link-time check refuses a start-up library
-    # whose function is missing; a dlopen()ed one is checked at its bind,
-    # the first call, which aborts with the same report.
+    # whose function is missing; a dlopen()ed one's refusal is the loader's
+    # (linkpy_uq_bind_pending), so a call into it aborts with the same report.
     foreach(_fixture simple_divide dlopen_divide)
         if(_fixture STREQUAL simple_divide)
             set(_t lua_uq_missing_function)

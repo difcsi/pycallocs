@@ -2,10 +2,11 @@
 #include <stdio.h>
 #include <string.h>
 
-// A dlopen()ed stub library is bound at its first call (uqcore.hpp's defer),
-// too late to refuse the load. linkpy_uq_bind_pending binds it now and
-// hands the error back instead of aborting, so a host can refuse it.
-int main(void)
+// A dlopen()ed stub library's refusal is not its constructor's to make: the
+// dlopen returns, and linkpy_uq_bind_pending (binding it now if it was
+// deferred) hands the error back instead of aborting, so a host can refuse
+// it. With "call", a call into it afterwards aborts with the same error.
+int main(int argc, char **argv)
 {
     void *h = dlopen("./libinit.so", RTLD_NOW | RTLD_LOCAL);
     if (!h)
@@ -30,5 +31,11 @@ int main(void)
     if (bind_pending(buf, sizeof buf) != 0)
         return 1;
     printf("ok\n");
+    if (argc > 1 && !strcmp(argv[1], "call"))
+    {
+        fflush(stdout);
+        int (*good)(int) = (int (*)(int)) dlsym(h, "good");
+        printf("Result: %d\n", good ? good(1) : -1);
+    }
     return 0;
 }

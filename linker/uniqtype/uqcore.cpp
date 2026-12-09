@@ -11,6 +11,7 @@
 #include <new>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <dlfcn.h>
 #include <dwarf.h>
 #include <link.h>
@@ -440,13 +441,29 @@ struct Deferred
     std::string what; // Failed: fs[bad]'s error, or a report
     bool report = false;
     bool refused = false; // Failed by linkpy_uq_refuse: what is its why
+    bool unreported = false; // Failed, and linkpy_uq_bind_pending has not said so
 };
 std::mutex deferred_mutex;
 std::list<Deferred> deferred;
 
 } // namespace
 
-bool defer(Function *fs, std::size_t n, LazyBind bind)
+bool in_dlopen()
+{
+    // librunt's dlopen wrapper (the liballocs preload's) sets its per-thread
+    // __avoid_libdl_calls around the real dlopen, so a constructor finds it
+    // set when a dlopen() is loading its library, and clear when ld.so runs
+    // it at start-up, with no wrapper on the stack. dlsym, as it is TLS: a
+    // weak reference to an absent TLS symbol is not safe. Without the
+    // preload there is no flag, but no liballocs type either, and the
+    // library is refused as at start-up.
+    const auto *flag = static_cast<const bool *>(dlsym(RTLD_DEFAULT, "__avoid_libdl_calls"));
+    return flag && *flag;
+}
+
+namespace {
+
+Deferred *add_deferred(Function *fs, std::size_t n, LazyBind bind)
 {
     std::lock_guard lock(deferred_mutex);
     try
@@ -455,13 +472,29 @@ bool defer(Function *fs, std::size_t n, LazyBind bind)
         d.fs = fs;
         d.n = n;
         d.bind = bind;
+        return &d;
     }
     catch (const std::bad_alloc &)
     {
-        return false;
+        return nullptr;
     }
+}
+
+} // namespace
+
+bool run_bind(Deferred &d);
+
+bool bind_now(Function *fs, std::size_t n, LazyBind bind)
+{
+    Deferred *d = add_deferred(fs, n, bind);
+    if (!d)
+        return false;
+    std::lock_guard lock(d->m);
+    run_bind(*d);
     return true;
 }
+
+bool defer(Function *fs, std::size_t n, LazyBind bind) { return add_deferred(fs, n, bind) != nullptr; }
 
 // Under d.m. Whether this call is the one that failed.
 bool run_bind(Deferred &d)
@@ -487,7 +520,8 @@ bool run_bind(Deferred &d)
     if (d.bad >= d.n)
         d.bad = 0;
     d.state = d.what.empty() ? Deferred::Bound : Deferred::Failed;
-    return d.state == Deferred::Failed;
+    d.unreported = d.state == Deferred::Failed;
+    return d.unreported;
 }
 
 // linkpy_uq_lazy's: the code to go on to from slot. Every thread's first
@@ -619,7 +653,10 @@ int linkpy_uq_bind_pending(char *buf, size_t n)
     for (Deferred *d : all)
     {
         std::lock_guard lock(d->m);
-        if (run_bind(*d) && !failed)
+        run_bind(*d);
+        // The first is the one reported; the others are dropped, as a host
+        // refuses on the first.
+        if (std::exchange(d->unreported, false) && !failed)
         {
             failed = 1;
             if (n && d->report)

@@ -370,7 +370,9 @@ void linkpy::py::ensure_vm()
 extern "C" LINKPY_UQ_API const char *linkpy_uq_callee_lang() { return "python"; }
 
 // From each stub library's constructor. A function liballocs cannot type,
-// or LinkPy cannot marshal, refuses the load, as the auditor does.
+// or LinkPy cannot marshal, refuses the load, as the auditor does: at
+// start-up with exit(1), in a dlopen() by its report to the loader
+// (bind_now, linkpy_uq_bind_pending).
 extern "C" LINKPY_UQ_API void linkpy_uq_bind(const struct linkpy_uq_fn *fns, int n)
 {
     const char *module = n > 0 ? fns[0].module : "?", *name = n > 0 ? fns[0].name : "?";
@@ -389,6 +391,7 @@ extern "C" LINKPY_UQ_API void linkpy_uq_bind(const struct linkpy_uq_fn *fns, int
             sites[i].site = {f.module, f.name, nullptr, nullptr};
             f.lang = &sites[i];
         }
+        const bool loading = in_dlopen();
         bool later = false;
         for (int i = 0; i < n && !later; ++i)
         {
@@ -396,16 +399,17 @@ extern "C" LINKPY_UQ_API void linkpy_uq_bind(const struct linkpy_uq_fn *fns, int
             name = funcs[i].name;
             std::string e = resolve(funcs[i]);
             // Untyped under a live liballocs: dlopen() is loading this
-            // library and liballocs hears of it when that returns.
+            // library and liballocs hears of it only when that returns.
             later = !funcs[i].type && liballocs_live();
             if (e.empty())
                 e = check_stub(funcs[i]);
-            if (!e.empty() && !later)
+            if (!e.empty() && !later && !loading)
                 bind_failed(module, name, e.c_str());
         }
-        if (later)
+        if (later || loading)
         {
-            if (!defer(funcs, n, bind_lazily))
+            // bind_lazily resolves again, and reports what failed.
+            if (!(later ? defer : bind_now)(funcs, n, bind_lazily))
                 bind_failed(module, name, "out of memory");
         }
         else
