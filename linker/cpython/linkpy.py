@@ -31,13 +31,16 @@ _refused = {}
 
 def _register_uniqtype(path):
     """_linkpy_uq.register(path): the library's module names, or None if it
-    is not a uniqtype-mode library or _linkpy_uq is not importable. It opens
+    is not a uniqtype-mode library or _linkpy_uq is not on the path. It opens
     the library RTLD_LOCAL and makes it global only once it accepted it, so a
-    refused one exports nothing over this interpreter."""
+    refused one exports nothing over this interpreter. A _linkpy_uq that is
+    there but does not import raises."""
     try:
         import _linkpy_uq
-    except ImportError:
-        return None
+    except ImportError as e:
+        if isinstance(e, ModuleNotFoundError) and e.name == "_linkpy_uq":
+            return None
+        raise ImportError(f"linkpy: _linkpy_uq is there but does not import: {e}") from e
     try:
         return _linkpy_uq.register(path)
     except ImportError as e:

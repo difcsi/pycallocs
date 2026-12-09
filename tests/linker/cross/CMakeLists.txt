@@ -24,6 +24,14 @@ if(LINKPY_UNIQTYPE)
             WORKING_DIRECTORY "${_uq_dir}" ENVIRONMENT "${_uq_env}"
             PASS_REGULAR_EXPRESSION "${_uq_arg_regex}")
     endforeach()
+    # linkpy.py's handling of _linkpy_uq: a broken one.
+    get_test_property(cross_py_calls_lua_point_uniqtype ENVIRONMENT _uq_env)
+    get_test_property(cross_py_calls_lua_point_uniqtype WORKING_DIRECTORY _uq_dir)
+    add_test(NAME cross_py_calls_lua_point_loader
+        COMMAND "${PYTHON}" "${LINKPY_TESTS_DIR}/uniqtype/loader/app.py")
+    set_tests_properties(cross_py_calls_lua_point_loader PROPERTIES
+        WORKING_DIRECTORY "${_uq_dir}" ENVIRONMENT "${_uq_env}"
+        PASS_REGULAR_EXPRESSION "broken: linkpy: _linkpy_uq [^\n]*a bad build\n.*ok\n")
 endif()
 
 # A Lua error in the callee is a RuntimeError in the Python host, and the
