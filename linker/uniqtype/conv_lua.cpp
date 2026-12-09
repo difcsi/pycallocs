@@ -125,7 +125,8 @@ bool struct_to_lua(lua_State *L, const TypeInfo &t, const char *src, std::string
 // NUL-terminated. field is the member's name, for the message.
 bool array_from_lua(lua_State *L, int idx, const TypeInfo &t, char *dst, const char *field, std::string &err)
 {
-    // Not lua_tolstring's number conversion: it would rewrite a table's field.
+    // Only a string, as the Python path takes only bytes, not a number's
+    // digits.
     if (lua_type(L, idx) != LUA_TSTRING)
         return failed(err, "field '%s' must be a string, got %s", field, luaL_typename(L, idx));
     std::size_t n;
