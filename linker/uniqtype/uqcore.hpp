@@ -103,7 +103,7 @@ using LazyBind = std::string (*)(Function *fs, std::size_t n, std::size_t &bad);
 // constructors run): bind now.
 bool bind_now(Function *fs, std::size_t n, LazyBind bind);
 // It has not: the thunks bind at linkpy_uq_bind_pending or the first call
-// through any of them, as a PLT does.
+// through any of them, as a PLT does. A degraded path, so it warns.
 bool defer(Function *fs, std::size_t n, LazyBind bind);
 
 // "linkpy: ERROR: <module>.<name>: <what>" on stderr, then abort().

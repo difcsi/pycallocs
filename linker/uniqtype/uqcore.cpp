@@ -494,7 +494,18 @@ bool bind_now(Function *fs, std::size_t n, LazyBind bind)
     return true;
 }
 
-bool defer(Function *fs, std::size_t n, LazyBind bind) { return add_deferred(fs, n, bind) != nullptr; }
+bool defer(Function *fs, std::size_t n, LazyBind bind)
+{
+    if (n > 0)
+    {
+        std::string lib = lib_name(fs[0]);
+        std::fprintf(stderr, "linkpy: WARNING: liballocs has no type for %s yet; binding at the first call "
+                     "(it hears of the library only once dlopen returns: a liballocs that types a dlopen()ed "
+                     "library before its constructors run binds it at load)\n",
+                     lib.empty() ? "a stub library" : lib.c_str());
+    }
+    return add_deferred(fs, n, bind) != nullptr;
+}
 
 // Under d.m. Whether this call is the one that failed.
 bool run_bind(Deferred &d)
