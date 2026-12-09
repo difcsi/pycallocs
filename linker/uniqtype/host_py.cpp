@@ -213,18 +213,22 @@ PyObject *add_modules(const std::vector<std::pair<std::string, std::vector<Funct
 }
 
 // register(path): binds the uniqtype-mode stub library at path, makes its
-// modules, and returns their names. ImportError when the library or any of
-// its functions is refused, with every line already "linkpy: ...".
+// modules, and returns their names; None if it is not one, for linkpy.py to
+// load as a linkstub. ImportError when the library or any of its functions
+// is refused, with every line already "linkpy: ...".
 PyObject *register_lib(PyObject *, PyObject *arg)
 {
     const char *path = PyUnicode_AsUTF8(arg);
     if (!path)
         return nullptr;
-    // Loaded already (ctypes), so this only takes the handle. Never closed:
-    // the closures and their Functions are the process's.
-    void *h = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
+    // RTLD_LOCAL until it is accepted: a refused library's runtime, a
+    // Python one's interpreter above all, must not export its symbols over
+    // ours. Never closed: the closures and their Functions are the process's.
+    void *h = dlopen(path, RTLD_NOW);
     if (!h)
         return import_error(std::string("linkpy: ERROR: cannot load ") + path + ": " + dlerror());
+    if (!dlsym(h, "linkpy_uniqtype_mode"))
+        Py_RETURN_NONE;
     // Before the bind, which in a Python callee's runtime could already
     // start its own CPython beside ours: as the auditor refuses a
     // same-language linkstub.
@@ -236,6 +240,10 @@ PyObject *register_lib(PyObject *, PyObject *arg)
         return import_error(std::string("linkpy: ERROR: ") + path
                             + ": the host language matches the callee language (python); a same-language "
                               "stub library would alias two interpreters in one process");
+    // Global, as linkpy.py loads a linkstub: the extensions the callee VM
+    // loads bind to its symbols (luaproxy to lua_*).
+    if (!dlopen(path, RTLD_NOW | RTLD_GLOBAL))
+        return import_error(std::string("linkpy: ERROR: cannot load ") + path + ": " + dlerror());
     try
     {
         auto abi = std::make_unique<Abi>();
@@ -279,8 +287,8 @@ PyObject *register_lib(PyObject *, PyObject *arg)
 
 PyMethodDef methods[] = {
     {"register", register_lib, METH_O,
-     "register(path) -> list[str]: the modules of the uniqtype-mode stub library at path, "
-     "put into sys.modules."},
+     "register(path) -> list[str] | None: the modules of the uniqtype-mode stub library at path, "
+     "put into sys.modules; None if the library is not one."},
     {nullptr, nullptr, 0, nullptr}};
 
 PyModuleDef moddef = {PyModuleDef_HEAD_INIT, "_linkpy_uq",

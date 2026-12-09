@@ -156,7 +156,7 @@ _add_linkpy_uq_twin(python_uq_raise NAME python_uq_raise EXT py
     CHECK "${_uq_src}/check.sh")
 
 # py_host_py: a Python host refuses a uniqtype-mode Python stub library, whose
-# runtime embeds a second CPython, before binding it.
+# runtime embeds a second CPython, before binding it or making it global.
 set(_uq_src "${CMAKE_CURRENT_SOURCE_DIR}/py_host_py")
 set(_uq_dir "${CMAKE_CURRENT_BINARY_DIR}/py_host_py")
 file(MAKE_DIRECTORY "${_uq_dir}")
@@ -168,7 +168,7 @@ add_test(NAME python_uq_py_host_py COMMAND "${PYTHON}" "${_uq_src}/src/app.py")
 set_tests_properties(python_uq_py_host_py PROPERTIES
     WORKING_DIRECTORY "${_uq_dir}"
     ENVIRONMENT "${LINKPY_UQ_ENV};META_BASE=${_uq_dir}/meta;LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache-uq;PYTHONPATH=${LINKPY_ROOT}/cpython:${LINKPY_UQ_PYTHON_DIR}"
-    PASS_REGULAR_EXPRESSION "ImportError: linkpy: ERROR: [^\n]*libinit\\.so: the host language matches the callee language \\(python\\). a same-language stub library would alias two interpreters in one process")
+    PASS_REGULAR_EXPRESSION "ImportError: linkpy: ERROR: [^\n]*libinit\\.so: the host language matches the callee language \\(python\\). a same-language stub library would alias two interpreters in one process\nnot global\n")
 
 # lua_uq_raise: a Lua function that raises, and results that do not convert
 # (not an integer, past the 64-bit range, negative for an unsigned), called

@@ -14,23 +14,43 @@ linkstub, with the user's C header types as the by-value ABI pivot).
 
 A uniqtype-mode init library (it defines linkpy_uniqtype_mode) loads as
 itself, under the liballocs preload and no auditor: the _linkpy_uq extension
-registers its modules instead, calling through the library's own closures.
+loads it and registers its modules instead, calling through the library's own
+closures.
 """
 
 import ctypes
 import importlib
 import sys
 
+# path -> the linkstub's handle, or None for a uniqtype-mode library.
 _handles = {}
 # path -> the ImportError its registration raised: a refused library is
 # refused again, not half-registered.
 _refused = {}
 
 
+def _register_uniqtype(path):
+    """_linkpy_uq.register(path): the library's module names, or None if it
+    is not a uniqtype-mode library or _linkpy_uq is not importable. It opens
+    the library RTLD_LOCAL and makes it global only once it accepted it, so a
+    refused one exports nothing over this interpreter."""
+    try:
+        import _linkpy_uq
+    except ImportError:
+        return None
+    try:
+        return _linkpy_uq.register(path)
+    except ImportError as e:
+        _refused[path] = e
+        raise
+
+
 def load(name, path="./libinit.so"):
     """Return the foreign module `name` provided by the init library `path`."""
     if path in _refused:
         raise _refused[path]
+    if path not in _handles and _register_uniqtype(path) is not None:
+        _handles[path] = None
     if path not in _handles:
         # RTLD_GLOBAL: the linkstub's dependency (the callee VM's library) must
         # be globally visible so extensions the callee VM dlopens later resolve
@@ -39,14 +59,12 @@ def load(name, path="./libinit.so"):
         # embedded VM) loaded.
         lib = ctypes.CDLL(path, mode=ctypes.RTLD_GLOBAL)
         if hasattr(lib, "linkpy_uniqtype_mode"):
-            import _linkpy_uq
-            try:
-                _linkpy_uq.register(path)
-            except ImportError as e:
-                _refused[path] = e
-                raise
+            _refused[path] = ImportError(
+                f"linkpy: {path} is a uniqtype-mode stub library, and its host "
+                "module _linkpy_uq is not importable (is it on PYTHONPATH?)")
+            raise _refused[path]
         _handles[path] = lib
-    if name not in sys.modules and hasattr(_handles[path], "linkpy_uniqtype_mode"):
+    if name not in sys.modules and _handles[path] is None:
         raise ImportError(f"linkpy: '{name}' is not a module of {path}")
     if name not in sys.modules:
         # Without the auditor the real (abort-stub) libinit.so loads fine but
