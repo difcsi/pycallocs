@@ -270,7 +270,9 @@ if(LUA_FOUND)
         PASS_REGULAR_EXPRESSION "${_uq_rr_regex}")
 
     # lua_host_lua: a Lua host refuses a uniqtype-mode Lua stub library, as
-    # the Python host a Python one, and again on the next load.
+    # the Python host a Python one, before making it global, and again on the
+    # next load; a call from C into it then aborts (in a child, through
+    # luaproxy).
     set(_uq_src "${CMAKE_CURRENT_SOURCE_DIR}/lua_host_lua")
     set(_uq_dir "${CMAKE_CURRENT_BINARY_DIR}/lua_host_lua")
     file(MAKE_DIRECTORY "${_uq_dir}")
@@ -282,6 +284,6 @@ if(LUA_FOUND)
     add_test(NAME lua_uq_lua_host_lua COMMAND "${LINKPY_LUA_INTERP}" "${_uq_src}/src/app.lua")
     set_tests_properties(lua_uq_lua_host_lua PROPERTIES
         WORKING_DIRECTORY "${_uq_dir}"
-        ENVIRONMENT "${LINKPY_UQ_ENV};META_BASE=${_uq_dir}/meta;LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache-uq;LUA_PATH=${LINKPY_ROOT}/lua/?.lua;LUA_CPATH=${LINKPY_UQ_LUA_DIR}/?.so"
-        PASS_REGULAR_EXPRESSION "refused: linkpy: ERROR: [^\n]*libinit\\.so: the host language matches the callee language \\(lua\\). a same-language stub library would alias two interpreters in one process\nrefused again\n")
+        ENVIRONMENT "${LINKPY_UQ_ENV};META_BASE=${_uq_dir}/meta;LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache-uq;LUA_PATH=${LINKPY_ROOT}/lua/?.lua;LUA_CPATH=${LINKPY_UQ_LUA_DIR}/?.so\\;${LINKPY_LUAPROXY_DIR}/?.so"
+        PASS_REGULAR_EXPRESSION "refused: linkpy: ERROR: [^\n]*libinit\\.so: the host language matches the callee language \\(lua\\). a same-language stub library would alias two interpreters in one process\nrefused again\nnot global\n.*linkpy: ERROR: mytest\\.twice: the Lua host refused its stub library: the host language matches the callee language \\(lua\\)\n.*call refused\n")
 endif()
