@@ -74,14 +74,18 @@ function(linkpy_uq_allocscc out)
     get_filename_component(out_dir "${out}" DIRECTORY)
     get_filename_component(out_name "${out}" NAME)
     file(MAKE_DIRECTORY "${out_dir}")
+    # CIL leaves a cil-*.i.allocs per source in TMPDIR: one of its own per
+    # output, under the build directory, removed once the build succeeds.
+    set(tmp "${out_dir}/allocscc-tmp-${out_name}")
     add_custom_command(
         OUTPUT "${out}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${ARG_META_BASE}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${ARG_META_BASE}" "${tmp}"
         COMMAND ${CMAKE_COMMAND} -E env "LIBALLOCS=${LINKPY_LIBALLOCS_DIR}"
                 "LIBALLOCS_OCAML_PREFIX=${LINKPY_OCAML_PREFIX}"
-                "META_BASE=${ARG_META_BASE}"
+                "META_BASE=${ARG_META_BASE}" "TMPDIR=${tmp}"
                 "${LINKPY_ALLOCSCC}" ${LINKPY_UQ_CFLAGS} ${ARG_FLAGS} ${ARG_INCLUDE_DIRS}
                 ${ARG_SOURCES} -o "${out}" ${ARG_LINK}
+        COMMAND ${CMAKE_COMMAND} -E rm -rf "${tmp}"
         # allocscc leaves its intermediates in the working directory.
         WORKING_DIRECTORY "${out_dir}"
         DEPENDS ${ARG_SOURCES} ${ARG_DEPENDS}
