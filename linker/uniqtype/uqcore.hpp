@@ -63,16 +63,22 @@ std::string init_lib_dir(const Function &f);
 // "linkpy: ERROR: <module>.<name>: <what>" on stderr, then abort().
 [[noreturn]] void fail(const Function &f, const std::string &what);
 
-// The C ABI a host module reaches with dlsym on the libinit.so handle. A call
-// from a host VM runs between host_enter and host_leave; a callee runtime that
-// sees in_host_call leaves its error with set_error for the host to raise,
-// rather than abort. The error is per thread.
+// The C ABI a host module reaches with dlsym on the libinit.so handle. A host
+// VM calls host_enter just before its ffi_call of a stub and host_leave after.
+// A callee runtime's handler calls in_host_call at entry, once, and keeps the
+// answer: 1 means its caller is the host, so on an error it leaves the text
+// with set_error for the host to raise, rather than abort. A closure entered
+// under it (the callee calling C calling another stub) gets 0: its caller is
+// C. All of this is per thread.
 extern "C" {
 // Every Function with a closure installed, in installation order. The array
 // is valid until the next install_closure.
 Function *const *linkpy_uq_functions(size_t *n);
+// Arms the next closure entry as the host's.
 void linkpy_uq_host_enter();
+// Disarms it, in case no closure entry took it.
 void linkpy_uq_host_leave();
+// Call at handler entry: 1 once if the host armed this entry, then 0.
 int linkpy_uq_in_host_call();
 // Copies msg; an error already pending is kept (the first is the cause).
 void linkpy_uq_set_error(const char *msg);

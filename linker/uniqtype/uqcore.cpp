@@ -241,7 +241,8 @@ const TypeInfo *info_locked(const struct uniqtype *t)
 std::mutex functions_mutex;
 std::vector<Function *> functions;
 
-thread_local int host_depth;
+// Armed by host_enter for the one closure entry the host is about to make.
+thread_local bool host_armed;
 thread_local bool error_pending;
 thread_local std::string error_text;
 
@@ -379,9 +380,15 @@ Function *const *linkpy_uq_functions(size_t *n)
     return functions.data();
 }
 
-void linkpy_uq_host_enter() { ++host_depth; }
-void linkpy_uq_host_leave() { --host_depth; }
-int linkpy_uq_in_host_call() { return host_depth > 0; }
+void linkpy_uq_host_enter() { host_armed = true; }
+void linkpy_uq_host_leave() { host_armed = false; }
+
+int linkpy_uq_in_host_call()
+{
+    bool armed = host_armed;
+    host_armed = false;
+    return armed;
+}
 
 void linkpy_uq_set_error(const char *msg)
 {

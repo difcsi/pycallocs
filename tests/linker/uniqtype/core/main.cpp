@@ -51,8 +51,11 @@ static bool has(const std::string &s, const char *part) { return s.find(part) !=
 
 // The test handler: the sum of the int arguments, widened as libffi wants it.
 static Function *seen;
+static int seen_host = -1;
 static void sum_ints(ffi_cif *cif, void *ret, void **args, void *user)
 {
+    // As a callee runtime does: is this entry the host's own call?
+    seen_host = linkpy_uq_in_host_call();
     seen = static_cast<Function *>(user);
     int sum = 0;
     for (unsigned i = 0; i < cif->nargs; ++i)
@@ -149,11 +152,29 @@ int main()
     CHECK(linkpy_uq_take_error(buf, sizeof buf) == 1 && !std::strcmp(buf, "e"));
     CHECK(linkpy_uq_take_error(buf, sizeof buf) == 0);
 
+    // host_enter arms one closure entry: the host's own. An entry nested in
+    // it (the callee calling C calling another stub) is not the host's.
     CHECK(!linkpy_uq_in_host_call());
     linkpy_uq_host_enter();
-    CHECK(linkpy_uq_in_host_call());
+    CHECK(linkpy_uq_in_host_call() == 1);
+    CHECK(linkpy_uq_in_host_call() == 0);
     linkpy_uq_host_leave();
     CHECK(!linkpy_uq_in_host_call());
+    if (slots[0])
+    {
+        auto add_slot = reinterpret_cast<int (*)(int, int)>(slots[0]);
+        linkpy_uq_host_enter();
+        add_slot(1, 1);
+        CHECK(seen_host == 1);
+        add_slot(1, 1);
+        CHECK(seen_host == 0);
+        linkpy_uq_host_leave();
+        // A host_leave with no entry in between disarms it.
+        linkpy_uq_host_enter();
+        linkpy_uq_host_leave();
+        add_slot(1, 1);
+        CHECK(seen_host == 0);
+    }
 
     if (failures)
         return 1;
