@@ -49,16 +49,16 @@ target_link_libraries(linkpy_uq_ffitypes PUBLIC "${LINKPY_FFI_LIB}")
 set_target_properties(linkpy_uq_ffitypes PROPERTIES POSITION_INDEPENDENT_CODE ON
     C_VISIBILITY_PRESET hidden)
 
-# linkpy_uq_allocscc(<out> SOURCES <files> [INCLUDE_DIRS <dirs>] [LINK <args>]
-#                    [DEPENDS <files or targets>] META_BASE <dir>)
+# linkpy_uq_allocscc(<out> SOURCES <files> [INCLUDE_DIRS <dirs>] [FLAGS <flags>]
+#                    [LINK <args>] [DEPENDS <files or targets>] META_BASE <dir>)
 #
-# Build <out> from SOURCES with allocscc and LINKPY_UQ_CFLAGS, writing its
+# Build <out> from SOURCES with allocscc, LINKPY_UQ_CFLAGS and FLAGS, writing its
 # -meta.so under META_BASE (the run's META_BASE must name the same directory).
 # LINK goes after the sources (-shared, libraries). DEPENDS names what else
 # <out> is rebuilt after, such as a CMake-built library LINK names. The caller
 # adds a target depending on <out>.
 function(linkpy_uq_allocscc out)
-    cmake_parse_arguments(ARG "" "META_BASE" "SOURCES;INCLUDE_DIRS;LINK;DEPENDS" ${ARGN})
+    cmake_parse_arguments(ARG "" "META_BASE" "SOURCES;INCLUDE_DIRS;FLAGS;LINK;DEPENDS" ${ARGN})
     if(NOT ARG_SOURCES OR NOT ARG_META_BASE)
         message(FATAL_ERROR "linkpy_uq_allocscc(${out}): SOURCES and META_BASE are required")
     endif()
@@ -72,7 +72,7 @@ function(linkpy_uq_allocscc out)
         COMMAND ${CMAKE_COMMAND} -E env "LIBALLOCS=${LINKPY_LIBALLOCS_DIR}"
                 "LIBALLOCS_OCAML_PREFIX=${LINKPY_OCAML_PREFIX}"
                 "META_BASE=${ARG_META_BASE}"
-                "${LINKPY_ALLOCSCC}" ${LINKPY_UQ_CFLAGS} ${ARG_INCLUDE_DIRS}
+                "${LINKPY_ALLOCSCC}" ${LINKPY_UQ_CFLAGS} ${ARG_FLAGS} ${ARG_INCLUDE_DIRS}
                 ${ARG_SOURCES} -o "${out}" ${ARG_LINK}
         # allocscc leaves its intermediates in the working directory.
         WORKING_DIRECTORY "${out_dir}"

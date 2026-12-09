@@ -238,8 +238,10 @@ function(linkpy_uq_stublib target)
         VERBATIM)
     # The runtime by path, with its soname as DT_NEEDED and an rpath to it,
     # and to the liballocs_dummyweaks.so allocscc links.
+    # -Wno-attributes: CIL copies each stub's optimize("O1") into the casts of
+    # its return value, where GCC warns that it does not apply, every build.
     linkpy_uq_allocscc("${A_OUTPUT}" SOURCES ${gen_sources}
-        INCLUDE_DIRS "${A_INCLUDE_DIR}" "${LINKPY_ROOT}/uniqtype"
+        INCLUDE_DIRS "${A_INCLUDE_DIR}" "${LINKPY_ROOT}/uniqtype" FLAGS -Wno-attributes
         LINK -shared -Wl,-soname,${lib}.so $<TARGET_FILE:${runtime}>
              -Wl,-rpath,$<TARGET_FILE_DIR:${runtime}>:${LINKPY_LIBALLOCS_DIR}/lib
         DEPENDS ${runtime} META_BASE "${A_META_BASE}")
