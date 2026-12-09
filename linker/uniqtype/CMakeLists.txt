@@ -13,6 +13,13 @@ if(NOT EXISTS "${LINKPY_ALLOCSCC}")
     message(FATAL_ERROR "linkpy: LINKPY_UNIQTYPE needs allocscc; LINKPY_ALLOCSCC=${LINKPY_ALLOCSCC} not found")
 endif()
 
+# The Python host module (_linkpy_uq) calls PyDict_ContainsString and
+# PyModule_Add, new in 3.13.
+if(PY_VERSION VERSION_LESS 3.13)
+    message(FATAL_ERROR "linkpy: LINKPY_UNIQTYPE needs Python 3.13 or later; PYTHON=${PYTHON} is "
+                        "${PY_VERSION} (configure a fresh build directory with -DPYTHON=<a 3.13+ interpreter>)")
+endif()
+
 find_path(LINKPY_FFI_INCLUDE_DIR ffi.h)
 find_library(LINKPY_FFI_LIB NAMES ffi)
 if(NOT LINKPY_FFI_INCLUDE_DIR OR NOT LINKPY_FFI_LIB)
