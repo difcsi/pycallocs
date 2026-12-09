@@ -5,8 +5,8 @@
 
 add_linkpy_cross_test(py_calls_lua_divide HOST python CALLEE lua UNIQTYPE)
 add_linkpy_cross_test(py_calls_lua_point HOST python CALLEE lua PRELINK UNIQTYPE)
-add_linkpy_cross_test(lua_calls_py_divide HOST lua CALLEE python)
-add_linkpy_cross_test(lua_calls_py_point HOST lua CALLEE python PRELINK)
+add_linkpy_cross_test(lua_calls_py_divide HOST lua CALLEE python UNIQTYPE)
+add_linkpy_cross_test(lua_calls_py_point HOST lua CALLEE python PRELINK UNIQTYPE)
 
 # A Lua error in the callee is a RuntimeError in the Python host, and the
 # module takes the next call.
@@ -15,6 +15,16 @@ if(LINKPY_UNIQTYPE)
     # The host's text, then the good call's result. (The Lua error object goes
     # to stderr, as from a C host.)
     set_tests_properties(cross_py_calls_lua_raise_uniqtype PROPERTIES PASS_REGULAR_EXPRESSION
+        "caught: linkpy: ERROR: raiser\\.halve: the call failed\nok\n")
+endif()
+
+# A Python exception in the callee is a Lua error in the Lua host, and the
+# module takes the next call.
+add_linkpy_cross_test(lua_calls_py_raise HOST lua CALLEE python UNIQTYPE)
+if(LINKPY_UNIQTYPE)
+    # The host's text, then the good call's result. (The traceback goes to
+    # stderr, as from a C host.)
+    set_tests_properties(cross_lua_calls_py_raise_uniqtype PROPERTIES PASS_REGULAR_EXPRESSION
         "caught: linkpy: ERROR: raiser\\.halve: the call failed\nok\n")
 endif()
 
@@ -86,7 +96,7 @@ endif()
 # Benchmark, not a behaviour test: prints `bench <workload>: <us> us/call` for
 # the by-value route of tests/linker/bench/cross_bench.py and passes on exit
 # code (the loop checks every warm-up result).
-add_linkpy_cross_test(bench_lua_py HOST lua CALLEE python)
+add_linkpy_cross_test(bench_lua_py HOST lua CALLEE python UNIQTYPE)
 
 # Negative: a pointer parameter cannot cross the language boundary by default;
 # the auditor must reject it before spending a JIT compile (asserted on the
@@ -102,13 +112,13 @@ add_linkpy_cross_test(py_calls_lua_reject_ptr HOST python CALLEE lua PRELINK UNI
 # gated like the C-host byref tests.
 if(LINKPY_BYREF_TESTS)
     add_linkpy_cross_test(py_calls_lua_bump HOST python CALLEE lua BYREF UNIQTYPE)
-    add_linkpy_cross_test(lua_calls_py_bump HOST lua CALLEE python BYREF)
-    add_linkpy_cross_test(lua_calls_py_byref_edges HOST lua CALLEE python BYREF)
+    add_linkpy_cross_test(lua_calls_py_bump HOST lua CALLEE python BYREF UNIQTYPE)
+    add_linkpy_cross_test(lua_calls_py_byref_edges HOST lua CALLEE python BYREF UNIQTYPE)
 
     # Benchmarks (tests/linker/bench/cross_bench.py): one by-reference app,
     # run under stock Lua with the luaproxy extension and under the contrib/lua
     # fork, where the object handed over is a native foreign value.
-    add_linkpy_cross_test(bench_lua_py_ref HOST lua CALLEE python BYREF)
+    add_linkpy_cross_test(bench_lua_py_ref HOST lua CALLEE python BYREF UNIQTYPE)
     if(EXISTS "${LINKPY_POLYLUA_INTERP}")
         add_linkpy_cross_test(bench_lua_py_native HOST lua CALLEE python BYREF
             FIXTURE bench_lua_py_ref

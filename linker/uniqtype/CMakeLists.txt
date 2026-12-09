@@ -112,10 +112,12 @@ target_link_libraries(linkpy_uq_core PUBLIC linkpy_uq_ffitypes "${LINKPY_FFI_LIB
 set_target_properties(linkpy_uq_core PROPERTIES POSITION_INDEPENDENT_CODE ON
     C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 
-# Where the Python host module (_linkpy_uq) is built, for a host's PYTHONPATH.
+# Where the Python host module (_linkpy_uq) is built, for a host's PYTHONPATH,
+# and the Lua one (linkpy_uq), for a host's LUA_CPATH.
 set(LINKPY_UQ_PYTHON_DIR "${CMAKE_CURRENT_BINARY_DIR}/python")
+set(LINKPY_UQ_LUA_DIR "${CMAKE_CURRENT_BINARY_DIR}/lua")
 
-foreach(_v LINKPY_UQ_INCLUDE_DIRS LINKPY_UQ_CFLAGS LINKPY_UQ_ENV LINKPY_UQ_PYTHON_DIR
+foreach(_v LINKPY_UQ_INCLUDE_DIRS LINKPY_UQ_CFLAGS LINKPY_UQ_ENV LINKPY_UQ_PYTHON_DIR LINKPY_UQ_LUA_DIR
         CMAKE_C_IMPLICIT_LINK_DIRECTORIES)
     set(${_v} "${${_v}}" PARENT_SCOPE)
 endforeach()
@@ -154,7 +156,7 @@ target_link_options(linkpy_uq_py PRIVATE "LINKER:-Bsymbolic-functions")
 # is. The core is for cross_reject: the registry, token and error it uses
 # are the callee runtime's, by the library's handle, so its own copies must
 # not be exported over the runtime's (host_py.map).
-add_library(linkpy_uq_host_py MODULE host_py.cpp ../cpython/pycpputils.cpp)
+add_library(linkpy_uq_host_py MODULE host_py.cpp uqhost.cpp ../cpython/pycpputils.cpp)
 target_include_directories(linkpy_uq_host_py PRIVATE ../cpython "${PYCALLOCS_COMMON_DIR}" ${PY_INCLUDES})
 target_link_libraries(linkpy_uq_host_py PRIVATE linkpy_uq_conv_py linkpy_uq_core "${LINKPY_FFI_LIB}"
     ${CMAKE_DL_LIBS})
@@ -189,4 +191,22 @@ if(LUA_FOUND)
         CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
     # As linkpy_uq_py's: its calls stay inside it beside the Python runtime.
     target_link_options(linkpy_uq_lua PRIVATE "LINKER:-Bsymbolic-functions")
+
+    # --- the Lua host ------------------------------------------------------
+    # linkpy_uq, the C module linkpy.lua registers a uniqtype-mode library's
+    # modules with. No liblua: the host interpreter's is the one there is
+    # (lua -Wl,-E, or its shared liblua), so the converter and
+    # luacpputils.cpp (the proxy bridges) are compiled in, not
+    # linkpy_uq_conv_lua, which links liblua. The core is for cross_reject,
+    # as in the Python host (host_lua.map).
+    add_library(linkpy_uq_host_lua MODULE host_lua.cpp uqhost.cpp conv_lua.cpp ../lua/luacpputils.cpp)
+    target_include_directories(linkpy_uq_host_lua PRIVATE ../lua)
+    target_compile_options(linkpy_uq_host_lua PRIVATE ${LUA_CFLAGS})
+    target_link_libraries(linkpy_uq_host_lua PRIVATE linkpy_uq_core "${LINKPY_FFI_LIB}" ${CMAKE_DL_LIBS})
+    set_target_properties(linkpy_uq_host_lua PROPERTIES
+        OUTPUT_NAME linkpy_uq PREFIX "" LIBRARY_OUTPUT_DIRECTORY "${LINKPY_UQ_LUA_DIR}"
+        CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON
+        LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/host_lua.map")
+    target_link_options(linkpy_uq_host_lua PRIVATE
+        "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/host_lua.map")
 endif()

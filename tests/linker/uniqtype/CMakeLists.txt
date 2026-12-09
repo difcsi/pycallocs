@@ -83,6 +83,12 @@ if(LUA_FOUND)
         COMMAND sh "${_uq_src}/visibility.sh" -r linkpy_uq_callee_lang -a "^(lua|luaL|luaopen)_"
                 $<TARGET_FILE:linkpy_uq_lua> $<TARGET_FILE:linkpy_uq_conv_lua>)
     set_tests_properties(uq_lua_visibility PROPERTIES PASS_REGULAR_EXPRESSION "^ok\n$")
+    # The Lua host module: its open function only, and no liblua: the host
+    # interpreter's is the one there is.
+    add_test(NAME uq_host_lua_visibility
+        COMMAND sh "${_uq_src}/visibility.sh" -h -a "^luaopen_linkpy_uq$" -n "^liblua"
+                $<TARGET_FILE:linkpy_uq_host_lua>)
+    set_tests_properties(uq_host_lua_visibility PROPERTIES PASS_REGULAR_EXPRESSION "^ok\n$")
 endif()
 
 # lazy_race: first calls into a deferred (dlopen()ed) stub library on two
@@ -189,4 +195,20 @@ if(LUA_FOUND)
         FIXTURE "${_uq_src}" WORK_DIR "${CMAKE_CURRENT_BINARY_DIR}/bind_pending_check_lua"
         INCLUDE_DIR "${_uq_src}/include" HEADERS ${_uq_headers})
     set_tests_properties(lua_uq_bind_pending_check PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)ok\n")
+
+    # lua_host_lua: a Lua host refuses a uniqtype-mode Lua stub library, as
+    # the Python host a Python one, and again on the next load.
+    set(_uq_src "${CMAKE_CURRENT_SOURCE_DIR}/lua_host_lua")
+    set(_uq_dir "${CMAKE_CURRENT_BINARY_DIR}/lua_host_lua")
+    file(MAKE_DIRECTORY "${_uq_dir}")
+    file(CREATE_LINK "${_uq_src}/src" "${_uq_dir}/src" SYMBOLIC)
+    file(GLOB _uq_headers CONFIGURE_DEPENDS "${_uq_src}/include/*.lua.h")
+    linkpy_uq_stublib(lua_uq_lua_host_lua_init OUTPUT "${_uq_dir}/libinit.so" EXT lua
+        INCLUDE_DIR "${_uq_src}/include" HEADERS ${_uq_headers} META_BASE "${_uq_dir}/meta")
+    add_dependencies(lua_uq_lua_host_lua_init linkpy_uq_host_lua)
+    add_test(NAME lua_uq_lua_host_lua COMMAND "${LINKPY_LUA_INTERP}" "${_uq_src}/src/app.lua")
+    set_tests_properties(lua_uq_lua_host_lua PROPERTIES
+        WORKING_DIRECTORY "${_uq_dir}"
+        ENVIRONMENT "${LINKPY_UQ_ENV};META_BASE=${_uq_dir}/meta;LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache-uq;LUA_PATH=${LINKPY_ROOT}/lua/?.lua;LUA_CPATH=${LINKPY_UQ_LUA_DIR}/?.so"
+        PASS_REGULAR_EXPRESSION "refused: linkpy: ERROR: [^\n]*libinit\\.so: the host language matches the callee language \\(lua\\). a same-language stub library would alias two interpreters in one process\nrefused again\n")
 endif()

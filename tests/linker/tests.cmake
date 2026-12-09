@@ -509,8 +509,9 @@ endfunction()
 # With UNIQTYPE (and LINKPY_UNIQTYPE on), also cross_<name>_uniqtype: the same
 # app against a uniqtype-mode libinit.so (linkpy_uq_stublib), run in
 # <work>_uniqtype under the liballocs preload without the auditor, the host
-# module (_linkpy_uq) beside the linkpy helper. PASS_REGEX applies to it too:
-# the host module refuses what the auditor would. A Python host only, so far.
+# module (_linkpy_uq on PYTHONPATH, linkpy_uq on LUA_CPATH) beside the linkpy
+# helper. PASS_REGEX applies to it too: the host module refuses what the
+# auditor would.
 #
 # BYREF marks a by-reference fixture: any <fixture>/clib/*.c helpers are built
 # into <work>/<name>.so with allocscc (typed heap + META_BASE symbol metadata,
@@ -670,16 +671,20 @@ function(add_linkpy_cross_test name)
     endif()
 
     if(ARG_UNIQTYPE AND LINKPY_UNIQTYPE)
-        if(NOT ARG_HOST STREQUAL python)
-            message(FATAL_ERROR "add_linkpy_cross_test(${name}): UNIQTYPE needs HOST python")
-        endif()
         set(uq_name "${test_name}_uniqtype")
         set(uq_dir "${work_dir}_uniqtype")
         file(MAKE_DIRECTORY "${uq_dir}")
         file(CREATE_LINK "${test_dir}/src" "${uq_dir}/src" SYMBOLIC)
         linkpy_uq_stublib(${uq_name}_init OUTPUT "${uq_dir}/libinit.so" EXT ${ext}
             INCLUDE_DIR "${include_dir}" HEADERS ${headers} META_BASE "${uq_dir}/meta")
-        set(uq_env "PYTHONPATH=${LINKPY_ROOT}/cpython:${LINKPY_UQ_PYTHON_DIR}:${LINKPY_ALLOCS_PYTHONPATH}")
+        if(ARG_HOST STREQUAL python)
+            set(uq_env "PYTHONPATH=${LINKPY_ROOT}/cpython:${LINKPY_UQ_PYTHON_DIR}:${LINKPY_ALLOCS_PYTHONPATH}")
+            set(uq_cpath "")
+        else()
+            # The Python callee's allocs, for a by-reference argument.
+            set(uq_env "${helper_env};PYTHONPATH=${LINKPY_ALLOCS_PYTHONPATH}")
+            set(uq_cpath "${LINKPY_UQ_LUA_DIR}/?.so")
+        endif()
         if(ARG_BYREF)
             # The helpers beside libinit.so, their -meta.so under its META_BASE.
             file(GLOB clib_sources CONFIGURE_DEPENDS "${test_dir}/clib/*.c")
@@ -691,7 +696,15 @@ function(add_linkpy_cross_test name)
                 list(APPEND clib_sos "${uq_dir}/${cname}.so")
             endforeach()
             add_custom_target(${uq_name}_clibs ALL DEPENDS ${clib_sos})
-            string(APPEND uq_env ";LINKPY_CROSS_BYREF=1;LUA_CPATH=${LINKPY_LUAPROXY_DIR}/?.so")
+            string(APPEND uq_env ";LINKPY_CROSS_BYREF=1")
+            # \; is a ';' in the variable, not a new one.
+            if(uq_cpath)
+                string(APPEND uq_cpath "\\;")
+            endif()
+            string(APPEND uq_cpath "${LINKPY_LUAPROXY_DIR}/?.so")
+        endif()
+        if(uq_cpath)
+            string(APPEND uq_env ";LUA_CPATH=${uq_cpath}")
         endif()
         add_test(NAME ${uq_name} COMMAND ${run_cmd})
         set_tests_properties(${uq_name} PROPERTIES
