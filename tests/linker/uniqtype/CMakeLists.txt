@@ -179,4 +179,13 @@ if(LUA_FOUND)
     _add_linkpy_uq_twin(lua_uq_raise NAME lua_uq_raise EXT lua
         FIXTURE "${_uq_src}" WORK_DIR "${CMAKE_CURRENT_BINARY_DIR}/raise_lua"
         INCLUDE_DIR "${_uq_src}/include" HEADERS ${_uq_headers} CHECK "${_uq_src}/check.sh")
+
+    # lua_uq_bind_pending_check: bind_pending_check's main against a Lua
+    # module that lacks a function.
+    set(_uq_src "${CMAKE_CURRENT_SOURCE_DIR}/bind_pending_check_lua")
+    file(GLOB _uq_headers CONFIGURE_DEPENDS "${_uq_src}/include/*.lua.h")
+    _add_linkpy_uq_twin(lua_uq_bind_pending_check NAME lua_uq_bind_pending_check EXT lua DLOPEN
+        FIXTURE "${_uq_src}" WORK_DIR "${CMAKE_CURRENT_BINARY_DIR}/bind_pending_check_lua"
+        INCLUDE_DIR "${_uq_src}/include" HEADERS ${_uq_headers})
+    set_tests_properties(lua_uq_bind_pending_check PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)ok\n")
 endif()
