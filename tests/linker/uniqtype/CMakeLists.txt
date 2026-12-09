@@ -103,6 +103,14 @@ _add_linkpy_uq_twin(python_uq_bind_pending_check NAME python_uq_bind_pending_che
     FIXTURE "${_uq_src}" WORK_DIR "${CMAKE_CURRENT_BINARY_DIR}/bind_pending_check"
     INCLUDE_DIR "${_uq_src}/include" HEADERS ${_uq_headers})
 set_tests_properties(python_uq_bind_pending_check PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)ok\n")
+# The same, with an interpreter the check cannot run: the report says the
+# check did not finish.
+add_test(NAME python_uq_bind_pending_unfinished
+    COMMAND python_uq_bind_pending_check_main unfinished)
+set_tests_properties(python_uq_bind_pending_unfinished PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bind_pending_check"
+    ENVIRONMENT "${LINKPY_UQ_ENV};META_BASE=${CMAKE_CURRENT_BINARY_DIR}/bind_pending_check/meta;LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache-uq;LINKPY_CHECK_CACHE=0;LINKPY_PYTHON=/nonexistent/python"
+    PASS_REGULAR_EXPRESSION "(^|\n)ok\n")
 
 # reject_float_array: a by-value struct holding an array other than char[N]
 # refuses the load, naming the function and the array's type.

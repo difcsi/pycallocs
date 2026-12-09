@@ -5,8 +5,11 @@
 // A dlopen()ed stub library whose module lacks one of its functions: the
 // link-time check runs at its bind, and linkpy_uq_bind_pending hands back
 // the check's report, each line ready to print, rather than a call aborting.
-int main(void)
+// With "unfinished", run with an interpreter the check cannot start: the
+// report is then that the check did not finish, after whatever it printed.
+int main(int argc, char **argv)
 {
+    int unfinished = argc > 1 && !strcmp(argv[1], "unfinished");
     void *h = dlopen("./libinit.so", RTLD_NOW | RTLD_LOCAL);
     if (!h)
     {
@@ -22,10 +25,18 @@ int main(void)
     char buf[4096];
     int r = bind_pending(buf, sizeof buf);
     printf("bind_pending: %d:\n%s\n", r, r ? buf : "");
-    if (r != 1 || !strstr(buf, "linkpy: ERROR: gone.absent: module gone has no function absent\n")
+    if (unfinished)
+    {
+        if (r != 1 || !strstr(buf, "linkpy: ERROR: refusing to call into libinit.so: "
+                                   "the check of its Python functions did not finish ("))
+            return 1;
+    }
+    else if (r != 1 || !strstr(buf, "linkpy: ERROR: gone.absent: module gone has no function absent\n")
         || !strstr(buf, "linkpy: ERROR: refusing to call into libinit.so: 1 of 2 "))
         return 1;
-    for (const char *line = buf; line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL)
+    // The interpreter's own stderr comes first when the check did not finish.
+    for (const char *line = buf; line && !unfinished;
+         line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL)
         if (strncmp(line, "linkpy: ", 8) != 0)
         {
             printf("not a linkpy line: %s\n", line);
