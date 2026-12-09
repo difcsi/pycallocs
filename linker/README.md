@@ -542,7 +542,7 @@ converted by generic code that walks the uniqtypes. There is no auditor, no
 a warm one does. The JIT path stays the default and does not change.
 
 **Enabling it.** Configure with `-DLINKPY_UNIQTYPE=ON` (default `OFF`; with it
-off, the build and the test list are as before). It needs a built liballocs
+off, nothing of the mode is built or registered). It needs a built liballocs
 (`LINKPY_LIBALLOCS_DIR`, with `allocscc` at `LINKPY_ALLOCSCC`), libffi, and
 Python 3.13 or later (configure refuses an older one). It builds the callee
 runtimes `liblinkpy_uq_py.so` and `liblinkpy_uq_lua.so`, and the host modules
