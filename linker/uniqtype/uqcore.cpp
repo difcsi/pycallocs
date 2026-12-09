@@ -66,6 +66,7 @@ bool is_variadic(const Function &fn, const struct uniqtype *f)
     if (f->un.subprogram.is_va)
         return true;
     const char *sym = __liballocs_uniqtype_symbol_name ? __liballocs_uniqtype_symbol_name(f) : nullptr;
+    // No name to read: is_va decides, as it does for any current -meta.so.
     if (!sym)
         return false;
     std::string_view s(sym);
