@@ -136,3 +136,15 @@ set_target_properties(linkpy_uq_py PROPERTIES
 # Its own calls to linkpy_uq_* and the core stay inside it, even when another
 # uniqtype runtime (Lua's) is loaded RTLD_GLOBAL and exports the same names.
 target_link_options(linkpy_uq_py PRIVATE "LINKER:-Bsymbolic-functions")
+
+# --- the Lua callee ---------------------------------------------------------
+if(LUA_FOUND)
+    # C values <-> Lua values by TypeInfo. Not luacpputils.cpp, whose proxy
+    # bridges a pointer takes: whoever links this does.
+    add_library(linkpy_uq_conv_lua STATIC conv_lua.cpp)
+    target_include_directories(linkpy_uq_conv_lua PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"
+        PRIVATE ../lua)
+    target_link_libraries(linkpy_uq_conv_lua PUBLIC linkpy_uq_core PkgConfig::LUA)
+    set_target_properties(linkpy_uq_conv_lua PROPERTIES POSITION_INDEPENDENT_CODE ON
+        CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+endif()
