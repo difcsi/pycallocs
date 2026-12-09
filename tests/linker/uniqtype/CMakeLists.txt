@@ -121,6 +121,15 @@ _add_linkpy_uq_twin(python_uq_reject_float_array NAME python_uq_reject_float_arr
     INCLUDE_DIR "${_uq_src}/include" HEADERS ${_uq_headers}
     REFUSED "linkpy: ERROR: .*sum_f2: .*array of float")
 
+# reject_pointer_member: a by-value struct holding a pointer other than
+# char * refuses the load, naming the function, the member and the struct.
+set(_uq_src "${CMAKE_CURRENT_SOURCE_DIR}/reject_pointer_member")
+file(GLOB _uq_headers CONFIGURE_DEPENDS "${_uq_src}/include/*.py.h")
+_add_linkpy_uq_twin(python_uq_reject_pointer_member NAME python_uq_reject_pointer_member EXT py
+    FIXTURE "${_uq_src}" WORK_DIR "${CMAKE_CURRENT_BINARY_DIR}/reject_pointer_member"
+    INCLUDE_DIR "${_uq_src}/include" HEADERS ${_uq_headers}
+    REFUSED "linkpy: ERROR: ptrs\\.deref: .*pointer member p of struct holder")
+
 # raise: a Python function that raises, called from C, prints its traceback
 # and aborts, naming the function.
 set(_uq_src "${CMAKE_CURRENT_SOURCE_DIR}/raise")

@@ -160,6 +160,14 @@ void fill_struct(TypeInfo &ti)
             ti.members.clear();
             return;
         }
+        // The JIT marshallers convert no pointer member but char *, and a
+        // proxy member would cross languages by reference unchecked.
+        if (m->kind == Kind::Pointer)
+        {
+            ti.why = std::string("pointer member ") + names[i] + " of " + spell(t);
+            ti.members.clear();
+            return;
+        }
         ti.members.push_back({names[i], memb_off(t, i), m});
         covered += m->size;
     }
