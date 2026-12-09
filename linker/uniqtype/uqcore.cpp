@@ -55,14 +55,21 @@ bool is_char(const struct uniqtype *u)
 // liballocstool writes is_va as 0 (uniqtypes.cpp: "FIXME"), but its symbol
 // name still says so: "..._FUN_FROM_<args>__VA___FUN_TO_<ret>". The last
 // __FUN_TO_ is f's own unless its return type is a function pointer, which
-// resolve has refused before asking.
-bool is_variadic(const struct uniqtype *f)
+// resolve has refused before asking. Without the name the function is
+// admitted, with a warning: a variadic one would get a closure that reads
+// only its fixed arguments.
+bool is_variadic(const Function &fn, const struct uniqtype *f)
 {
     if (f->un.subprogram.is_va)
         return true;
     const char *sym = __liballocs_uniqtype_symbol_name ? __liballocs_uniqtype_symbol_name(f) : nullptr;
     if (!sym)
+    {
+        std::fprintf(stderr, "linkpy: WARNING: %s.%s: dladdr gave no symbol for its liballocs type, "
+                     "so it is not checked for being variadic (liballocstool does not set is_va); "
+                     "its -meta.so's symbols are needed\n", fn.module, fn.name);
         return false;
+    }
     std::string_view s(sym);
     std::size_t to = s.rfind("__FUN_TO_");
     return to != s.npos && s.substr(0, to).ends_with("__VA_");
@@ -265,7 +272,7 @@ std::string resolve(Function &f)
     f.ret = type_info(nret ? f.type->related[0].un.t.ptr : nullptr);
     if (f.ret->kind == Kind::Pointer || f.ret->kind == Kind::CharPtr)
         return "return type '" + spell(f.ret->t) + "' is a pointer";
-    if (is_variadic(f.type))
+    if (is_variadic(f, f.type))
         return "variadic functions are not supported";
     if (f.ret->kind == Kind::Unsupported)
         return "return type: " + f.ret->why + " is not supported";
