@@ -113,7 +113,9 @@ PyObject *callable_of(Function &f)
         // Borrowed: compared, not kept.
         PyObject *m = PyDict_GetItemWithError(PyImport_GetModuleDict(), s.site.module_name);
         PyObject *fn = nullptr;
-        if (m == s.module && PyDict_GetItemRef(s.dict, s.site.function_name, &fn) > 0)
+        // Its class too: assigning __class__ a subclass can bring descriptors.
+        if (m == s.module && Py_IS_TYPE(m, &PyModule_Type)
+            && PyDict_GetItemRef(s.dict, s.site.function_name, &fn) > 0)
         {
             if (PyCallable_Check(fn))
                 return fn;
