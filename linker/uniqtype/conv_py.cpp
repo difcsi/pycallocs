@@ -80,7 +80,9 @@ bool int_from_py(PyObject *o, const TypeInfo &t, void *dst)
 }
 
 // A Struct's member names, interned once and kept in t.lang for the
-// process, as field_name<M>() keeps the JIT path's.
+// interpreter's life, as field_name<M>() keeps the JIT path's. Interning can
+// run the GC, and a __del__ can release the GIL to a thread that fills t.lang
+// first: its names are kept, these dropped.
 PyObject *const *names_of(const TypeInfo &t)
 {
     if (t.lang)
@@ -100,11 +102,20 @@ PyObject *const *names_of(const TypeInfo &t)
             delete[] names;
             return nullptr;
         }
+    if (t.lang)
+    {
+        for (std::size_t i = 0; i < n; ++i)
+            Py_DECREF(names[i]);
+        delete[] names;
+        return static_cast<PyObject *const *>(t.lang);
+    }
     t.lang = names;
     return names;
 }
 
 // Looked up once: importing types per crossing cost more than the namespace.
+// The import can release the GIL to a thread that looks it up first: the
+// one it found is kept.
 PyObject *namespace_type()
 {
     static PyObject *cls;
@@ -113,8 +124,12 @@ PyObject *namespace_type()
         PyObject *types = PyImport_ImportModule("types");
         if (!types)
             return nullptr;
-        cls = PyObject_GetAttrString(types, "SimpleNamespace");
+        PyObject *found = PyObject_GetAttrString(types, "SimpleNamespace");
         Py_DECREF(types);
+        if (cls)
+            Py_XDECREF(found);
+        else
+            cls = found;
     }
     return cls;
 }
