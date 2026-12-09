@@ -157,6 +157,9 @@ int main()
     std::size_t n = 0;
     Function *const *all = linkpy_uq_functions(&n);
     CHECK(n == 1 && all[0] == &f_add);
+    Function *copy[2] = {};
+    CHECK(linkpy_uq_functions_copy(nullptr, 0) == 1);
+    CHECK(linkpy_uq_functions_copy(copy, 2) == 1 && copy[0] == &f_add && !copy[1]);
 
     // The test runs in libfns.so's directory.
     std::string dir = init_lib_dir(f_add);

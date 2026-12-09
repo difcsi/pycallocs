@@ -634,6 +634,13 @@ Function *const *linkpy_uq_functions(size_t *n)
     return functions.data();
 }
 
+size_t linkpy_uq_functions_copy(Function **out, size_t n)
+{
+    std::lock_guard lock(functions_mutex);
+    std::copy_n(functions.begin(), std::min(n, functions.size()), out);
+    return functions.size();
+}
+
 void linkpy_uq_host_enter() { host_armed = true; }
 void linkpy_uq_host_leave() { host_armed = false; }
 

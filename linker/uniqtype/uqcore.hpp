@@ -111,6 +111,10 @@ extern "C" {
 // Every Function with a closure installed, in installation order. The array
 // is valid until the next install_closure.
 LINKPY_UQ_API Function *const *linkpy_uq_functions(size_t *n);
+// The same, copied under the registry's lock into out, at most n of them:
+// for a host, which another thread's dlopen may race. Returns how many
+// there are, which may be more than n; out may be null when n is 0.
+LINKPY_UQ_API size_t linkpy_uq_functions_copy(Function **out, size_t n);
 // Arms the next closure entry as the host's.
 LINKPY_UQ_API void linkpy_uq_host_enter();
 // Disarms it, in case no closure entry took it.

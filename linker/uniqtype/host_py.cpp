@@ -32,7 +32,7 @@ namespace {
 // The callee runtime's C ABI (uqcore.hpp), as the library's handle finds it.
 struct Abi
 {
-    Function *const *(*functions)(size_t *);
+    size_t (*functions_copy)(Function **, size_t);
     void (*host_enter)();
     void (*host_leave)();
     int (*take_error)(char *, size_t);
@@ -108,7 +108,7 @@ out:
 bool lookup(void *h, Abi &abi, const char *&missing)
 {
     std::pair<const char *, void **> syms[] = {
-        {"linkpy_uq_functions", reinterpret_cast<void **>(&abi.functions)},
+        {"linkpy_uq_functions_copy", reinterpret_cast<void **>(&abi.functions_copy)},
         {"linkpy_uq_host_enter", reinterpret_cast<void **>(&abi.host_enter)},
         {"linkpy_uq_host_leave", reinterpret_cast<void **>(&abi.host_leave)},
         {"linkpy_uq_take_error", reinterpret_cast<void **>(&abi.take_error)},
@@ -130,14 +130,16 @@ std::vector<Function *> functions_of(void *h, const Abi &abi)
     std::vector<Function *> fs;
     if (dlinfo(h, RTLD_DI_LINKMAP, &lm) != 0)
         return fs;
-    std::size_t n;
-    Function *const *all = abi.functions(&n);
-    for (std::size_t i = 0; i < n; ++i)
+    // A snapshot: another thread's dlopen may grow the registry meanwhile.
+    std::vector<Function *> all;
+    for (std::size_t n; (n = abi.functions_copy(all.data(), all.size())) > all.size();)
+        all.resize(n);
+    for (Function *f : all)
     {
         Dl_info info;
         link_map *in = nullptr;
-        if (dladdr1(all[i]->fn, &info, reinterpret_cast<void **>(&in), RTLD_DL_LINKMAP) && in == lm)
-            fs.push_back(all[i]);
+        if (dladdr1(f->fn, &info, reinterpret_cast<void **>(&in), RTLD_DL_LINKMAP) && in == lm)
+            fs.push_back(f);
     }
     return fs;
 }
