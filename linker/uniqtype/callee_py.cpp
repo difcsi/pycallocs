@@ -406,6 +406,7 @@ extern "C" LINKPY_UQ_API void linkpy_uq_bind(const struct linkpy_uq_fn *fns, int
             if (!e.empty() && !later && !loading)
                 bind_failed(module, name, e.c_str());
         }
+        later = later || (loading && force_lazy());
         if (later || loading)
         {
             // bind_lazily resolves again, and reports what failed.

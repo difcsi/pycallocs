@@ -463,6 +463,15 @@ bool in_dlopen()
     return flag && *flag;
 }
 
+bool force_lazy()
+{
+    static const bool force = [] {
+        const char *env = std::getenv("LINKPY_UQ_FORCE_LAZY");
+        return env && std::strcmp(env, "1") == 0;
+    }();
+    return force;
+}
+
 namespace {
 
 // Added as done is, Bound or Failed, or else Pending.

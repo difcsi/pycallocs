@@ -133,17 +133,28 @@ file(GLOB _uq_headers CONFIGURE_DEPENDS "${_uq_src}/include/*.py.h")
 _add_linkpy_uq_twin(python_uq_bind_pending NAME python_uq_bind_pending EXT py DLOPEN
     FIXTURE "${_uq_src}" WORK_DIR "${CMAKE_CURRENT_BINARY_DIR}/bind_pending"
     INCLUDE_DIR "${_uq_src}/include" HEADERS ${_uq_headers})
-set_tests_properties(python_uq_bind_pending PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)ok\n")
+set_tests_properties(python_uq_bind_pending PROPERTIES PASS_REGULAR_EXPRESSION "(^|\n)ok\n"
+    RESOURCE_LOCK uq_bind_pending)
 # bind_at_load: the same library, bound as it loads, as liballocs types it in
 # its constructor: the dlopen returns rather than exit, with no fallback
 # warning, bind_pending reports the refusal, and a call into it then aborts
 # with the same error.
-add_test(NAME python_uq_bind_at_load
-    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_bind_at_load.sh" $<TARGET_FILE:python_uq_bind_pending_main>)
-set_tests_properties(python_uq_bind_at_load PROPERTIES
-    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bind_pending"
-    ENVIRONMENT "${LINKPY_UQ_ENV};META_BASE=${CMAKE_CURRENT_BINARY_DIR}/bind_pending/meta;LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache-uq"
-    PASS_REGULAR_EXPRESSION "(^|\n)bound at load\n")
+# bind_lazy: the same through the lazy fallback (LINKPY_UQ_FORCE_LAZY=1),
+# which warns: the thunks bind at bind_pending, and fail the call.
+foreach(_mode at_load lazy)
+    set(_env "${LINKPY_UQ_ENV};META_BASE=${CMAKE_CURRENT_BINARY_DIR}/bind_pending/meta;LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache-uq")
+    set(_bound "at load")
+    if(_mode STREQUAL lazy)
+        string(APPEND _env ";LINKPY_UQ_FORCE_LAZY=1")
+        set(_bound "lazily")
+    endif()
+    add_test(NAME python_uq_bind_${_mode}
+        COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_bind_at_load.sh" ${_mode}
+                $<TARGET_FILE:python_uq_bind_pending_main>)
+    set_tests_properties(python_uq_bind_${_mode} PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bind_pending" ENVIRONMENT "${_env}"
+        PASS_REGULAR_EXPRESSION "(^|\n)bound ${_bound}\n" RESOURCE_LOCK uq_bind_pending)
+endforeach()
 
 # bind_pending_check: a dlopen()ed stub library whose module lacks a
 # function; linkpy_uq_bind_pending returns the link-time check's report.

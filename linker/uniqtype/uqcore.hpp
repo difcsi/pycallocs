@@ -90,6 +90,10 @@ bool liballocs_live();
 // to make with exit(1): the loader, a host above all, refuses it
 // (linkpy_uq_bind_pending).
 bool in_dlopen();
+// A test hook: with LINKPY_UQ_FORCE_LAZY=1 a dlopen()ed library takes the
+// lazy fallback (defer) though liballocs typed it, so the tests reach that
+// path on a liballocs that types every library at load. Read once.
+bool force_lazy();
 
 // A dlopen()ed stub library is bound by bind(fs, n, bad), once, under the
 // library's own lock. bind returns "" with every slot filled, or what failed
