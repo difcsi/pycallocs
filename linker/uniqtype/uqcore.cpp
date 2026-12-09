@@ -129,7 +129,7 @@ const TypeInfo void_info{Kind::Void, 0, nullptr};
 std::mutex types_mutex;
 std::unordered_map<const struct uniqtype *, std::unique_ptr<TypeInfo>> types;
 
-const TypeInfo *info_locked(const struct uniqtype *t);
+const TypeInfo *info(const struct uniqtype *t);
 
 void fill_struct(TypeInfo &ti)
 {
@@ -155,7 +155,7 @@ void fill_struct(TypeInfo &ti)
     unsigned long covered = 0;
     for (unsigned i = 0; i < n; ++i)
     {
-        const TypeInfo *m = info_locked(memb_type(t, i));
+        const TypeInfo *m = info(memb_type(t, i));
         if (m->kind == Kind::Unsupported)
         {
             ti.why = m->why + " (member " + names[i] + " of " + spell(t) + ")";
@@ -245,18 +245,26 @@ void fill(TypeInfo &ti)
     }
 }
 
-// By-value types do not recurse through themselves, so no entry is looked
-// up while it is being filled.
-const TypeInfo *info_locked(const struct uniqtype *t)
+// Filled with no lock held: spell reaches liballocs' names, which take the
+// loader's lock (dladdr), and a constructor binding under that lock waits
+// for types_mutex. Two threads may fill one type: the first stored is kept
+// and the other dropped, so each type has one TypeInfo, at one address. By-
+// value types do not recurse through themselves, so no fill waits on its
+// own.
+const TypeInfo *info(const struct uniqtype *t)
 {
     if (!t)
         return &void_info;
-    auto it = types.find(t);
-    if (it != types.end())
-        return it->second.get();
+    {
+        std::lock_guard lock(types_mutex);
+        auto it = types.find(t);
+        if (it != types.end())
+            return it->second.get();
+    }
     auto ti = std::make_unique<TypeInfo>(TypeInfo{Kind::Unsupported, UNIQTYPE_SIZE_IN_BYTES(t), t});
     fill(*ti);
-    return types.emplace(t, std::move(ti)).first->second.get();
+    std::lock_guard lock(types_mutex);
+    return types.try_emplace(t, std::move(ti)).first->second.get();
 }
 
 std::mutex functions_mutex;
@@ -281,11 +289,7 @@ void drop_ffi(Function &f)
 
 } // namespace
 
-const TypeInfo *type_info(const struct uniqtype *t)
-{
-    std::lock_guard lock(types_mutex);
-    return info_locked(t);
-}
+const TypeInfo *type_info(const struct uniqtype *t) { return info(t); }
 
 std::string resolve(Function &f)
 {
