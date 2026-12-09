@@ -468,9 +468,10 @@ function(add_linkpy_byref_test name)
     linkpy_uq_stublib(${uq_name}_init OUTPUT "${uq_dir}/libinit.so" EXT ${ext}
         INCLUDE_DIR "${include_dir}" HEADERS ${headers} META_BASE "${uq_dir}/meta")
     # Its -meta.so beside libinit.so's, under the META_BASE the test runs with.
-    # allocscc links with the system C driver, whose own libgcc_s lacks what
-    # the runtime (built by the C++ compiler) needs: the C++ compiler's
-    # directories go first.
+    # allocscc links with the system C driver, which links its own libgcc_s,
+    # older than the runtime (built by the C++ compiler) needs: the C++
+    # compiler's directories, its libgcc_s among them, go first as -L, so its
+    # copy wins. -rpath-link would not do: ld takes the one already linked.
     set(uq_main "${uq_dir}/${uq_name}_main")
     list(TRANSFORM CMAKE_CXX_IMPLICIT_LINK_DIRECTORIES PREPEND "-L" OUTPUT_VARIABLE uq_cxx_dirs)
     linkpy_uq_allocscc("${uq_main}" SOURCES "${test_dir}/src/main.c" INCLUDE_DIRS "${include_dir}"
