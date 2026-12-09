@@ -672,13 +672,15 @@ static std::size_t dst_len(const std::string &d, std::size_t at, const char *ref
     return n + 1;
 }
 
-// The directories of a search path list, $ORIGIN expanded; an entry with
-// another token ($LIB, $PLATFORM) is left out.
-static void add_dirs(std::vector<std::string> &dirs, const std::string &list, const std::string &origin)
+// The directories of a search path list, split at any of `seps` (":" in a
+// DT_RPATH or DT_RUNPATH, ":;" in LD_LIBRARY_PATH, as glibc splits them),
+// $ORIGIN expanded; an entry with another token ($LIB, $PLATFORM) is left out.
+static void add_dirs(std::vector<std::string> &dirs, const std::string &list, const char *seps,
+                     const std::string &origin)
 {
     for (std::size_t at = 0; !list.empty() && at <= list.size();)
     {
-        std::size_t end = list.find_first_of(":;", at);
+        std::size_t end = list.find_first_of(seps, at);
         if (end == std::string::npos)
             end = list.size();
         const std::string d = list.substr(at, end - at);
@@ -740,14 +742,14 @@ static bool finds_uniqtype_mode_lib(const link_map *req)
     std::vector<std::string> dirs;
     if (r.runpath.empty()) // which stops the search of every DT_RPATH
     {
-        add_dirs(dirs, r.rpath, r.origin);
+        add_dirs(dirs, r.rpath, ":", r.origin);
         if (prog != req)
-            add_dirs(dirs, p.rpath, p.origin);
+            add_dirs(dirs, p.rpath, ":", p.origin);
     }
     const char *lib_path = linkpy_getenv("LD_LIBRARY_PATH");
     if (lib_path != nullptr && getauxval(AT_SECURE) == 0)
-        add_dirs(dirs, lib_path, p.origin);
-    add_dirs(dirs, r.runpath, r.origin);
+        add_dirs(dirs, lib_path, ":;", p.origin);
+    add_dirs(dirs, r.runpath, ":", r.origin);
     for (const std::string &d : dirs)
     {
         const int uq = uniqtype_mode_lib((d + "/libinit.so").c_str());
