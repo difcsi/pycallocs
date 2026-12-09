@@ -531,6 +531,103 @@ the linkstub by value, by reference, and by reference from the `contrib/lua`
 fork. Its fixtures are the `cross_bench_lua_py*` and `bench_lua_py_*` tests;
 the same README says how to read the table it writes.
 
+## Uniqtype mode (no compiler)
+
+An opt-in second way to build a stub library, for all four routes (C→Python,
+C→Lua, a Python host calling Lua, a Lua host calling Python). Its trampolines
+are libffi closures, and each one is typed at load time by the liballocs
+runtime (`__liballocs_get_alloc_type` on the stub function). Values are
+converted by generic code that walks the uniqtypes. There is no auditor, no
+`LD_AUDIT`, no JIT compile and no linkstub cache, so a cold start costs what
+a warm one does. The JIT path stays the default and does not change.
+
+**Enabling it.** Configure with `-DLINKPY_UNIQTYPE=ON` (default `OFF`; with it
+off, the build and the test list are as before). It needs a built liballocs
+(`LINKPY_LIBALLOCS_DIR`, with `allocscc` at `LINKPY_ALLOCSCC`), libffi, and
+Python 3.13 or later (configure refuses an older one). It builds the callee
+runtimes `liblinkpy_uq_py.so` and `liblinkpy_uq_lua.so`, and the host modules
+`_linkpy_uq` (Python, in `<build>/uniqtype/python`) and `linkpy_uq` (Lua, in
+`<build>/uniqtype/lua`).
+
+**A stub library.** `pystubgen --uniqtype <include>/ <gen>/` writes one
+`<mod>.<lang>.c` per header and a `linkpy_uq_init.c`. allocscc builds them with
+`-std=gnu11 -g -O0 -gdwarf-2 -gstrict-dwarf -fPIC -shared`, linking
+`linkpy_uq_py` or `linkpy_uq_lua`, with `META_BASE=<dir>` so that the
+library's `-meta.so` (its uniqtypes) is written there and not to
+`/usr/lib/meta`. `linkpy_uq_stublib` in `tests/linker/tests.cmake` does all of
+this. The DWARF 2 flags work around struct members at offsets of 64 KiB or
+more, which DWARF 4 encodes in a form liballocs' `dwarftypes` drops. The
+libdwarfpp fix is now pinned, but the flags stay until a build without them is
+verified. A C program that links a stub library is linked by the C++ driver
+(g++-16): the runtime needs that compiler's `libgcc_s`, and the system C
+driver's directory shadows it at link time. Build the program as PIE, or its
+own PLT entry becomes the stub's address, which liballocs has no type for.
+
+**Running it.** Run the program under the liballocs preload, as the
+by-reference routes do: `LD_PRELOAD=<liballocs>/lib/liballocs_preload.so`
+(plus the base-types provider), `LD_LIBRARY_PATH=<liballocs>/lib`,
+`META_BASE=<the directory given at build time>` and
+`GLIBC_TUNABLES=glibc.rtld.optional_static_tls=524288`. Without the preload
+there are no types, and the library refuses to load:
+
+```text
+linkpy: ERROR: <module>.<name>: no liballocs type for this function; run with LD_PRELOAD=<liballocs>/lib/liballocs_preload.so
+```
+
+A VM host loads the library with `linkpy.load` as before. `linkpy.load`
+recognises a uniqtype-mode library by its `linkpy_uniqtype_mode` symbol and
+hands it to `_linkpy_uq` (on `PYTHONPATH`) or `linkpy_uq` (on `LUA_CPATH`),
+which opens it `RTLD_LOCAL` and makes it global only once it has been
+accepted. A host refuses a callee in its own language with linkgen's wording.
+The link-time check (each foreign function exists) runs at load, with the
+JIT path's code and cache, unless `LINKPY_CHECK=0`.
+
+**When it refuses.** The failure always names the function and the type.
+- **Refused types**, at load:
+  - unions, bit-fields and variadic functions;
+  - pointer returns (`char *` included);
+  - arrays other than `char[N]` and `unsigned char[N]`;
+  - pointer members of a by-value struct (`char *` members are converted, as
+    on the JIT path);
+  - in a cross-language call, pointer parameters unless `LINKPY_CROSS_BYREF=1`.
+- **A start-up (`DT_NEEDED`) library** that is refused exits 1 at load.
+- **A `dlopen()`ed library** whose types liballocs already has is bound in its
+  constructor. A refusal is recorded there, not acted on, as the constructor
+  must not exit inside a `dlopen`. `linkpy.load` reports it through
+  `linkpy_uq_bind_pending_for(handle, buf, n)` and raises it: `ImportError` in
+  Python, `error()` in Lua. A C program can call `linkpy_uq_bind_pending(buf,
+  n)` after its `dlopen` to get the same text. If it does not, its first call
+  into the library aborts with that text.
+- **No type yet.** When liballocs has no type for a library when its
+  constructor runs, the library is bound at its first call instead, with one
+  warning per library: `linkpy: WARNING: liballocs has no type for <lib> yet;
+  binding at the first call ...`. A host's `linkpy.load` still binds it, and
+  raises a refusal, before it returns. In a C program the refusal comes at the
+  first call.
+
+**Errors in a call.** The callee's error is printed (`PyErr_Print`, or the Lua
+error object on stderr). A C host then aborts with `linkpy: ERROR:
+<module>.<name>: <what failed>`. A VM host raises `RuntimeError(<same text>)`
+in Python, or `error(<same text>)` in Lua.
+
+**Where it differs from the JIT path.**
+- A `uint64_t` crosses to and from Lua as its raw bits, Lua's own `lua_Integer`
+  convention.
+- An integer that does not fit its C type is an error in both VMs. The JIT path
+  truncates it.
+- An exception other than `AttributeError`, raised while reading a struct
+  field's attribute, is kept and reported. It is not taken for a missing field.
+- Uniqtypes fold `char` into `signed char` and drop `const`, so the two cannot
+  be told apart. Enums carry no underlying type and are treated as `int`, as
+  `ffitypes.c` does.
+- A C program that `dlopen()`s a stub library `RTLD_GLOBAL` while other threads
+  call into it can have one of them reach a still-unbound slot during the
+  library's constructor, and abort. The hosts open `RTLD_LOCAL`.
+
+What it costs against the JIT path, per route (start-up and instructions per
+call), and which tests have uniqtype twins: `docs/LINKPY_UNIQTYPE_RESULTS_2026-12.md`.
+`tests/linker/uniqtype/measure.py` takes the measurements.
+
 ## TODOS
 
 * `pyhgen.py` covers scalars + by-value local-class structs; container/typing
