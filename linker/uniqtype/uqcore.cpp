@@ -590,13 +590,15 @@ int linkpy_uq_bind_pending(char *buf, size_t n)
     catch (const std::bad_alloc &)
     {
         if (n)
-            std::snprintf(buf, n, "linkpy: ERROR: linkpy_uq_bind_pending: out of memory listing the libraries to bind");
+            std::snprintf(buf, n, "linkpy: ERROR: linkpy_uq_bind_pending: "
+                                  "out of memory listing the libraries to bind");
         return 1;
     }
     catch (...)
     {
         if (n)
-            std::snprintf(buf, n, "linkpy: ERROR: linkpy_uq_bind_pending: cannot list the libraries to bind");
+            std::snprintf(buf, n, "linkpy: ERROR: linkpy_uq_bind_pending: "
+                                  "cannot list the libraries to bind");
         return 1;
     }
     int failed = 0;
@@ -610,7 +612,8 @@ int linkpy_uq_bind_pending(char *buf, size_t n)
                 std::snprintf(buf, n, "%.*s", static_cast<int>(d->what.find_last_not_of('\n') + 1),
                               d->what.c_str());
             else if (n)
-                std::snprintf(buf, n, "linkpy: ERROR: %s.%s: %s", d->fs[d->bad].module, d->fs[d->bad].name, d->what.c_str());
+                std::snprintf(buf, n, "linkpy: ERROR: %s.%s: %s", d->fs[d->bad].module,
+                              d->fs[d->bad].name, d->what.c_str());
         }
     }
     return failed;
