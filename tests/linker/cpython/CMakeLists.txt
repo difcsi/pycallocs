@@ -310,9 +310,11 @@ set_tests_properties(python_linkstub_pch PROPERTIES
 if(LINKPY_UNIQTYPE)
     get_test_property(python_simple_divide_uniqtype ENVIRONMENT _uq_env)
     list(FILTER _uq_env EXCLUDE REGEX "^LD_PRELOAD=")
-    add_test(NAME python_uq_no_preload COMMAND python_simple_divide_uniqtype_main)
+    add_test(NAME python_uq_no_preload
+        COMMAND sh "${LINKPY_TESTS_DIR}/uniqtype/check_refused.sh"
+                "^linkpy: ERROR: [a-z]+\\.[a-z]+: no liballocs type for this function; run with LD_PRELOAD="
+                $<TARGET_FILE:python_simple_divide_uniqtype_main>)
     set_tests_properties(python_uq_no_preload PROPERTIES
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide_uniqtype"
-        ENVIRONMENT "${_uq_env}"
-        PASS_REGULAR_EXPRESSION "no liballocs type for this function; run with LD_PRELOAD=")
+        ENVIRONMENT "${_uq_env}")
 endif()
