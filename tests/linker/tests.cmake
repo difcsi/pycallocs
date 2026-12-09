@@ -381,8 +381,13 @@ set(LINKPY_LUAPROXY_DIR "${PYCALLOCS_ROOT}/vmextensions/lua/build"
 # under the liballocs preload with the VM's proxy extension reachable (`allocs`
 # importable for Python, luaproxy.so on LUA_CPATH for Lua), so the trampoline
 # can build a proxy from the pointer argument.
+#
+# With UNIQTYPE (and LINKPY_UNIQTYPE on), also <lang>_<name>_uniqtype: an
+# allocscc-built main against a uniqtype-mode libinit.so (linkpy_uq_stublib),
+# run in <work>_uniqtype with the same env but for the auditor's: no LD_AUDIT,
+# TEMPLATE_PATH, LINKSTUB_BUILD_CMD or INIT_DWARF_PATH.
 function(add_linkpy_byref_test name)
-    cmake_parse_arguments(ARG "" "LANG" "" ${ARGN})
+    cmake_parse_arguments(ARG "UNIQTYPE" "LANG" "" ${ARGN})
     if(NOT ARG_LANG)
         set(ARG_LANG python)
     endif()
@@ -452,6 +457,31 @@ function(add_linkpy_byref_test name)
     set_tests_properties(${test_name} PROPERTIES
         WORKING_DIRECTORY "${work_dir}"
         ENVIRONMENT "LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache;LD_AUDIT=$<TARGET_FILE:${audit_lib}>;TEMPLATE_PATH=${template};LINKSTUB_BUILD_CMD=${linkstub_cmd};INIT_DWARF_PATH=${work_dir}/libinit.so;LD_PRELOAD=${LINKPY_LIBALLOCS_PRELOAD}:${LINKPY_BASETYPES_PROVIDER};${vm_env};LD_LIBRARY_PATH=${LINKPY_LIBALLOCS_DIR}/lib;GLIBC_TUNABLES=glibc.rtld.optional_static_tls=524288")
+
+    if(NOT (ARG_UNIQTYPE AND LINKPY_UNIQTYPE))
+        return()
+    endif()
+    set(uq_name "${test_name}_uniqtype")
+    set(uq_dir "${work_dir}_uniqtype")
+    file(MAKE_DIRECTORY "${uq_dir}")
+    file(CREATE_LINK "${test_dir}/src" "${uq_dir}/src" SYMBOLIC)
+    linkpy_uq_stublib(${uq_name}_init OUTPUT "${uq_dir}/libinit.so" EXT ${ext}
+        INCLUDE_DIR "${include_dir}" HEADERS ${headers} META_BASE "${uq_dir}/meta")
+    # Its -meta.so beside libinit.so's, under the META_BASE the test runs with.
+    # allocscc links with the system C driver, whose own libgcc_s lacks what
+    # the runtime (built by the C++ compiler) needs: the C++ compiler's
+    # directories go first.
+    set(uq_main "${uq_dir}/${uq_name}_main")
+    list(TRANSFORM CMAKE_CXX_IMPLICIT_LINK_DIRECTORIES PREPEND "-L" OUTPUT_VARIABLE uq_cxx_dirs)
+    linkpy_uq_allocscc("${uq_main}" SOURCES "${test_dir}/src/main.c" INCLUDE_DIRS "${include_dir}"
+        LINK ${uq_cxx_dirs} "-L${uq_dir}" -linit "-Wl,-rpath,${uq_dir}"
+        DEPENDS "${uq_dir}/libinit.so" ${uq_name}_init META_BASE "${uq_dir}/meta")
+    add_custom_target(${uq_name}_main ALL DEPENDS "${uq_main}")
+
+    add_test(NAME ${uq_name} COMMAND "${uq_main}")
+    set_tests_properties(${uq_name} PROPERTIES
+        WORKING_DIRECTORY "${uq_dir}"
+        ENVIRONMENT "LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache-uq;${LINKPY_UQ_ENV};${vm_env};META_BASE=${uq_dir}/meta")
 endfunction()
 
 # ---------------------------------------------------------------------------

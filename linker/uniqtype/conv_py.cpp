@@ -1,7 +1,9 @@
 #include "conv_py.hpp"
+#include <pycpputils.hpp>
 #include <cstdint>
 #include <cstring>
 #include <new>
+#include <stdexcept>
 
 namespace linkpy::uq::py {
 
@@ -24,10 +26,10 @@ const char *kind_name(Kind k)
     return "unsupported";
 }
 
-// Kinds a later converter takes on; resolve admits them already.
-bool not_yet(const TypeInfo &t, const char *way)
+// Kinds resolve refuses (void but as a return, unsupported ones).
+bool refused(const TypeInfo &t, const char *way)
 {
-    PyErr_Format(PyExc_NotImplementedError, "linkpy: a %s value cannot cross %s yet",
+    PyErr_Format(PyExc_SystemError, "linkpy: a %s value cannot cross %s",
                  kind_name(t.kind), way);
     return false;
 }
@@ -267,11 +269,20 @@ PyObject *to_py(const TypeInfo &t, const void *src)
             Py_RETURN_NONE;
         return PyUnicode_FromString(s);
     }
+    // As arg_to_PyObject: a pycallocs proxy over the pointee, so Python's
+    // writes reach C; NULL as None.
+    case Kind::Pointer:
+    {
+        const void *p = load<const void *>(src);
+        if (!p)
+            Py_RETURN_NONE;
+        return linkpy::py::proxy_from_c_ptr(p);
+    }
     case Kind::Struct: return struct_to_py(t, static_cast<const char *>(src));
     // Whole, as T_to_PyObject: a length member, if any, says how much counts.
     case Kind::CharArray: return PyBytes_FromStringAndSize(static_cast<const char *>(src), t.length);
     default:
-        not_yet(t, "into Python");
+        refused(t, "into Python");
         return nullptr;
     }
     PyErr_Format(PyExc_SystemError, "linkpy: a %u-byte C %s", t.size, kind_name(t.kind));
@@ -335,10 +346,28 @@ bool from_py(PyObject *o, const TypeInfo &t, void *dst)
         store(dst, s);
         return true;
     }
+    // As the host bindings: the proxy's address. ptr_from_proxy throws, and
+    // nothing may unwind out of here.
+    case Kind::Pointer:
+        try
+        {
+            store(dst, linkpy::py::ptr_from_proxy(o));
+            return true;
+        }
+        catch (const std::runtime_error &e)
+        {
+            PyErr_SetString(PyExc_TypeError, e.what());
+            return false;
+        }
+        catch (const std::bad_alloc &)
+        {
+            PyErr_NoMemory();
+            return false;
+        }
     case Kind::Struct: return struct_from_py(o, t, static_cast<char *>(dst));
     // Only a struct member: C passes and returns no arrays.
     case Kind::CharArray: return array_from_py(o, t, static_cast<char *>(dst), "?");
-    default: return not_yet(t, "from Python");
+    default: return refused(t, "from Python");
     }
 }
 

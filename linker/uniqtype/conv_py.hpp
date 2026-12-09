@@ -10,12 +10,13 @@
 namespace linkpy::uq::py {
 
 // The C value at src as a new reference, or NULL with a Python error set.
-// A NULL char * is None, a struct a types.SimpleNamespace, a char[N] a
-// bytes of length N.
+// A NULL char * or pointer is None, another pointer a pycallocs proxy, a
+// struct a types.SimpleNamespace, a char[N] a bytes of length N.
 PyObject *to_py(const TypeInfo &t, const void *src);
 // o into the C value at dst (t.size bytes), or false with a Python error
 // set. A CharPtr is o's UTF-8, owned by o, so only for an argument o
-// outlives (a host's call); None is NULL. A struct is read attribute by
+// outlives (a host's call); None is NULL. A pointer is a pycallocs proxy's
+// address, a TypeError if o is not one. A struct is read attribute by
 // attribute; a char * member is refused, as its string would not outlive
 // the call. A char[N] member takes a bytes or bytearray of at most N bytes.
 bool from_py(PyObject *o, const TypeInfo &t, void *dst);

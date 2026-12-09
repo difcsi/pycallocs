@@ -54,9 +54,10 @@ add_test(NAME python_heap_hints_dwarf COMMAND ${CMAKE_COMMAND}
 # By-reference (ptr_arg) test: bump(struct Point *) -- Python adds 100 to p.x
 # through the proxy; main asserts the write is visible back in C. Needs liballocs,
 # so OFF by default (-DLINKPY_BYREF_TESTS=ON with the liballocs paths to enable).
+# Its uniqtype twin hands the pointer over through conv_py's Pointer case.
 # ---------------------------------------------------------------------------
 if(LINKPY_BYREF_TESTS)
-    add_linkpy_byref_test(ptr_arg)
+    add_linkpy_byref_test(ptr_arg UNIQTYPE)
 else()
     message(STATUS "linkpy: by-reference (ptr_arg) test disabled; "
                    "-DLINKPY_BYREF_TESTS=ON (with liballocs paths) to enable")

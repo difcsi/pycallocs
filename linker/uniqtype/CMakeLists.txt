@@ -111,9 +111,11 @@ endforeach()
 
 # --- the Python callee ------------------------------------------------------
 # C values <-> Python objects by TypeInfo. No libpython: the runtime links
-# it, and a Python host's binding module uses the host's own.
+# it, and a Python host's binding module uses the host's own. Nor
+# pycpputils.cpp, whose proxy bridges a pointer takes: whoever links this does.
 add_library(linkpy_uq_conv_py STATIC conv_py.cpp)
-target_include_directories(linkpy_uq_conv_py PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" ${PY_INCLUDES})
+target_include_directories(linkpy_uq_conv_py PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" ${PY_INCLUDES}
+    PRIVATE "${PYCALLOCS_COMMON_DIR}")
 target_link_libraries(linkpy_uq_conv_py PUBLIC linkpy_uq_core)
 set_target_properties(linkpy_uq_conv_py PROPERTIES POSITION_INDEPENDENT_CODE ON
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
