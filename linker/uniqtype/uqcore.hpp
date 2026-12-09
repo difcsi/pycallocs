@@ -122,10 +122,11 @@ LINKPY_UQ_API void linkpy_uq_set_error(const char *msg);
 LINKPY_UQ_API int linkpy_uq_take_error(char *buf, size_t n);
 // Runs every deferred bind still pending (dlopen: defer), as a host does
 // right after loading a library. 0 if all succeeded; 1 if one failed, with
-// the text to report as is in buf, truncated to n - 1 bytes, each line
-// already "linkpy: ...": a C host writes it to stderr, a VM host raises it.
-// It is "linkpy: ERROR: <module>.<name>: <what>", or a failed link-time
-// check's report (check_failure's lines but the last newline), or, if the
+// the text to report as is in buf, truncated to n - 1 bytes: a C host
+// writes it to stderr, a VM host raises it. It is "linkpy: ERROR:
+// <module>.<name>: <what>", or a failed link-time check's report
+// (check_failure's text but the last newline: its "linkpy: " lines, after
+// the interpreter's own stderr when the check could not finish), or, if the
 // libraries cannot be listed, "linkpy: ERROR: linkpy_uq_bind_pending:
 // <what>". As a refused load, calls into a failed library abort. A failure
 // is reported once.
