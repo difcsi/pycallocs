@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -383,9 +384,22 @@ bool liballocs_live() { return &__liballocs_is_initialized && __liballocs_is_ini
 
 namespace {
 
-struct Deferred { Function *fs; std::size_t n; LazyBind bind; bool bound; };
+// At stable addresses (a list), so a bind runs under its library's own lock
+// only. deferred_mutex is held just to add or find one: defer takes it in a
+// constructor, under the loader's lock, and a bind takes the loader's lock
+// (dladdr, liballocs), so a bind under deferred_mutex could deadlock with a
+// dlopen. (A constructor's first call into a library another thread is
+// binding still waits for it, under the loader's lock.)
+struct Deferred
+{
+    Function *fs;
+    std::size_t n;
+    LazyBind bind;
+    std::mutex m;
+    bool bound = false;
+};
 std::mutex deferred_mutex;
-std::vector<Deferred> deferred;
+std::list<Deferred> deferred;
 
 } // namespace
 
@@ -394,7 +408,10 @@ bool defer(Function *fs, std::size_t n, LazyBind bind)
     std::lock_guard lock(deferred_mutex);
     try
     {
-        deferred.push_back({fs, n, bind, false});
+        Deferred &d = deferred.emplace_back();
+        d.fs = fs;
+        d.n = n;
+        d.bind = bind;
     }
     catch (const std::bad_alloc &)
     {
@@ -407,22 +424,28 @@ bool defer(Function *fs, std::size_t n, LazyBind bind)
 // call through a deferred library's slots waits here for the one bind.
 extern "C" __attribute__((visibility("hidden"))) void *linkpy_uq_lazy_bind(void **slot) noexcept
 {
-    std::lock_guard lock(deferred_mutex);
-    for (Deferred &d : deferred)
-        for (std::size_t i = 0; i < d.n; ++i)
-            if (d.fs[i].slot == slot)
-            {
-                if (!d.bound)
-                {
-                    d.bind(d.fs, d.n);
-                    d.bound = true;
-                }
-                return *slot;
-            }
-    // A slot no library deferred: its thunk ran before linkpy_uq_bind did.
-    std::fprintf(stderr, "linkpy: ERROR: a stub function was called before its library was bound "
-                 "(from another library's constructor?)\n");
-    std::abort();
+    Deferred *found = nullptr;
+    {
+        std::lock_guard lock(deferred_mutex);
+        for (Deferred &d : deferred)
+            for (std::size_t i = 0; i < d.n && !found; ++i)
+                if (d.fs[i].slot == slot)
+                    found = &d;
+    }
+    if (!found)
+    {
+        // A slot no library deferred: its thunk ran before linkpy_uq_bind did.
+        std::fprintf(stderr, "linkpy: ERROR: a stub function was called before its library was bound "
+                     "(from another library's constructor?)\n");
+        std::abort();
+    }
+    std::lock_guard lock(found->m);
+    if (!found->bound)
+    {
+        found->bind(found->fs, found->n);
+        found->bound = true;
+    }
+    return *slot;
 }
 
 // The lazy thunks' target. The caller's argument registers are saved around

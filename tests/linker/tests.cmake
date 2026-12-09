@@ -209,24 +209,19 @@ function(add_linkpy_test name)
 endfunction()
 
 # ---------------------------------------------------------------------------
-# _add_linkpy_uq_twin(<test> EXT <py|lua> FIXTURE <dir> WORK_DIR <dir>
-#                     INCLUDE_DIR <dir> HEADERS <h>... [DLOPEN] [HEADERS_TARGET <t>])
+# linkpy_uq_stublib(<target> OUTPUT <dir>/<lib>.so EXT <py|lua> INCLUDE_DIR <dir>
+#                   HEADERS <h>... META_BASE <dir> [HEADERS_TARGET <t>])
 #
-# <test>_uniqtype for add_linkpy_test: stubs from pystubgen --uniqtype, a
-# libinit.so built by allocscc (the types are liballocs', read from its
-# -meta.so) linking the callee runtime linkpy_uq_<ext>, and the fixture's main
-# against it. It runs in <work>_uniqtype with the liballocs runtime and no
-# auditor: no LD_AUDIT, TEMPLATE_PATH, LINKSTUB_BUILD_CMD or INIT_DWARF_PATH.
+# A uniqtype-mode stub library: pystubgen --uniqtype's stubs (in <dir>/gen-<lib>)
+# built by allocscc, its soname <lib>.so, linking the callee runtime
+# linkpy_uq_<ext>. Built by the custom target <target>.
 # ---------------------------------------------------------------------------
-function(_add_linkpy_uq_twin test)
-    cmake_parse_arguments(A "DLOPEN" "EXT;FIXTURE;WORK_DIR;INCLUDE_DIR;HEADERS_TARGET" "HEADERS" ${ARGN})
-    set(name "${test}_uniqtype")
-    set(dir "${A_WORK_DIR}_uniqtype")
-    set(gen_dir "${dir}/gen")
+function(linkpy_uq_stublib target)
+    cmake_parse_arguments(A "" "OUTPUT;EXT;INCLUDE_DIR;META_BASE;HEADERS_TARGET" "HEADERS" ${ARGN})
+    get_filename_component(dir "${A_OUTPUT}" DIRECTORY)
+    get_filename_component(lib "${A_OUTPUT}" NAME_WE)
+    set(gen_dir "${dir}/gen-${lib}")
     set(runtime linkpy_uq_${A_EXT})
-    file(MAKE_DIRECTORY "${dir}")
-    file(CREATE_LINK "${A_FIXTURE}/src" "${dir}/src" SYMBOLIC)
-
     set(gen_sources "")
     foreach(header ${A_HEADERS})
         get_filename_component(base "${header}" NAME)
@@ -239,27 +234,56 @@ function(_add_linkpy_uq_twin test)
         COMMAND ${CMAKE_COMMAND} -E make_directory "${gen_dir}"
         COMMAND $<TARGET_FILE:pystubgen> --uniqtype "${A_INCLUDE_DIR}/" "${gen_dir}/"
         DEPENDS pystubgen ${A_HEADERS}
-        COMMENT "linkpy test ${name}: generating slot-table stubs"
+        COMMENT "linkpy ${target}: generating slot-table stubs"
         VERBATIM)
-
     # The runtime by path, with its soname as DT_NEEDED and an rpath to it,
     # and to the liballocs_dummyweaks.so allocscc links.
-    linkpy_uq_allocscc("${dir}/libinit.so" SOURCES ${gen_sources}
+    linkpy_uq_allocscc("${A_OUTPUT}" SOURCES ${gen_sources}
         INCLUDE_DIRS "${A_INCLUDE_DIR}" "${LINKPY_ROOT}/uniqtype"
-        LINK -shared -Wl,-soname,libinit.so $<TARGET_FILE:${runtime}>
+        LINK -shared -Wl,-soname,${lib}.so $<TARGET_FILE:${runtime}>
              -Wl,-rpath,$<TARGET_FILE_DIR:${runtime}>:${LINKPY_LIBALLOCS_DIR}/lib
-        DEPENDS ${runtime} META_BASE "${dir}/meta")
-    add_custom_target(${name}_init ALL DEPENDS "${dir}/libinit.so")
+        DEPENDS ${runtime} META_BASE "${A_META_BASE}")
+    add_custom_target(${target} ALL DEPENDS "${A_OUTPUT}")
     if(A_HEADERS_TARGET)
-        add_dependencies(${name}_init ${A_HEADERS_TARGET})
+        add_dependencies(${target} ${A_HEADERS_TARGET})
     endif()
+endfunction()
+
+# ---------------------------------------------------------------------------
+# _add_linkpy_uq_twin(<test> EXT <py|lua> FIXTURE <dir> WORK_DIR <dir>
+#                     INCLUDE_DIR <dir> HEADERS <h>... [DLOPEN] [HEADERS_TARGET <t>]
+#                     [NAME <name>])
+#
+# <test>_uniqtype for add_linkpy_test: a libinit.so from linkpy_uq_stublib
+# (the types are liballocs', read from its -meta.so) and the fixture's main
+# against it. It runs in <work>_uniqtype with the liballocs runtime and no
+# auditor: no LD_AUDIT, TEMPLATE_PATH, LINKSTUB_BUILD_CMD or INIT_DWARF_PATH.
+# With NAME, a uniqtype-only test of that name, run in <work> itself.
+# ---------------------------------------------------------------------------
+function(_add_linkpy_uq_twin test)
+    cmake_parse_arguments(A "DLOPEN" "EXT;FIXTURE;WORK_DIR;INCLUDE_DIR;HEADERS_TARGET;NAME" "HEADERS" ${ARGN})
+    set(name "${test}_uniqtype")
+    set(dir "${A_WORK_DIR}_uniqtype")
+    if(A_NAME)
+        set(name "${A_NAME}")
+        set(dir "${A_WORK_DIR}")
+    endif()
+    file(MAKE_DIRECTORY "${dir}")
+    file(CREATE_LINK "${A_FIXTURE}/src" "${dir}/src" SYMBOLIC)
+
+    set(headers_target "")
+    if(A_HEADERS_TARGET)
+        set(headers_target HEADERS_TARGET ${A_HEADERS_TARGET})
+    endif()
+    linkpy_uq_stublib(${name}_init OUTPUT "${dir}/libinit.so" EXT ${A_EXT}
+        INCLUDE_DIR "${A_INCLUDE_DIR}" HEADERS ${A_HEADERS} META_BASE "${dir}/meta" ${headers_target})
     add_library(${name}_lib SHARED IMPORTED)
     set_target_properties(${name}_lib PROPERTIES
         IMPORTED_LOCATION "${dir}/libinit.so" IMPORTED_SONAME libinit.so)
     add_dependencies(${name}_lib ${name}_init)
 
     add_executable(${name}_main "${A_FIXTURE}/src/main.c")
-    target_include_directories(${name}_main PRIVATE "${A_INCLUDE_DIR}")
+    target_include_directories(${name}_main PRIVATE "${A_INCLUDE_DIR}" "${LINKPY_ROOT}/uniqtype")
     # PIE (g++-16 does not default to it): a non-PIE main taking a stub's
     # address would make its own PLT entry the function's address, which
     # liballocs has no type for.

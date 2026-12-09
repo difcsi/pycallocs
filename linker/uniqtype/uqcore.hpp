@@ -72,7 +72,7 @@ bool liballocs_live();
 // library (librunt tells it once dlopen returns), so its functions have no
 // type yet. defer leaves fs' slots to the lazy thunks the init file put
 // there, as a PLT does: the first call through any of them runs bind(fs, n),
-// once, under a lock, then goes on to its slot. bind must fill every slot or
+// once, under the library's own lock, then goes on to its slot. bind must fill every slot or
 // not return (fail: a call cannot refuse the load). fs must outlive the
 // process's calls. false if out of memory.
 using LazyBind = void (*)(Function *fs, std::size_t n);

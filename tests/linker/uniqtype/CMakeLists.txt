@@ -67,3 +67,18 @@ set_tests_properties(uq_core_visibility PROPERTIES PASS_REGULAR_EXPRESSION "^ok\
 add_test(NAME uq_py_visibility
     COMMAND sh "${_uq_src}/visibility.sh" -a "^(_?Py|PY_)" $<TARGET_FILE:linkpy_uq_py>)
 set_tests_properties(uq_py_visibility PROPERTIES PASS_REGULAR_EXPRESSION "^ok\n$")
+
+# lazy_race: first calls into a deferred (dlopen()ed) stub library on two
+# threads while a third dlopen()s another, whose constructor defers.
+set(_uq_src "${CMAKE_CURRENT_SOURCE_DIR}/lazy_race")
+set(_uq_dir "${CMAKE_CURRENT_BINARY_DIR}/lazy_race")
+file(GLOB _uq_headers CONFIGURE_DEPENDS "${_uq_src}/include/*.py.h")
+_add_linkpy_uq_twin(python_uq_lazy_race NAME python_uq_lazy_race EXT py DLOPEN
+    FIXTURE "${_uq_src}" WORK_DIR "${_uq_dir}" INCLUDE_DIR "${_uq_src}/include" HEADERS ${_uq_headers})
+file(GLOB _uq_headers CONFIGURE_DEPENDS "${_uq_src}/other/*.py.h")
+linkpy_uq_stublib(python_uq_lazy_race_other OUTPUT "${_uq_dir}/libother.so" EXT py
+    INCLUDE_DIR "${_uq_src}/other" HEADERS ${_uq_headers} META_BASE "${_uq_dir}/meta")
+add_dependencies(python_uq_lazy_race_main python_uq_lazy_race_other)
+# A deadlock shows as a timeout.
+set_tests_properties(python_uq_lazy_race PROPERTIES TIMEOUT 60
+    PASS_REGULAR_EXPRESSION "(^|\n)ok\n")
