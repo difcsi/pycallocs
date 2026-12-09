@@ -7,8 +7,9 @@
 // The uniqtype mode's VM-neutral core, linked statically into each callee
 // runtime: a stub function's type from liballocs, read into TypeInfos the
 // converters walk, checked against what LinkPy can marshal, and its call made
-// a libffi closure in the function's slot. Nothing here throws; errors come
-// back as text, without the "linkpy: ERROR:" prefix the caller adds.
+// a libffi closure in the function's slot. Errors come back as text, without
+// the "linkpy: ERROR:" prefix the caller adds. resolve, type_info and
+// cross_reject can throw std::bad_alloc; the C ABI functions throw nothing.
 
 struct uniqtype;
 
@@ -23,7 +24,9 @@ struct TypeInfo
     Kind kind;
     unsigned size;
     const struct uniqtype *t;
-    bool has_padding = false;    // Struct: bytes no member covers (zeroed on the way into C)
+    // Struct: bytes its own members do not cover (zeroed on the way into C);
+    // a nested struct member carries its own flag.
+    bool has_padding = false;
     std::vector<Member> members; // Struct
     unsigned length = 0;         // CharArray: N
     std::string why;             // Unsupported: e.g. "union hw", "bit-field x", "array of float"
