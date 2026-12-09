@@ -34,7 +34,8 @@ local function register_uniqtype(path)
     if not package.searchpath("linkpy_uq", package.cpath) then
         return nil
     end
-    local ok, r = pcall(require("linkpy_uq").register, path)
+    -- A linkpy_uq that does not load is refused as the library would be.
+    local ok, r = pcall(function() return require("linkpy_uq").register(path) end)
     if not ok then
         refused[path] = r
         error(r, 0)
