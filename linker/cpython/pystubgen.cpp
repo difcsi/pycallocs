@@ -108,6 +108,9 @@ void gen_stubs(const std::string &filepath, const std::string &header, std::vect
 // and call. first is the declaration's slot index, global across modules.
 // The definitions carry the DWARF allocscc turns into each one's uniqtype,
 // so an empty parameter list is written (void): () is unprototyped.
+// optimize("O1"): at -O0, GCC copies the hidden pointer of a struct
+// returned in memory into %rdx before the asm, even in a naked function,
+// clobbering a parameter passed there.
 void gen_uq_stubs(const std::string &filepath, const std::string &header,
                   const std::vector<FunLinkEntry> &signatures, std::size_t first)
 {
@@ -117,7 +120,7 @@ void gen_uq_stubs(const std::string &filepath, const std::string &header,
     {
         const FunLinkEntry &sig = signatures[i];
         std::string params = sig.params_decl();
-        out << std::format(R"c(__attribute__((naked)) {} {}({})
+        out << std::format(R"c(__attribute__((naked, optimize("O1"))) {} {}({})
 {{
     __asm__ volatile("jmp *__linkpy_uq_slots+{}(%rip)");
 }}
