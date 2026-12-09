@@ -182,7 +182,7 @@ option(LINKPY_INJECT_STUBS
     "DRAFT: emit a descriptor + consteval injector for the linkstub instead of printed trampolines (P3294)" OFF)
 
 # --- linkgen: the linkstub generator the auditors share ----------------------
-add_library(linkgen STATIC common/linkgen.cpp common/hostgen.cpp common/linkmap.cpp common/dwarfmap.cpp common/linkcheck.cpp common/linkstub_cache.cpp)
+add_library(linkgen STATIC common/linkgen.cpp common/checkfail.cpp common/hostgen.cpp common/linkmap.cpp common/dwarfmap.cpp common/linkcheck.cpp common/linkstub_cache.cpp)
 target_include_directories(linkgen PUBLIC common)
 target_link_libraries(linkgen PUBLIC ${DW_LIB})
 set_target_properties(linkgen PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -244,6 +244,38 @@ endif()
 # linkstub_build_cmd(), which writes the LINKSTUB_BUILD_CMD that uses them.
 include("${CMAKE_CURRENT_SOURCE_DIR}/linkstub.cmake")
 
+# --- liballocs --------------------------------------------------------------
+# A built liballocs, for the by-reference tests and the uniqtype mode.
+set(PYCALLOCS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." CACHE PATH "pycallocs project root")
+set(LINKPY_LIBALLOCS_DIR "${PYCALLOCS_ROOT}/contrib/liballocs"
+    CACHE PATH "liballocs root for by-reference tests")
+set(LINKPY_ALLOCSCC "${LINKPY_LIBALLOCS_DIR}/tools/lang/c/bin/allocscc"
+    CACHE FILEPATH "allocscc compiler for typed allocations")
+set(LINKPY_LIBALLOCS_PRELOAD "${LINKPY_LIBALLOCS_DIR}/lib/liballocs_preload.so"
+    CACHE FILEPATH "liballocs preload .so")
+set(LINKPY_BASETYPES_PROVIDER "${PYCALLOCS_ROOT}/build/basetypes/libbasetypes_provider.so"
+    CACHE FILEPATH "base-types uniqtype provider .so")
+
+# allocscc locates its CIL frontend under <liballocs>/lib/ocaml by default, but
+# a liballocs tree that hasn't installed its OCaml tooling only has the built
+# cilly in contrib/cil -- point LIBALLOCS_OCAML_PREFIX there in that case.
+if(EXISTS "${LINKPY_LIBALLOCS_DIR}/lib/ocaml/bin/cilly")
+    set(_linkpy_ocaml_prefix_default "${LINKPY_LIBALLOCS_DIR}/lib/ocaml")
+else()
+    set(_linkpy_ocaml_prefix_default "${LINKPY_LIBALLOCS_DIR}/contrib/cil")
+endif()
+set(LINKPY_OCAML_PREFIX "${_linkpy_ocaml_prefix_default}"
+    CACHE PATH "LIBALLOCS_OCAML_PREFIX for allocscc (where bin/cilly lives)")
+
+# --- uniqtype mode ----------------------------------------------------------
+# Trampolines as libffi closures built from the stub functions' liballocs
+# uniqtypes, with no auditor and no JIT. Every stub library is built by
+# allocscc, so like the by-reference tests it needs a built liballocs: opt-in.
+option(LINKPY_UNIQTYPE "Build the uniqtype mode (libffi closures from liballocs types) and its tests" OFF)
+if(LINKPY_UNIQTYPE)
+    add_subdirectory(uniqtype)
+endif()
+
 # --- tests ------------------------------------------------------------------
 # The suite lives in the project-wide tests/ folder (tests/linker/): the shared,
 # language-parameterized helpers in tests.cmake, one fixture tree per VM.
@@ -266,6 +298,9 @@ if(EXISTS "${LINKPY_TESTS_DIR}/tests.cmake")
         add_subdirectory("${LINKPY_TESTS_DIR}/bench/lua_py" tests/bench_lua_py)
     else()
         message(STATUS "linkpy: Lua test suite disabled (liblua not found)")
+    endif()
+    if(LINKPY_UNIQTYPE)
+        add_subdirectory("${LINKPY_TESTS_DIR}/uniqtype" tests/uniqtype)
     endif()
 else()
     message(STATUS "linkpy: test suite not found at ${LINKPY_TESTS_DIR}; skipping")

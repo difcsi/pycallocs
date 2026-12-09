@@ -1,0 +1,6 @@
+/* _linkpy_uq exports its init function only: the core it links statically
+ * would otherwise export the linkpy_uq_* C ABI over the callee runtime's. */
+{
+    global: PyInit__linkpy_uq;
+    local: *;
+};

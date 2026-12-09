@@ -49,9 +49,13 @@ set(LINKPY_LMAP_CHECK "${LINKPY_TESTS_DIR}/check_typecheck_lmap.cmake")
 # linkstub linkpygen built ahead of time (linkpy_prelink), run without the
 # auditor. The stub library would abort if called, so a pass is the prelinked
 # library's.
+#
+# With UNIQTYPE (and LINKPY_UNIQTYPE on), also <lang>_<name>_uniqtype: the same
+# main against a uniqtype-mode libinit.so (_add_linkpy_uq_twin), run under the
+# liballocs preload without the auditor.
 # ---------------------------------------------------------------------------
 function(add_linkpy_test name)
-    cmake_parse_arguments(ARG "GENERATE_HEADERS;DLOPEN;PRELINK" "LANG" "" ${ARGN})
+    cmake_parse_arguments(ARG "GENERATE_HEADERS;DLOPEN;PRELINK;UNIQTYPE" "LANG" "" ${ARGN})
     if(NOT ARG_LANG)
         set(ARG_LANG python)
     endif()
@@ -161,6 +165,18 @@ function(add_linkpy_test name)
         WORKING_DIRECTORY "${work_dir}"
         ENVIRONMENT "LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache;LD_AUDIT=$<TARGET_FILE:${audit_lib}>;TEMPLATE_PATH=${template};LINKSTUB_BUILD_CMD=${linkstub_cmd};INIT_DWARF_PATH=$<TARGET_FILE:${test_name}_init>")
 
+    if(ARG_UNIQTYPE AND LINKPY_UNIQTYPE)
+        set(uq_args "")
+        if(ARG_DLOPEN)
+            list(APPEND uq_args DLOPEN)
+        endif()
+        if(ARG_GENERATE_HEADERS)
+            list(APPEND uq_args HEADERS_TARGET ${test_name}_headers)
+        endif()
+        _add_linkpy_uq_twin(${test_name} EXT ${ext} FIXTURE "${test_dir}" WORK_DIR "${work_dir}"
+            INCLUDE_DIR "${include_dir}" HEADERS ${headers} ${uq_args})
+    endif()
+
     if(NOT ARG_PRELINK)
         return()
     endif()
@@ -190,6 +206,114 @@ function(add_linkpy_test name)
     set_tests_properties(${test_name}_prelinked PROPERTIES
         WORKING_DIRECTORY "${prelinked_dir}"
         ENVIRONMENT "LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache-prelinked")
+endfunction()
+
+# ---------------------------------------------------------------------------
+# linkpy_uq_stublib(<target> OUTPUT <dir>/<lib>.so EXT <py|lua> INCLUDE_DIR <dir>
+#                   HEADERS <h>... META_BASE <dir> [HEADERS_TARGET <t>])
+#
+# A uniqtype-mode stub library: pystubgen --uniqtype's stubs (in <dir>/gen-<lib>)
+# built by allocscc, its soname <lib>.so, linking the callee runtime
+# linkpy_uq_<ext>. Built by the custom target <target>.
+# ---------------------------------------------------------------------------
+function(linkpy_uq_stublib target)
+    cmake_parse_arguments(A "" "OUTPUT;EXT;INCLUDE_DIR;META_BASE;HEADERS_TARGET" "HEADERS" ${ARGN})
+    get_filename_component(dir "${A_OUTPUT}" DIRECTORY)
+    get_filename_component(lib "${A_OUTPUT}" NAME_WE)
+    set(gen_dir "${dir}/gen-${lib}")
+    set(runtime linkpy_uq_${A_EXT})
+    set(gen_sources "")
+    foreach(header ${A_HEADERS})
+        get_filename_component(base "${header}" NAME)
+        string(REGEX REPLACE "\\.h$" ".c" gen_c "${base}")
+        list(APPEND gen_sources "${gen_dir}/${gen_c}")
+    endforeach()
+    list(APPEND gen_sources "${gen_dir}/linkpy_uq_init.c")
+    add_custom_command(
+        OUTPUT ${gen_sources} "${gen_dir}/heap_hints.txt"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${gen_dir}"
+        COMMAND $<TARGET_FILE:pystubgen> --uniqtype "${A_INCLUDE_DIR}/" "${gen_dir}/"
+        DEPENDS pystubgen ${A_HEADERS}
+        COMMENT "linkpy ${target}: generating slot-table stubs"
+        VERBATIM)
+    # The runtime by path, with its soname as DT_NEEDED and an rpath to it,
+    # and to the liballocs_dummyweaks.so allocscc links.
+    # -Wno-attributes: CIL copies each stub's optimize("O1") into the casts of
+    # its return value, where GCC warns that it does not apply, every build.
+    linkpy_uq_allocscc("${A_OUTPUT}" SOURCES ${gen_sources}
+        INCLUDE_DIRS "${A_INCLUDE_DIR}" "${LINKPY_ROOT}/uniqtype" FLAGS -Wno-attributes
+        LINK -shared -Wl,-soname,${lib}.so $<TARGET_FILE:${runtime}>
+             -Wl,-rpath,$<TARGET_FILE_DIR:${runtime}>:${LINKPY_LIBALLOCS_DIR}/lib
+        DEPENDS ${runtime} META_BASE "${A_META_BASE}")
+    add_custom_target(${target} ALL DEPENDS "${A_OUTPUT}")
+    if(A_HEADERS_TARGET)
+        add_dependencies(${target} ${A_HEADERS_TARGET})
+    endif()
+endfunction()
+
+# ---------------------------------------------------------------------------
+# _add_linkpy_uq_twin(<test> EXT <py|lua> FIXTURE <dir> WORK_DIR <dir>
+#                     INCLUDE_DIR <dir> HEADERS <h>... [DLOPEN] [HEADERS_TARGET <t>]
+#                     [NAME <name>] [REFUSED <regex> | CHECK <script>])
+#
+# <test>_uniqtype for add_linkpy_test: a libinit.so from linkpy_uq_stublib
+# (the types are liballocs', read from its -meta.so) and the fixture's main
+# against it. It runs in <work>_uniqtype with the liballocs runtime and no
+# auditor: no LD_AUDIT, TEMPLATE_PATH, LINKSTUB_BUILD_CMD or INIT_DWARF_PATH.
+# With NAME, a uniqtype-only test of that name, run in <work> itself. With
+# REFUSED, the test is that the load is refused with a line matching <regex>
+# (check_refused.sh). With CHECK, the test is `sh <script> <main>`.
+# ---------------------------------------------------------------------------
+function(_add_linkpy_uq_twin test)
+    cmake_parse_arguments(A "DLOPEN" "EXT;FIXTURE;WORK_DIR;INCLUDE_DIR;HEADERS_TARGET;NAME;REFUSED;CHECK" "HEADERS" ${ARGN})
+    set(name "${test}_uniqtype")
+    set(dir "${A_WORK_DIR}_uniqtype")
+    if(A_NAME)
+        set(name "${A_NAME}")
+        set(dir "${A_WORK_DIR}")
+    endif()
+    file(MAKE_DIRECTORY "${dir}")
+    file(CREATE_LINK "${A_FIXTURE}/src" "${dir}/src" SYMBOLIC)
+
+    set(headers_target "")
+    if(A_HEADERS_TARGET)
+        set(headers_target HEADERS_TARGET ${A_HEADERS_TARGET})
+    endif()
+    linkpy_uq_stublib(${name}_init OUTPUT "${dir}/libinit.so" EXT ${A_EXT}
+        INCLUDE_DIR "${A_INCLUDE_DIR}" HEADERS ${A_HEADERS} META_BASE "${dir}/meta" ${headers_target})
+    add_library(${name}_lib SHARED IMPORTED)
+    set_target_properties(${name}_lib PROPERTIES
+        IMPORTED_LOCATION "${dir}/libinit.so" IMPORTED_SONAME libinit.so)
+    add_dependencies(${name}_lib ${name}_init)
+
+    add_executable(${name}_main "${A_FIXTURE}/src/main.c")
+    target_include_directories(${name}_main PRIVATE "${A_INCLUDE_DIR}" "${LINKPY_ROOT}/uniqtype")
+    # PIE (g++-16 does not default to it): a non-PIE main taking a stub's
+    # address would make its own PLT entry the function's address, which
+    # liballocs has no type for.
+    set_target_properties(${name}_main PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_link_options(${name}_main PRIVATE -pie)
+    # Linked by the C++ driver: the runtime needs its compiler's libgcc_s,
+    # which the system C driver's own directory shadows at link time.
+    set_target_properties(${name}_main PROPERTIES LINKER_LANGUAGE CXX)
+    if(A_DLOPEN)
+        target_link_libraries(${name}_main PRIVATE ${CMAKE_DL_LIBS})
+        add_dependencies(${name}_main ${name}_init)
+    else()
+        target_link_libraries(${name}_main PRIVATE ${name}_lib)
+    endif()
+
+    if(A_REFUSED)
+        add_test(NAME ${name} COMMAND sh "${LINKPY_TESTS_DIR}/uniqtype/check_refused.sh"
+                                         "${A_REFUSED}" $<TARGET_FILE:${name}_main>)
+    elseif(A_CHECK)
+        add_test(NAME ${name} COMMAND sh "${A_CHECK}" $<TARGET_FILE:${name}_main>)
+    else()
+        add_test(NAME ${name} COMMAND ${name}_main)
+    endif()
+    set_tests_properties(${name} PROPERTIES
+        WORKING_DIRECTORY "${dir}"
+        ENVIRONMENT "${LINKPY_UQ_ENV};META_BASE=${dir}/meta;LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache-uq")
 endfunction()
 
 # ---------------------------------------------------------------------------
@@ -246,28 +370,10 @@ endfunction()
 # ---------------------------------------------------------------------------
 option(LINKPY_BYREF_TESTS "Register linkpy by-reference (pointer-arg) tests" OFF)
 
-set(PYCALLOCS_ROOT "${LINKPY_ROOT}/.." CACHE PATH "pycallocs project root")
-set(LINKPY_LIBALLOCS_DIR "${PYCALLOCS_ROOT}/contrib/liballocs"
-    CACHE PATH "liballocs root for by-reference tests")
-set(LINKPY_ALLOCSCC "${LINKPY_LIBALLOCS_DIR}/tools/lang/c/bin/allocscc"
-    CACHE FILEPATH "allocscc compiler for typed allocations")
-set(LINKPY_LIBALLOCS_PRELOAD "${LINKPY_LIBALLOCS_DIR}/lib/liballocs_preload.so"
-    CACHE FILEPATH "liballocs preload .so")
-set(LINKPY_BASETYPES_PROVIDER "${PYCALLOCS_ROOT}/build/basetypes/libbasetypes_provider.so"
-    CACHE FILEPATH "base-types uniqtype provider .so")
+# The liballocs paths (LINKPY_LIBALLOCS_DIR, LINKPY_ALLOCSCC, ...) are set in
+# linker/CMakeLists.txt: the uniqtype mode needs them before this file.
 set(LINKPY_ALLOCS_PYTHONPATH "${PYCALLOCS_ROOT}"
     CACHE PATH "directory containing the importable `allocs` extension")
-
-# allocscc locates its CIL frontend under <liballocs>/lib/ocaml by default, but
-# a liballocs tree that hasn't installed its OCaml tooling only has the built
-# cilly in contrib/cil -- point LIBALLOCS_OCAML_PREFIX there in that case.
-if(EXISTS "${LINKPY_LIBALLOCS_DIR}/lib/ocaml/bin/cilly")
-    set(_linkpy_ocaml_prefix_default "${LINKPY_LIBALLOCS_DIR}/lib/ocaml")
-else()
-    set(_linkpy_ocaml_prefix_default "${LINKPY_LIBALLOCS_DIR}/contrib/cil")
-endif()
-set(LINKPY_OCAML_PREFIX "${_linkpy_ocaml_prefix_default}"
-    CACHE PATH "LIBALLOCS_OCAML_PREFIX for allocscc (where bin/cilly lives)")
 set(LINKPY_LUAPROXY_DIR "${PYCALLOCS_ROOT}/vmextensions/lua/build"
     CACHE PATH "directory containing luaproxy.so (the Lua vmextension)")
 
@@ -275,8 +381,13 @@ set(LINKPY_LUAPROXY_DIR "${PYCALLOCS_ROOT}/vmextensions/lua/build"
 # under the liballocs preload with the VM's proxy extension reachable (`allocs`
 # importable for Python, luaproxy.so on LUA_CPATH for Lua), so the trampoline
 # can build a proxy from the pointer argument.
+#
+# With UNIQTYPE (and LINKPY_UNIQTYPE on), also <lang>_<name>_uniqtype: an
+# allocscc-built main against a uniqtype-mode libinit.so (linkpy_uq_stublib),
+# run in <work>_uniqtype with the same env but for the auditor's: no LD_AUDIT,
+# TEMPLATE_PATH, LINKSTUB_BUILD_CMD or INIT_DWARF_PATH.
 function(add_linkpy_byref_test name)
-    cmake_parse_arguments(ARG "" "LANG" "" ${ARGN})
+    cmake_parse_arguments(ARG "UNIQTYPE" "LANG" "" ${ARGN})
     if(NOT ARG_LANG)
         set(ARG_LANG python)
     endif()
@@ -346,6 +457,32 @@ function(add_linkpy_byref_test name)
     set_tests_properties(${test_name} PROPERTIES
         WORKING_DIRECTORY "${work_dir}"
         ENVIRONMENT "LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache;LD_AUDIT=$<TARGET_FILE:${audit_lib}>;TEMPLATE_PATH=${template};LINKSTUB_BUILD_CMD=${linkstub_cmd};INIT_DWARF_PATH=${work_dir}/libinit.so;LD_PRELOAD=${LINKPY_LIBALLOCS_PRELOAD}:${LINKPY_BASETYPES_PROVIDER};${vm_env};LD_LIBRARY_PATH=${LINKPY_LIBALLOCS_DIR}/lib;GLIBC_TUNABLES=glibc.rtld.optional_static_tls=524288")
+
+    if(NOT (ARG_UNIQTYPE AND LINKPY_UNIQTYPE))
+        return()
+    endif()
+    set(uq_name "${test_name}_uniqtype")
+    set(uq_dir "${work_dir}_uniqtype")
+    file(MAKE_DIRECTORY "${uq_dir}")
+    file(CREATE_LINK "${test_dir}/src" "${uq_dir}/src" SYMBOLIC)
+    linkpy_uq_stublib(${uq_name}_init OUTPUT "${uq_dir}/libinit.so" EXT ${ext}
+        INCLUDE_DIR "${include_dir}" HEADERS ${headers} META_BASE "${uq_dir}/meta")
+    # Its -meta.so beside libinit.so's, under the META_BASE the test runs with.
+    # allocscc links with the system C driver, which links its own libgcc_s,
+    # older than the runtime (built by the C++ compiler) needs: the C++
+    # compiler's directories, its libgcc_s among them, go first as -L, so its
+    # copy wins. -rpath-link would not do: ld takes the one already linked.
+    set(uq_main "${uq_dir}/${uq_name}_main")
+    list(TRANSFORM CMAKE_CXX_IMPLICIT_LINK_DIRECTORIES PREPEND "-L" OUTPUT_VARIABLE uq_cxx_dirs)
+    linkpy_uq_allocscc("${uq_main}" SOURCES "${test_dir}/src/main.c" INCLUDE_DIRS "${include_dir}"
+        LINK ${uq_cxx_dirs} "-L${uq_dir}" -linit "-Wl,-rpath,${uq_dir}"
+        DEPENDS "${uq_dir}/libinit.so" ${uq_name}_init META_BASE "${uq_dir}/meta")
+    add_custom_target(${uq_name}_main ALL DEPENDS "${uq_main}")
+
+    add_test(NAME ${uq_name} COMMAND "${uq_main}")
+    set_tests_properties(${uq_name} PROPERTIES
+        WORKING_DIRECTORY "${uq_dir}"
+        ENVIRONMENT "LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache-uq;${LINKPY_UQ_ENV};${vm_env};META_BASE=${uq_dir}/meta")
 endfunction()
 
 # ---------------------------------------------------------------------------
@@ -368,6 +505,13 @@ endfunction()
 # PASS_REGEX registers the test as a negative one: the run is expected to die
 # in the auditor with that diagnostic (PASS_REGULAR_EXPRESSION tolerates the
 # abort exit, unlike WILL_FAIL).
+#
+# With UNIQTYPE (and LINKPY_UNIQTYPE on), also cross_<name>_uniqtype: the same
+# app against a uniqtype-mode libinit.so (linkpy_uq_stublib), run in
+# <work>_uniqtype under the liballocs preload without the auditor, the host
+# module (_linkpy_uq on PYTHONPATH, linkpy_uq on LUA_CPATH) beside the linkpy
+# helper. PASS_REGEX applies to it too: the host module refuses what the
+# auditor would.
 #
 # BYREF marks a by-reference fixture: any <fixture>/clib/*.c helpers are built
 # into <work>/<name>.so with allocscc (typed heap + META_BASE symbol metadata,
@@ -401,7 +545,7 @@ set(LINKPY_POLYLUA_INTERP "${PYCALLOCS_ROOT}/contrib/lua/lua" CACHE FILEPATH
     "the contrib/lua fork built with LIBALLOCS_CONFIG=1 (native foreign values)")
 
 function(add_linkpy_cross_test name)
-    cmake_parse_arguments(ARG "BYREF;PRELINK"
+    cmake_parse_arguments(ARG "BYREF;PRELINK;UNIQTYPE"
         "HOST;CALLEE;PASS_REGEX;FIXTURE;LUA_INTERP;LUA_HOST_CFLAGS" "" ${ARGN})
     set(fixture "${name}")
     if(ARG_FIXTURE)
@@ -524,6 +668,52 @@ function(add_linkpy_cross_test name)
     if(ARG_PASS_REGEX)
         set_tests_properties(${test_name} PROPERTIES
             PASS_REGULAR_EXPRESSION "${ARG_PASS_REGEX}")
+    endif()
+
+    if(ARG_UNIQTYPE AND LINKPY_UNIQTYPE)
+        set(uq_name "${test_name}_uniqtype")
+        set(uq_dir "${work_dir}_uniqtype")
+        file(MAKE_DIRECTORY "${uq_dir}")
+        file(CREATE_LINK "${test_dir}/src" "${uq_dir}/src" SYMBOLIC)
+        linkpy_uq_stublib(${uq_name}_init OUTPUT "${uq_dir}/libinit.so" EXT ${ext}
+            INCLUDE_DIR "${include_dir}" HEADERS ${headers} META_BASE "${uq_dir}/meta")
+        if(ARG_HOST STREQUAL python)
+            set(uq_env "PYTHONPATH=${LINKPY_ROOT}/cpython:${LINKPY_UQ_PYTHON_DIR}:${LINKPY_ALLOCS_PYTHONPATH}")
+            set(uq_cpath "")
+        else()
+            # The Python callee's allocs, for a by-reference argument.
+            set(uq_env "${helper_env};PYTHONPATH=${LINKPY_ALLOCS_PYTHONPATH}")
+            set(uq_cpath "${LINKPY_UQ_LUA_DIR}/?.so")
+        endif()
+        if(ARG_BYREF)
+            # The helpers beside libinit.so, their -meta.so under its META_BASE.
+            file(GLOB clib_sources CONFIGURE_DEPENDS "${test_dir}/clib/*.c")
+            set(clib_sos "")
+            foreach(csrc ${clib_sources})
+                get_filename_component(cname "${csrc}" NAME_WE)
+                linkpy_uq_allocscc("${uq_dir}/${cname}.so" SOURCES "${csrc}" LINK -shared
+                    META_BASE "${uq_dir}/meta")
+                list(APPEND clib_sos "${uq_dir}/${cname}.so")
+            endforeach()
+            add_custom_target(${uq_name}_clibs ALL DEPENDS ${clib_sos})
+            string(APPEND uq_env ";LINKPY_CROSS_BYREF=1")
+            # \; is a ';' in the variable, not a new one.
+            if(uq_cpath)
+                string(APPEND uq_cpath "\\;")
+            endif()
+            string(APPEND uq_cpath "${LINKPY_LUAPROXY_DIR}/?.so")
+        endif()
+        if(uq_cpath)
+            string(APPEND uq_env ";LUA_CPATH=${uq_cpath}")
+        endif()
+        add_test(NAME ${uq_name} COMMAND ${run_cmd})
+        set_tests_properties(${uq_name} PROPERTIES
+            WORKING_DIRECTORY "${uq_dir}"
+            ENVIRONMENT "${LINKPY_UQ_ENV};META_BASE=${uq_dir}/meta;LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache-uq;${uq_env}")
+        if(ARG_PASS_REGEX)
+            set_tests_properties(${uq_name} PROPERTIES
+                PASS_REGULAR_EXPRESSION "${ARG_PASS_REGEX}")
+        endif()
     endif()
 
     if(NOT ARG_PRELINK)
