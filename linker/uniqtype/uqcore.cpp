@@ -456,7 +456,9 @@ bool in_dlopen()
     // it at start-up, with no wrapper on the stack. dlsym, as it is TLS: a
     // weak reference to an absent TLS symbol is not safe. Without the
     // preload there is no flag, but no liballocs type either, and the
-    // library is refused as at start-up.
+    // library is refused as at start-up. A load that bypasses the wrapper
+    // (__libc_dlopen_mode, an audit module's) finds it clear too: a typed
+    // library's refusal there exits 1, as at start-up, loudly.
     const auto *flag = static_cast<const bool *>(dlsym(RTLD_DEFAULT, "__avoid_libdl_calls"));
     return flag && *flag;
 }
