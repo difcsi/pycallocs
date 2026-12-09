@@ -506,6 +506,12 @@ endfunction()
 # in the auditor with that diagnostic (PASS_REGULAR_EXPRESSION tolerates the
 # abort exit, unlike WILL_FAIL).
 #
+# With UNIQTYPE (and LINKPY_UNIQTYPE on), also cross_<name>_uniqtype: the same
+# app against a uniqtype-mode libinit.so (linkpy_uq_stublib), run in
+# <work>_uniqtype under the liballocs preload without the auditor, the host
+# module (_linkpy_uq) beside the linkpy helper. PASS_REGEX applies to it too:
+# the host module refuses what the auditor would. A Python host only, so far.
+#
 # BYREF marks a by-reference fixture: any <fixture>/clib/*.c helpers are built
 # into <work>/<name>.so with allocscc (typed heap + META_BASE symbol metadata,
 # so the host VM can mint proxied C objects from them), and the test runs with
@@ -538,7 +544,7 @@ set(LINKPY_POLYLUA_INTERP "${PYCALLOCS_ROOT}/contrib/lua/lua" CACHE FILEPATH
     "the contrib/lua fork built with LIBALLOCS_CONFIG=1 (native foreign values)")
 
 function(add_linkpy_cross_test name)
-    cmake_parse_arguments(ARG "BYREF;PRELINK"
+    cmake_parse_arguments(ARG "BYREF;PRELINK;UNIQTYPE"
         "HOST;CALLEE;PASS_REGEX;FIXTURE;LUA_INTERP;LUA_HOST_CFLAGS" "" ${ARGN})
     set(fixture "${name}")
     if(ARG_FIXTURE)
@@ -661,6 +667,40 @@ function(add_linkpy_cross_test name)
     if(ARG_PASS_REGEX)
         set_tests_properties(${test_name} PROPERTIES
             PASS_REGULAR_EXPRESSION "${ARG_PASS_REGEX}")
+    endif()
+
+    if(ARG_UNIQTYPE AND LINKPY_UNIQTYPE)
+        if(NOT ARG_HOST STREQUAL python)
+            message(FATAL_ERROR "add_linkpy_cross_test(${name}): UNIQTYPE needs HOST python")
+        endif()
+        set(uq_name "${test_name}_uniqtype")
+        set(uq_dir "${work_dir}_uniqtype")
+        file(MAKE_DIRECTORY "${uq_dir}")
+        file(CREATE_LINK "${test_dir}/src" "${uq_dir}/src" SYMBOLIC)
+        linkpy_uq_stublib(${uq_name}_init OUTPUT "${uq_dir}/libinit.so" EXT ${ext}
+            INCLUDE_DIR "${include_dir}" HEADERS ${headers} META_BASE "${uq_dir}/meta")
+        set(uq_env "PYTHONPATH=${LINKPY_ROOT}/cpython:${LINKPY_UQ_PYTHON_DIR}:${LINKPY_ALLOCS_PYTHONPATH}")
+        if(ARG_BYREF)
+            # The helpers beside libinit.so, their -meta.so under its META_BASE.
+            file(GLOB clib_sources CONFIGURE_DEPENDS "${test_dir}/clib/*.c")
+            set(clib_sos "")
+            foreach(csrc ${clib_sources})
+                get_filename_component(cname "${csrc}" NAME_WE)
+                linkpy_uq_allocscc("${uq_dir}/${cname}.so" SOURCES "${csrc}" LINK -shared
+                    META_BASE "${uq_dir}/meta")
+                list(APPEND clib_sos "${uq_dir}/${cname}.so")
+            endforeach()
+            add_custom_target(${uq_name}_clibs ALL DEPENDS ${clib_sos})
+            string(APPEND uq_env ";LINKPY_CROSS_BYREF=1;LUA_CPATH=${LINKPY_LUAPROXY_DIR}/?.so")
+        endif()
+        add_test(NAME ${uq_name} COMMAND ${run_cmd})
+        set_tests_properties(${uq_name} PROPERTIES
+            WORKING_DIRECTORY "${uq_dir}"
+            ENVIRONMENT "${LINKPY_UQ_ENV};META_BASE=${uq_dir}/meta;LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache-uq;${uq_env}")
+        if(ARG_PASS_REGEX)
+            set_tests_properties(${uq_name} PROPERTIES
+                PASS_REGULAR_EXPRESSION "${ARG_PASS_REGEX}")
+        endif()
     endif()
 
     if(NOT ARG_PRELINK)

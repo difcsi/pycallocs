@@ -3,10 +3,20 @@
 # added when Lua was found (linker/CMakeLists.txt): every combination needs Lua
 # on one side or the other.
 
-add_linkpy_cross_test(py_calls_lua_divide HOST python CALLEE lua)
-add_linkpy_cross_test(py_calls_lua_point HOST python CALLEE lua PRELINK)
+add_linkpy_cross_test(py_calls_lua_divide HOST python CALLEE lua UNIQTYPE)
+add_linkpy_cross_test(py_calls_lua_point HOST python CALLEE lua PRELINK UNIQTYPE)
 add_linkpy_cross_test(lua_calls_py_divide HOST lua CALLEE python)
 add_linkpy_cross_test(lua_calls_py_point HOST lua CALLEE python PRELINK)
+
+# A Lua error in the callee is a RuntimeError in the Python host, and the
+# module takes the next call.
+add_linkpy_cross_test(py_calls_lua_raise HOST python CALLEE lua UNIQTYPE)
+if(LINKPY_UNIQTYPE)
+    # The host's text, then the good call's result. (The Lua error object goes
+    # to stderr, as from a C host.)
+    set_tests_properties(cross_py_calls_lua_raise_uniqtype PROPERTIES PASS_REGULAR_EXPRESSION
+        "caught: linkpy: ERROR: raiser\\.halve: the call failed\nok\n")
+endif()
 
 # linkstub_pch: the JIT compile loads the cross flavour's precompiled header,
 # both VMs' headers (see python_linkstub_pch).
@@ -80,9 +90,10 @@ add_linkpy_cross_test(bench_lua_py HOST lua CALLEE python)
 
 # Negative: a pointer parameter cannot cross the language boundary by default;
 # the auditor must reject it before spending a JIT compile (asserted on the
-# diagnostic via PASS_REGULAR_EXPRESSION -- the auditor exits nonzero), and
-# linkpygen before building the prelinked twin.
-add_linkpy_cross_test(py_calls_lua_reject_ptr HOST python CALLEE lua PRELINK
+# diagnostic via PASS_REGULAR_EXPRESSION -- the auditor exits nonzero),
+# linkpygen before building the prelinked twin, and _linkpy_uq.register the
+# uniqtype twin's.
+add_linkpy_cross_test(py_calls_lua_reject_ptr HOST python CALLEE lua PRELINK UNIQTYPE
     PASS_REGEX "by-reference does not cross language boundaries")
 
 # By-reference crossing (LINKPY_CROSS_BYREF=1): the host VM's proxy hands its
@@ -90,7 +101,7 @@ add_linkpy_cross_test(py_calls_lua_reject_ptr HOST python CALLEE lua PRELINK
 # C object, two VMs. Needs the liballocs runtime + both proxy extensions, so
 # gated like the C-host byref tests.
 if(LINKPY_BYREF_TESTS)
-    add_linkpy_cross_test(py_calls_lua_bump HOST python CALLEE lua BYREF)
+    add_linkpy_cross_test(py_calls_lua_bump HOST python CALLEE lua BYREF UNIQTYPE)
     add_linkpy_cross_test(lua_calls_py_bump HOST lua CALLEE python BYREF)
     add_linkpy_cross_test(lua_calls_py_byref_edges HOST lua CALLEE python BYREF)
 

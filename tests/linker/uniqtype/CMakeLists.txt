@@ -70,6 +70,11 @@ set_tests_properties(uq_core_visibility PROPERTIES PASS_REGULAR_EXPRESSION "^ok\
 add_test(NAME uq_py_visibility
     COMMAND sh "${_uq_src}/visibility.sh" -a "^(_?Py|PY_)" $<TARGET_FILE:linkpy_uq_py>)
 set_tests_properties(uq_py_visibility PROPERTIES PASS_REGULAR_EXPRESSION "^ok\n$")
+# The Python host module: its init function only. The core it links is
+# another copy, whose C ABI must not bind in the runtime's place.
+add_test(NAME uq_host_py_visibility
+    COMMAND sh "${_uq_src}/visibility.sh" -h -a "^PyInit__linkpy_uq$" $<TARGET_FILE:linkpy_uq_host_py>)
+set_tests_properties(uq_host_py_visibility PROPERTIES PASS_REGULAR_EXPRESSION "^ok\n$")
 # The Lua runtime: the C ABI, and Lua's API should it embed a static Lua,
 # which the modules it loads bind to.
 if(LUA_FOUND)

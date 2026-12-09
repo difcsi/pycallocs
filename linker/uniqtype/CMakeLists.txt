@@ -105,7 +105,11 @@ target_link_libraries(linkpy_uq_core PUBLIC linkpy_uq_ffitypes "${LINKPY_FFI_LIB
 set_target_properties(linkpy_uq_core PROPERTIES POSITION_INDEPENDENT_CODE ON
     C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 
-foreach(_v LINKPY_UQ_INCLUDE_DIRS LINKPY_UQ_CFLAGS LINKPY_UQ_ENV CMAKE_C_IMPLICIT_LINK_DIRECTORIES)
+# Where the Python host module (_linkpy_uq) is built, for a host's PYTHONPATH.
+set(LINKPY_UQ_PYTHON_DIR "${CMAKE_CURRENT_BINARY_DIR}/python")
+
+foreach(_v LINKPY_UQ_INCLUDE_DIRS LINKPY_UQ_CFLAGS LINKPY_UQ_ENV LINKPY_UQ_PYTHON_DIR
+        CMAKE_C_IMPLICIT_LINK_DIRECTORIES)
     set(${_v} "${${_v}}" PARENT_SCOPE)
 endforeach()
 
@@ -136,6 +140,23 @@ set_target_properties(linkpy_uq_py PROPERTIES
 # Its own calls to linkpy_uq_* and the core stay inside it, even when another
 # uniqtype runtime (Lua's) is loaded RTLD_GLOBAL and exports the same names.
 target_link_options(linkpy_uq_py PRIVATE "LINKER:-Bsymbolic-functions")
+
+# --- the Python host ---------------------------------------------------------
+# _linkpy_uq, the extension linkpy.load registers a uniqtype-mode library's
+# modules with. No libpython: the host interpreter's API is the one there
+# is. The core is for cross_reject: the registry, token and error it uses
+# are the callee runtime's, by the library's handle, so its own copies must
+# not be exported over the runtime's (host_py.map).
+add_library(linkpy_uq_host_py MODULE host_py.cpp ../cpython/pycpputils.cpp)
+target_include_directories(linkpy_uq_host_py PRIVATE ../cpython "${PYCALLOCS_COMMON_DIR}" ${PY_INCLUDES})
+target_link_libraries(linkpy_uq_host_py PRIVATE linkpy_uq_conv_py linkpy_uq_core "${LINKPY_FFI_LIB}"
+    ${CMAKE_DL_LIBS})
+set_target_properties(linkpy_uq_host_py PROPERTIES
+    OUTPUT_NAME _linkpy_uq PREFIX "" LIBRARY_OUTPUT_DIRECTORY "${LINKPY_UQ_PYTHON_DIR}"
+    CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON
+    LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/host_py.map")
+target_link_options(linkpy_uq_host_py PRIVATE
+    "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/host_py.map")
 
 # --- the Lua callee ---------------------------------------------------------
 if(LUA_FOUND)
