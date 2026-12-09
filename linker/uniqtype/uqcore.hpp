@@ -55,6 +55,9 @@ struct Function
     std::vector<ffi_type *> arg_ffi;
     ffi_type *ret_ffi = nullptr;
     void *lang = nullptr; // the callee runtime's per-function state, only its
+    // Set by linkpy_uq_refuse, read atomically: why a host refused the
+    // function's library. A callee runtime's handler then fails the call.
+    const char *refused = nullptr;
 };
 
 // liballocs lookup + TypeInfo + admissibility + ffi_cif. "" or the error text.
@@ -144,9 +147,11 @@ LINKPY_UQ_API const char *linkpy_uq_callee_lang();
 // is reported once.
 LINKPY_UQ_API int linkpy_uq_bind_pending(char *buf, size_t n);
 // For a host that refuses the library h (a dlopen handle) names, above all
-// one of its own language: its binds still pending fail with why, so a call
-// from C through its lazy thunks aborts, as fail() names the function, rather
-// than bind and start the runtime's VM. A bound library is left as it is.
+// one of its own language: a call from C into it then aborts, as fail()
+// names the function, with why, rather than start the runtime's VM. Its
+// binds still pending fail with why (the lazy thunks), and a function bound
+// already (a library liballocs typed in its constructor) gets why as its
+// refused, which the callee runtime's handler checks.
 LINKPY_UQ_API void linkpy_uq_refuse(void *h, const char *why);
 // Not called from C: a lazy thunk jumps to it with %r11 = its slot, and the
 // argument registers as the caller left them (uqcore.cpp).

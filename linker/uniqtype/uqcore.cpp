@@ -638,6 +638,29 @@ void linkpy_uq_refuse(void *h, const char *why)
     link_map *lib = nullptr;
     if (dlinfo(h, RTLD_DI_LINKMAP, &lib) != 0)
         return;
+    auto in_lib = [&](const Function &f) {
+        Dl_info info;
+        link_map *in = nullptr;
+        return dladdr1(f.fn, &info, reinterpret_cast<void **>(&in), RTLD_DL_LINKMAP) && in == lib;
+    };
+    // The bound ones: a snapshot, as a bind installs closures holding
+    // functions_mutex under the loader's lock, which dladdr1 takes. why for
+    // the process's life, as the Functions.
+    try
+    {
+        const char *kept = strdup(why ? why : "");
+        std::vector<Function *> bound;
+        {
+            std::lock_guard lock(functions_mutex);
+            bound = functions;
+        }
+        for (Function *f : bound)
+            if (kept && in_lib(*f))
+                __atomic_store_n(&f->refused, kept, __ATOMIC_RELEASE);
+    }
+    catch (const std::bad_alloc &)
+    {
+    }
     // Each under its own lock only, which a bind holds while it takes the
     // loader's (Deferred); deferred_mutex just to step through the list,
     // which only grows.
@@ -655,10 +678,7 @@ void linkpy_uq_refuse(void *h, const char *why)
         }
         {
             std::lock_guard lock(d->m);
-            Dl_info info;
-            link_map *in = nullptr;
-            if (d->state == Deferred::Pending && d->n > 0
-                && dladdr1(d->fs[0].fn, &info, reinterpret_cast<void **>(&in), RTLD_DL_LINKMAP) && in == lib)
+            if (d->state == Deferred::Pending && d->n > 0 && in_lib(d->fs[0]))
             {
                 d->state = Deferred::Failed;
                 d->refused = true;

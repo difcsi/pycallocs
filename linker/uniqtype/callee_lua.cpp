@@ -187,6 +187,18 @@ void handler(ffi_cif *, void *ret, void **args, void *user)
     // call another stub.
     const bool from_host = linkpy_uq_in_host_call();
     Function &f = *static_cast<Function *>(user);
+    // Its host refused its library (linkpy_uq_refuse): not this VM's call.
+    if (const char *why = __atomic_load_n(&f.refused, __ATOMIC_ACQUIRE))
+    {
+        try
+        {
+            fail(f, why);
+        }
+        catch (...)
+        {
+            std::abort();
+        }
+    }
     Call c{&f, ret, args, "cannot start Lua", 0, {}};
     try
     {
