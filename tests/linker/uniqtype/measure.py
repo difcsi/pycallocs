@@ -96,7 +96,10 @@ class Runner:
         cmd, env, wd = self.tests[test]
         env = dict(env)
         if mode == 'jit':
-            env.update(self.preload)
+            # Into the test's own: each is a ':' list, the preload's first.
+            for k, v in self.preload.items():
+                have = env.get(k, '').split(':')
+                env[k] = ':'.join([x for x in v.split(':') if x not in have] + [x for x in have if x])
         if driver:
             cmd = [cmd[0], self.py if driver == 'py' else self.lua]
             env.update(UQ_SHAPE=shape, UQ_LIB=lib or '', UQ_BENCHLOOP=os.path.abspath(BENCHLOOP))
