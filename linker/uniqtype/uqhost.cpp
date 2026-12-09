@@ -97,6 +97,13 @@ bool defines_uniqtype_mode(const char *path)
     return uq;
 }
 
+// dlerror's text, which liballocs' dlopen wrapper can lose.
+const char *dlerror_text()
+{
+    const char *e = dlerror();
+    return e ? e : "unknown dlopen() error";
+}
+
 bool cross_byref()
 {
     const char *env = std::getenv("LINKPY_CROSS_BYREF");
@@ -128,7 +135,7 @@ Opened open(const char *path, const char *lang, const char *Lang, Abi &abi, Modu
     void *h = dlopen(path, RTLD_NOW);
     if (!h)
     {
-        text = std::string("linkpy: ERROR: cannot load ") + path + ": " + dlerror();
+        text = std::string("linkpy: ERROR: cannot load ") + path + ": " + dlerror_text();
         return Opened::Refused;
     }
     if (!dlsym(h, "linkpy_uniqtype_mode"))
@@ -198,7 +205,7 @@ Opened open(const char *path, const char *lang, const char *Lang, Abi &abi, Modu
     // (luaproxy to lua_*).
     if (!dlopen(path, RTLD_NOW | RTLD_GLOBAL))
     {
-        text = std::string("linkpy: ERROR: cannot load ") + path + ": " + dlerror();
+        text = std::string("linkpy: ERROR: cannot load ") + path + ": " + dlerror_text();
         return Opened::Refused;
     }
     return Opened::Library;
