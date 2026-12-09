@@ -38,16 +38,17 @@ struct Function
     const char *name, *module;
     void *fn;
     void **slot;
-    const struct uniqtype *type;
-    const TypeInfo *ret;
+    const struct uniqtype *type = nullptr;
+    const TypeInfo *ret = nullptr;
     std::vector<const TypeInfo *> params;
     ffi_cif cif;
     std::vector<ffi_type *> arg_ffi;
-    ffi_type *ret_ffi;
+    ffi_type *ret_ffi = nullptr;
     void *lang = nullptr; // the callee runtime's per-function state
 };
 
 // liballocs lookup + TypeInfo + admissibility + ffi_cif. "" or the error text.
+// Called again, it frees the ffi_types of the first call.
 std::string resolve(Function &f);
 // What a cross-language call adds: a Pointer param needs cross_byref. "" or
 // the error text, which names the function itself (the auditor's wording).

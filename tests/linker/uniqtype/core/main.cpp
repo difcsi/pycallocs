@@ -110,6 +110,10 @@ int main()
           && f_ufirst.params[0]->kind == Kind::Pointer);
     CHECK(cross_reject(f_add, false) == "");
 
+    // Again: the first call's ffi_types are freed, the result is the same.
+    CHECK((e = resolve(f_norm1)) == "" && f_norm1.params.size() == 1 && f_norm1.ret_ffi
+          && f_norm1.arg_ffi.size() == 1 && f_norm1.arg_ffi[0]->size == 16);
+
     // struct pt { int x; double y; }: 4 bytes after x that no member covers.
     CHECK(f_norm1.params.size() == 1);
     if (f_norm1.params.size() == 1)

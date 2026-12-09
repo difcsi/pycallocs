@@ -253,6 +253,18 @@ thread_local bool host_armed;
 thread_local bool error_pending;
 thread_local std::string error_text;
 
+// ffitypes.c allocates struct ffi_types; they live as long as the cif.
+void drop_ffi(Function &f)
+{
+    for (ffi_type *a : f.arg_ffi)
+        if (a)
+            free_ffi_type(a);
+    if (f.ret_ffi)
+        free_ffi_type(f.ret_ffi);
+    f.arg_ffi.clear();
+    f.ret_ffi = nullptr;
+}
+
 } // namespace
 
 const TypeInfo *type_info(const struct uniqtype *t)
@@ -263,6 +275,9 @@ const TypeInfo *type_info(const struct uniqtype *t)
 
 std::string resolve(Function &f)
 {
+    // A second resolve starts afresh.
+    drop_ffi(f);
+    f.params.clear();
     f.type = __liballocs_get_alloc_type ? __liballocs_get_alloc_type(f.fn) : nullptr;
     if (!f.type)
         return "no liballocs type for this function; run with LD_PRELOAD=" LINKPY_LIBALLOCS_PRELOAD;
@@ -276,7 +291,6 @@ std::string resolve(Function &f)
         return "variadic functions are not supported";
     if (f.ret->kind == Kind::Unsupported)
         return "return type: " + f.ret->why + " is not supported";
-    f.params.clear();
     for (unsigned i = 0; i < narg; ++i)
     {
         const TypeInfo *p = type_info(f.type->related[nret + i].un.t.ptr);
@@ -285,17 +299,6 @@ std::string resolve(Function &f)
         f.params.push_back(p);
     }
 
-    // ffitypes.c allocates struct ffi_types; they live as long as the cif.
-    auto drop = [&f] {
-        for (ffi_type *a : f.arg_ffi)
-            if (a)
-                free_ffi_type(a);
-        if (f.ret_ffi)
-            free_ffi_type(f.ret_ffi);
-        f.arg_ffi.clear();
-        f.ret_ffi = nullptr;
-    };
-    f.arg_ffi.clear();
     f.ret_ffi = f.ret->kind == Kind::Void ? &ffi_type_void : ffi_type_for_uniqtype(f.ret->t);
     if (!f.ret_ffi)
         return "no libffi type for the return type '" + spell(f.ret->t) + "'";
@@ -306,13 +309,13 @@ std::string resolve(Function &f)
         {
             std::string e = "no libffi type for parameter " + std::to_string(i + 1) + " '"
                 + spell(f.params[i]->t) + "'";
-            drop();
+            drop_ffi(f);
             return e;
         }
     }
     if (ffi_prep_cif(&f.cif, FFI_DEFAULT_ABI, narg, f.ret_ffi, f.arg_ffi.data()) != FFI_OK)
     {
-        drop();
+        drop_ffi(f);
         return "libffi cannot describe this call (ffi_prep_cif failed)";
     }
     return "";
