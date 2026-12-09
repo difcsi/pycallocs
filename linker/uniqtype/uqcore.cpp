@@ -390,8 +390,10 @@ namespace {
 // only. deferred_mutex is held just to add or find one: defer takes it in a
 // constructor, under the loader's lock, and a bind takes the loader's lock
 // (dladdr, liballocs), so a bind under deferred_mutex could deadlock with a
-// dlopen. (A constructor's first call into a library another thread is
-// binding still waits for it, under the loader's lock.)
+// dlopen. Left open: a constructor's first call into a library another
+// thread is binding waits for d.m under the loader's lock, and once
+// librunt's orig_dladdr is resolved that bind waits for the loader's lock
+// under d.m, so the two deadlock.
 struct Deferred
 {
     Function *fs;
