@@ -133,9 +133,11 @@ Opened open(const char *path, const char *lang, const char *Lang, Abi &abi, Modu
     }
     if (!dlsym(h, "linkpy_uniqtype_mode"))
         return Opened::NotUniqtype;
-    // Before the bind, which in a runtime of the host's language could
-    // already start a second interpreter: as the auditor refuses a
-    // same-language linkstub.
+    // As the auditor refuses a same-language linkstub. The RTLD_LOCAL
+    // dlopen has already run the library's constructor, which binds it when
+    // liballocs types it: in a Lua runtime under a Lua host that includes
+    // the link-time check, run in its own lua_State. Its VM starts only at
+    // a first call, which linkpy_uq_refuse below fails.
     auto *callee = reinterpret_cast<const char *(*)()>(dlsym(h, "linkpy_uq_callee_lang"));
     if (!callee)
     {

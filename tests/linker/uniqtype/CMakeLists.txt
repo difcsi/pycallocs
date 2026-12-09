@@ -215,8 +215,9 @@ _add_linkpy_uq_twin(python_uq_raise NAME python_uq_raise EXT py
     CHECK "${_uq_src}/check.sh")
 
 # py_host_py: a Python host refuses a uniqtype-mode Python stub library, whose
-# runtime embeds a second CPython, before binding it or making it global; a
-# call from C into it then aborts (in a child).
+# runtime embeds a second CPython, before making it global (its constructor
+# has bound it, but no VM starts); a call from C into it then aborts (in a
+# child), refused by its handler.
 set(_uq_src "${CMAKE_CURRENT_SOURCE_DIR}/py_host_py")
 set(_uq_dir "${CMAKE_CURRENT_BINARY_DIR}/py_host_py")
 file(MAKE_DIRECTORY "${_uq_dir}")

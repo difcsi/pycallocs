@@ -18,7 +18,8 @@ else:
 if hasattr(ctypes.CDLL(None), "linkpy_uq_callee_lang"):
     raise SystemExit("the refused library's symbols are global")
 print("not global", flush=True)
-# A call from C, in a child: the stub's lazy thunk aborts, naming the function.
+# A call from C, in a child: the callee runtime's handler aborts, naming the
+# function and the host's refusal (linkpy_uq_refuse), before starting a VM.
 pid = os.fork()
 if pid == 0:
     ctypes.CDLL("./libinit.so").twice(2)
