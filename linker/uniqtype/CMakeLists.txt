@@ -39,7 +39,8 @@ set(LINKPY_UQ_INCLUDE_DIRS
 
 # -gdwarf-2 -gstrict-dwarf: with DWARF 4/5 a member offset of 64 KiB or more is
 # DW_FORM_data4, which liballocs' dwarftypes reads as a location list and drops
-# the member. DWARF 2 emits a block. Until difcsi/libdwarfpp#4 is pinned.
+# the member. DWARF 2 emits a block. difcsi/libdwarfpp#4 fixes that and is
+# pinned; the flags stay until a build without them is verified.
 set(LINKPY_UQ_CFLAGS -std=gnu11 -g -O0 -gdwarf-2 -gstrict-dwarf -fPIC)
 
 # The liballocs runtime as the by-reference tests run it. Each test appends

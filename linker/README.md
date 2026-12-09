@@ -556,9 +556,9 @@ runtimes `liblinkpy_uq_py.so` and `liblinkpy_uq_lua.so`, and the host modules
 library's `-meta.so` (its uniqtypes) is written there and not to
 `/usr/lib/meta`. `linkpy_uq_stublib` in `tests/linker/tests.cmake` does all of
 this. The DWARF 2 flags work around struct members at offsets of 64 KiB or
-more, which DWARF 4 encodes in a form liballocs' `dwarftypes` drops. The
-libdwarfpp fix is now pinned, but the flags stay until a build without them is
-verified. A C program that links a stub library is linked by the C++ driver
+more, which DWARF 4 encodes in a form liballocs' `dwarftypes` drops. The fix
+(difcsi/libdwarfpp#4) is pinned since dev b306aa0; the flags stay until a build
+without them is verified. A C program that links a stub library is linked by the C++ driver
 (g++-16): the runtime needs that compiler's `libgcc_s`, and the system C
 driver's directory shadows it at link time. Build the program as PIE, or its
 own PLT entry becomes the stub's address, which liballocs has no type for.
