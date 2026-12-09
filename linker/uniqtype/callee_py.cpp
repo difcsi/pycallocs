@@ -293,9 +293,11 @@ void add_lib_dir(const Function &f)
 }
 
 // The link-time check of fs' Python functions, unless LINKPY_CHECK=0, as
-// the auditor runs it: "" or check_failure's report. A host that makes its
-// modules reachable only after loading the library turns it off.
-std::string check_library(const Function *fs, std::size_t n)
+// the auditor runs it: "" or check_failure's report, whose closing line says
+// what is refused: "bind" (at load) or "call into" (a deferred library, by
+// then loaded). A host that makes its modules reachable only after loading
+// the library turns it off.
+std::string check_library(const Function *fs, std::size_t n, const char *refused)
 {
     const char *env = linkpy_getenv("LINKPY_CHECK");
     if (n == 0 || (env && std::strcmp(env, "0") == 0))
@@ -316,9 +318,12 @@ std::string check_library(const Function *fs, std::size_t n)
     if (std::string dir = init_lib_dir(fs[0]); !dir.empty())
         extra_path.push_back(std::move(dir));
     const linkpy::check::CheckReport report = linkpy::py::check_functions(entries, extra_path);
+    std::string lib = lib_name(fs[0]);
     return linkpy::gen::check_failure(report, entries, linkpy::gen::Callee::Python,
                                       "interpreter " + linkpy::py::check_interpreter()
-                                          + "; LINKPY_PYTHON names another, LINKPY_CHECK=0 skips the check");
+                                          + "; LINKPY_PYTHON names another, LINKPY_CHECK=0 skips the check",
+                                      std::string("refusing to ") + refused + " "
+                                          + (lib.empty() ? "its stub library" : lib));
 }
 
 // A deferred library's bind (linkpy_uq_bind_pending's or its first call's):
@@ -331,7 +336,7 @@ std::string bind_lazily(Function *fs, std::size_t n, std::size_t &bad)
     for (bad = 0; bad < n; ++bad)
         if (std::string e = resolve(fs[bad]); !e.empty() || !(e = check_stub(fs[bad])).empty())
             return e;
-    if (std::string report = check_library(fs, n); !report.empty())
+    if (std::string report = check_library(fs, n, "call into"); !report.empty())
         return report;
     for (bad = 0; bad < n; ++bad)
         if (!install_closure(fs[bad], handler))
@@ -389,7 +394,7 @@ extern "C" LINKPY_UQ_API void linkpy_uq_bind(const struct linkpy_uq_fn *fns, int
         }
         else
         {
-            if (std::string report = check_library(funcs, n); !report.empty())
+            if (std::string report = check_library(funcs, n, "bind"); !report.empty())
             {
                 std::fputs(report.c_str(), stderr);
                 std::exit(1);

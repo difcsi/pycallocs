@@ -72,6 +72,8 @@ using Handler = void (*)(ffi_cif *, void *ret, void **args, void *user);
 bool install_closure(Function &f, Handler h);
 // The directory of the library holding f.fn, "" on failure.
 std::string init_lib_dir(const Function &f);
+// That library's file name as it was loaded, "" on failure.
+std::string lib_name(const Function &f);
 
 // Whether the liballocs runtime (the preload) is up, rather than absent or
 // only its dummyweaks.

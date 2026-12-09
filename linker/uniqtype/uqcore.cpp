@@ -395,6 +395,15 @@ std::string init_lib_dir(const Function &f)
     return std::string(real, slash == real ? 1 : slash - real);
 }
 
+std::string lib_name(const Function &f)
+{
+    Dl_info info;
+    if (!dladdr(f.fn, &info) || !info.dli_fname)
+        return "";
+    const char *slash = std::strrchr(info.dli_fname, '/');
+    return slash ? slash + 1 : info.dli_fname;
+}
+
 bool liballocs_live() { return &__liballocs_is_initialized && __liballocs_is_initialized; }
 
 namespace {
