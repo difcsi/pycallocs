@@ -101,7 +101,9 @@ LINKPY_UQ_API void linkpy_uq_host_enter();
 LINKPY_UQ_API void linkpy_uq_host_leave();
 // Call at handler entry: 1 once if the host armed this entry, then 0.
 LINKPY_UQ_API int linkpy_uq_in_host_call();
-// Copies msg; an error already pending is kept (the first is the cause).
+// Copies msg, "<module>.<name>: <what>" from a callee runtime; the host
+// adds "linkpy: ERROR: " when it reports it. An error already pending is
+// kept (the first is the cause).
 LINKPY_UQ_API void linkpy_uq_set_error(const char *msg);
 // 1 and the message, truncated to n - 1 bytes, if one was pending.
 LINKPY_UQ_API int linkpy_uq_take_error(char *buf, size_t n);
