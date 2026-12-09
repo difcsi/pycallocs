@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <vector>
 #include <map>
+#include <tuple>
 #include <filesystem>
 #include <fstream>
 #include <format>
@@ -555,12 +556,12 @@ struct MappedFile
     const unsigned char *p = nullptr;
     std::size_t size = 0;
     bool exists = false;
+    struct stat st = {};
     explicit MappedFile(const char *path)
     {
         const int fd = open(path, O_RDONLY | O_CLOEXEC);
         if (fd < 0)
             return;
-        struct stat st;
         if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode))
         {
             exists = true;
@@ -603,16 +604,19 @@ struct MappedFile
 // Whether the libinit.so at `path` is a uniqtype-mode one: pystubgen
 // --uniqtype's init file defines linkpy_uniqtype_mode, read from its .dynsym.
 // Complete as built, it loads as itself. 1 if so, 0 if not, -1 when no such
-// file is there; each file's answer is kept.
+// file is there. Each file's answer is kept, by its identity and version: a
+// path can be relative, or name a library rebuilt in place.
 static int uniqtype_mode_lib(const char *path)
 {
-    static std::map<std::string, int> known;
-    const auto it = known.find(path);
-    if (it != known.end())
-        return it->second;
+    using FileVersion = std::tuple<dev_t, ino_t, time_t, long>;
+    static std::map<FileVersion, int> known;
     const MappedFile f(path);
     if (!f.exists)
-        return -1; // not kept: it may be put there later, for a dlopen
+        return -1;
+    const FileVersion v{f.st.st_dev, f.st.st_ino, f.st.st_mtim.tv_sec, f.st.st_mtim.tv_nsec};
+    const auto it = known.find(v);
+    if (it != known.end())
+        return it->second;
     int uq = 0;
     unsigned n = 0;
     const ElfW(Shdr) *sh = f.sections(n);
@@ -627,7 +631,7 @@ static int uniqtype_mode_lib(const char *path)
             uq = sym[j].st_shndx != SHN_UNDEF && s != nullptr && strcmp(s, "linkpy_uniqtype_mode") == 0;
         }
     }
-    known.emplace(path, uq);
+    known.emplace(v, uq);
     return uq;
 }
 

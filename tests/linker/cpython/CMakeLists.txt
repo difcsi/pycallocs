@@ -354,6 +354,18 @@ if(LINKPY_UNIQTYPE)
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide_uniqtype"
         ENVIRONMENT "${_uq_audited_env};${_audit_env}")
 
+    # uq_audit_cache_cwd: the auditor's answer for ./libinit.so in the twin's
+    # directory is not reused for the plain test's, after a chdir.
+    add_executable(python_uq_audit_cache_cwd "${LINKPY_TESTS_DIR}/uniqtype/audit_cache_cwd/main.c")
+    target_link_libraries(python_uq_audit_cache_cwd PRIVATE ${CMAKE_DL_LIBS})
+    add_dependencies(python_uq_audit_cache_cwd python_simple_divide_uniqtype_init python_simple_divide_init)
+    set(_no_audit_env "${_simple_divide_env}")
+    list(FILTER _no_audit_env EXCLUDE REGEX "^LD_AUDIT=")
+    add_test(NAME python_uq_audit_cache_cwd
+        COMMAND python_uq_audit_cache_cwd $<TARGET_FILE:audit>
+                "${CMAKE_CURRENT_BINARY_DIR}/simple_divide_uniqtype" "${CMAKE_CURRENT_BINARY_DIR}/simple_divide")
+    set_tests_properties(python_uq_audit_cache_cwd PROPERTIES ENVIRONMENT "${_no_audit_env}")
+
     # The twins' share of their plain tests' set-up above.
     set_property(TEST python_env_after_load_uniqtype APPEND PROPERTY ENVIRONMENT
         "LATE_MODULE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/env_after_load/elsewhere" "LINKPY_CHECK=0")
