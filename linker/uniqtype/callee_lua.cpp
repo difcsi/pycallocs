@@ -146,13 +146,11 @@ int call(lua_State *L)
     {
         linkpy::lua::push_module_function(L, f.module, f.name);
     }
+    // Not catch (...): a Lua built as C++ throws its errors through here,
+    // and its lua_pcall must catch them.
     catch (const std::exception &e)
     {
         set_text(c.err, e.what());
-        return 0;
-    }
-    catch (...)
-    {
         return 0;
     }
     const std::size_t n = f.params.size();
