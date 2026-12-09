@@ -162,10 +162,14 @@ bool struct_from_lua(lua_State *L, int idx, const TypeInfo &t, char *dst, std::s
             ok = failed(err, "field '%s': a char * member cannot cross from Lua", m.name);
         else if (!(ok = from_lua(L, -1, *m.type, dst + m.offset, err)))
         {
-            // The member's name before what failed in it.
+            // The member's name before what failed in it, as conv_py's
+            // prefix_error.
             std::string inner;
             inner.swap(err);
-            failed(err, "field '%s': %s", m.name, inner.c_str());
+            const char *rest = inner.c_str();
+            if (std::strncmp(rest, "linkpy: ", 8) == 0)
+                rest += 8;
+            failed(err, "linkpy: field '%s': %s", m.name, rest);
         }
         lua_pop(L, 1);
         if (!ok)

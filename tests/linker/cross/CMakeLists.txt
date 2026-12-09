@@ -10,7 +10,7 @@ add_linkpy_cross_test(lua_calls_py_point HOST lua CALLEE python PRELINK UNIQTYPE
 # The uniqtype twins' hosts given arguments that do not convert: an error
 # each, and the next call works.
 if(LINKPY_UNIQTYPE)
-    set(_uq_arg_regex "refused: [^\n]*expected [^\n]*\nrefused: [^\n]*expected [^\n]*\nrefused: [^\n]*shapes\\.make_point expects 2 argument\\(s\\)\n.*then 7\n")
+    set(_uq_arg_regex "refused: linkpy: shapes\\.make_point: argument 1: expected an int[^\n]* for a C integer, got str[^\n]*\nrefused: linkpy: shapes\\.describe: argument 1: field 'x': expected an int[^\n]* for a C integer, got str[^\n]*\nrefused: linkpy: shapes\\.make_point expects 2 argument\\(s\\)\n.*then 7\n")
     foreach(_route py_calls_lua_point lua_calls_py_point)
         get_test_property(cross_${_route}_uniqtype ENVIRONMENT _uq_env)
         get_test_property(cross_${_route}_uniqtype WORKING_DIRECTORY _uq_dir)

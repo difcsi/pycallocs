@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <new>
 #include <string>
@@ -45,6 +46,7 @@ struct Crossing
     void *ret;   // the return value (libffi writes a whole ffi_arg for a narrower integer)
     void **argv; // each argument's address, its value at it
     std::string err; // what a conversion refused
+    std::size_t bad_arg = 0; // the argument it was, from 1; 0 for the result
     bool callee_failed = false;
     char callee[512]; // then: the callee runtime's error
 };
@@ -57,7 +59,10 @@ int cross(lua_State *L)
     Function &f = *x.c->f;
     for (std::size_t i = 0; i < f.params.size(); ++i)
         if (!lua::from_lua(L, static_cast<int>(i) + 2, *f.params[i], x.argv[i], x.err))
+        {
+            x.bad_arg = i + 1;
             return 0;
+        }
     // The host token: the handler takes it at entry, so an error there is
     // left for us to raise rather than abort.
     const Abi &abi = *x.c->abi;
@@ -115,6 +120,16 @@ int call(lua_State *L)
             status = lua_pcall(L, static_cast<int>(n) + 1, LUA_MULTRET, 0);
             if (status == LUA_OK && x.callee_failed)
                 std::snprintf(text, sizeof text, "linkpy: ERROR: %s", x.callee);
+            // The argument's name before what failed in it, as the Python
+            // host's.
+            else if (status == LUA_OK && x.bad_arg)
+            {
+                const char *e = x.err.c_str();
+                if (std::strncmp(e, "linkpy: ", 8) == 0)
+                    e += 8;
+                std::snprintf(text, sizeof text, "linkpy: %s.%s: argument %zu: %s", f.module, f.name,
+                              x.bad_arg, e);
+            }
             else if (status == LUA_OK)
                 std::snprintf(text, sizeof text, "%s", x.err.c_str());
             if (block != small)

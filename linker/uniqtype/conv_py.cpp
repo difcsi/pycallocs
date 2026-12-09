@@ -1,6 +1,7 @@
 #include "conv_py.hpp"
 #include <pycpputils.hpp>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <new>
 #include <stdexcept>
@@ -234,8 +235,12 @@ bool struct_from_py(PyObject *o, const TypeInfo &t, char *dst)
             PyErr_Format(PyExc_TypeError, "field '%s': a char * member cannot cross from Python", m.name);
             ok = false;
         }
-        else
-            ok = from_py(a, *m.type, dst + m.offset);
+        else if (!(ok = from_py(a, *m.type, dst + m.offset)))
+        {
+            char prefix[256];
+            std::snprintf(prefix, sizeof prefix, "field '%s': ", m.name);
+            prefix_error(prefix);
+        }
         Py_DECREF(a);
         if (!ok)
             return false;
@@ -300,6 +305,30 @@ PyObject *to_py(const TypeInfo &t, const void *src)
     }
     PyErr_Format(PyExc_SystemError, "linkpy: a %u-byte C %s", t.size, kind_name(t.kind));
     return nullptr;
+}
+
+void prefix_error(const char *prefix)
+{
+    PyObject *exc = PyErr_GetRaisedException();
+    if (!exc)
+        return;
+    PyObject *str = PyObject_Str(exc);
+    const char *s = str ? PyUnicode_AsUTF8(str) : nullptr;
+    if (s && std::strncmp(s, "linkpy: ", 8) == 0)
+        s += 8;
+    PyObject *msg = s ? PyUnicode_FromFormat("linkpy: %s%s", prefix, s) : nullptr;
+    PyObject *outer = msg ? PyObject_CallOneArg(reinterpret_cast<PyObject *>(Py_TYPE(exc)), msg) : nullptr;
+    Py_XDECREF(msg);
+    Py_XDECREF(str);
+    if (outer && PyExceptionInstance_Check(outer))
+    {
+        Py_DECREF(exc);
+        PyErr_SetRaisedException(outer);
+        return;
+    }
+    Py_XDECREF(outer);
+    PyErr_Clear();
+    PyErr_SetRaisedException(exc);
 }
 
 bool from_py(PyObject *o, const TypeInfo &t, void *dst)

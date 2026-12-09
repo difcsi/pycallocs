@@ -26,5 +26,10 @@ PyObject *to_py(const TypeInfo &t, const void *src);
 // attribute; a char * member is refused, as its string would not outlive
 // the call. A char[N] member takes a bytes or bytearray of at most N bytes.
 bool from_py(PyObject *o, const TypeInfo &t, void *dst);
+// The Python error set, its message now "linkpy: <prefix><message>" (the
+// message's own leading "linkpy: " dropped), as an exception of its type: a
+// field's or an argument's name before what failed in it, as conv_lua does.
+// One whose type takes no single message is left as it was.
+void prefix_error(const char *prefix);
 
 } // namespace linkpy::uq::py

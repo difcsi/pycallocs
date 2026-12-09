@@ -2,6 +2,7 @@
 #include <Python.h>
 #include <pycpputils.hpp>
 #include <algorithm>
+#include <cstdio>
 #include <memory>
 #include <new>
 #include <string>
@@ -44,7 +45,7 @@ PyObject *call(PyObject *self, PyObject *const *args, Py_ssize_t nargs)
     Function &f = *c.f;
     const std::size_t n = f.params.size();
     if (static_cast<std::size_t>(nargs) != n)
-        return PyErr_Format(PyExc_TypeError, "%s.%s expects %zu argument(s)", f.module, f.name, n);
+        return PyErr_Format(PyExc_TypeError, "linkpy: %s.%s expects %zu argument(s)", f.module, f.name, n);
 
     // One block: the return value (libffi writes a whole ffi_arg for a
     // narrower integer), each argument, then their addresses.
@@ -65,7 +66,12 @@ PyObject *call(PyObject *self, PyObject *const *args, Py_ssize_t nargs)
     {
         argv[i] = p;
         if (!py::from_py(args[i], *f.params[i], p))
+        {
+            char prefix[512];
+            std::snprintf(prefix, sizeof prefix, "%s.%s: argument %zu: ", f.module, f.name, i + 1);
+            py::prefix_error(prefix);
             goto out;
+        }
         p += align16(f.params[i]->size);
     }
 
