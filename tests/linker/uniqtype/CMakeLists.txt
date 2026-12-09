@@ -59,5 +59,11 @@ set_tests_properties(uq_core PROPERTIES
     ENVIRONMENT "${LINKPY_UQ_ENV};META_BASE=${_uq_dir}/meta"
     PASS_REGULAR_EXPRESSION "(^|\n)ok\n")
 add_test(NAME uq_core_visibility
-    COMMAND sh "${_uq_src}/visibility.sh" $<TARGET_FILE:linkpy_uq_core> $<TARGET_FILE:linkpy_uq_ffitypes>)
+    COMMAND sh "${_uq_src}/visibility.sh" $<TARGET_FILE:linkpy_uq_core> $<TARGET_FILE:linkpy_uq_ffitypes>
+               $<TARGET_FILE:linkpy_uq_conv_py>)
 set_tests_properties(uq_core_visibility PROPERTIES PASS_REGULAR_EXPRESSION "^ok\n$")
+# The Python runtime: the C ABI, and the static CPython's API it embeds,
+# which the interpreter's extension modules bind to.
+add_test(NAME uq_py_visibility
+    COMMAND sh "${_uq_src}/visibility.sh" -a "^(_?Py|PY_)" $<TARGET_FILE:linkpy_uq_py>)
+set_tests_properties(uq_py_visibility PROPERTIES PASS_REGULAR_EXPRESSION "^ok\n$")

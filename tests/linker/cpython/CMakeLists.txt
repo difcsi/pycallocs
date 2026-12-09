@@ -3,13 +3,13 @@
 # defined in ../tests.cmake) with LANG python. Python additionally carries the
 # by-reference and heap-hints tests, which have no Lua analogue (see ../tests.cmake).
 
-add_linkpy_test(simple_divide LANG python PRELINK)
+add_linkpy_test(simple_divide LANG python PRELINK UNIQTYPE)
 # dlopen_divide mirrors simple_divide but resolves divide() at RUNTIME via
 # dlopen("./libinit.so") + dlsym instead of linking libinit.so at load time. The
 # auditor's la_objsearch redirects the dlopen to liblinkstub.so (matched by
 # basename), so the dlsym'd trampoline marshals into Python -- covering the
 # runtime-loading path the same auditor already drives for load-time deps.
-add_linkpy_test(dlopen_divide LANG python DLOPEN PRELINK)
+add_linkpy_test(dlopen_divide LANG python DLOPEN PRELINK UNIQTYPE)
 add_linkpy_test(struct LANG python)
 # struct_arg passes a struct *argument* from C into Python (exercises
 # T_to_PyObject + the reflexive argument marshalling), the mirror of struct.
@@ -304,3 +304,15 @@ add_test(NAME python_linkstub_pch
 set_tests_properties(python_linkstub_pch PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide"
     ENVIRONMENT "${_simple_divide_env}")
+
+# uq_no_preload: without the liballocs preload no stub function has a type, so
+# the uniqtype libinit.so refuses to load, naming the function and the fix.
+if(LINKPY_UNIQTYPE)
+    get_test_property(python_simple_divide_uniqtype ENVIRONMENT _uq_env)
+    list(FILTER _uq_env EXCLUDE REGEX "^LD_PRELOAD=")
+    add_test(NAME python_uq_no_preload COMMAND python_simple_divide_uniqtype_main)
+    set_tests_properties(python_uq_no_preload PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide_uniqtype"
+        ENVIRONMENT "${_uq_env}"
+        PASS_REGULAR_EXPRESSION "no liballocs type for this function; run with LD_PRELOAD=")
+endif()

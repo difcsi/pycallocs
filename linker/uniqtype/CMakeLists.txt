@@ -108,3 +108,29 @@ set_target_properties(linkpy_uq_core PROPERTIES POSITION_INDEPENDENT_CODE ON
 foreach(_v LINKPY_UQ_INCLUDE_DIRS LINKPY_UQ_CFLAGS LINKPY_UQ_ENV CMAKE_C_IMPLICIT_LINK_DIRECTORIES)
     set(${_v} "${${_v}}" PARENT_SCOPE)
 endforeach()
+
+# --- the Python callee ------------------------------------------------------
+# C values <-> Python objects by TypeInfo. No libpython: the runtime links
+# it, and a Python host's binding module uses the host's own.
+add_library(linkpy_uq_conv_py STATIC conv_py.cpp)
+target_include_directories(linkpy_uq_conv_py PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" ${PY_INCLUDES})
+target_link_libraries(linkpy_uq_conv_py PUBLIC linkpy_uq_core)
+set_target_properties(linkpy_uq_conv_py PROPERTIES POSITION_INDEPENDENT_CODE ON
+    CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+
+# The runtime a Python callee's stub library links: linkpy_uq_bind, the VM,
+# the handler every closure calls. Embeds the static CPython, as the
+# linkstub does. pycheck.cpp and its company are the link-time check's.
+add_library(linkpy_uq_py SHARED callee_py.cpp
+    ../cpython/pycpputils.cpp ../cpython/pycheck.cpp ../common/linkcheck.cpp
+    ../common/linkstub_cache.cpp ../common/linkmap.cpp)
+target_include_directories(linkpy_uq_py PRIVATE ../cpython ../common "${PYCALLOCS_COMMON_DIR}"
+    ${PY_INCLUDES})
+target_compile_definitions(linkpy_uq_py PRIVATE LINKPY_PYTHON_EXE="${LINKPY_PYTHON_EXE}")
+target_link_libraries(linkpy_uq_py PRIVATE linkpy_uq_conv_py linkpy_uq_core
+    ${PYTHON_LIB} ${PY_SYSLIBS} "${LINKPY_FFI_LIB}")
+set_target_properties(linkpy_uq_py PROPERTIES
+    CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+# Its own calls to linkpy_uq_* and the core stay inside it, even when another
+# uniqtype runtime (Lua's) is loaded RTLD_GLOBAL and exports the same names.
+target_link_options(linkpy_uq_py PRIVATE "LINKER:-Bsymbolic-functions")

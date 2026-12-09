@@ -51,7 +51,8 @@ struct Function
 };
 
 // liballocs lookup + TypeInfo + admissibility + ffi_cif. "" or the error text.
-// Called again, it frees the ffi_types of the first call.
+// Called again, it frees the ffi_types of the first call, so never after
+// install_closure: the closure's cif points at them.
 std::string resolve(Function &f);
 // What a cross-language call adds: a Pointer param needs cross_byref. "" or
 // the error text, which names the function itself (the auditor's wording).
@@ -63,6 +64,19 @@ using Handler = void (*)(ffi_cif *, void *ret, void **args, void *user);
 bool install_closure(Function &f, Handler h);
 // The directory of the library holding f.fn, "" on failure.
 std::string init_lib_dir(const Function &f);
+
+// Whether the liballocs runtime (the preload) is up, rather than absent or
+// only its dummyweaks.
+bool liballocs_live();
+// A dlopen()ed stub library's constructor runs before liballocs hears of the
+// library (librunt tells it once dlopen returns), so its functions have no
+// type yet. defer leaves fs' slots to the lazy thunks the init file put
+// there, as a PLT does: the first call through any of them runs bind(fs, n),
+// once, under a lock, then goes on to its slot. bind must fill every slot or
+// not return (fail: a call cannot refuse the load). fs must outlive the
+// process's calls. false if out of memory.
+using LazyBind = void (*)(Function *fs, std::size_t n);
+bool defer(Function *fs, std::size_t n, LazyBind bind);
 
 // "linkpy: ERROR: <module>.<name>: <what>" on stderr, then abort().
 [[noreturn]] void fail(const Function &f, const std::string &what);
@@ -89,6 +103,9 @@ LINKPY_UQ_API int linkpy_uq_in_host_call();
 LINKPY_UQ_API void linkpy_uq_set_error(const char *msg);
 // 1 and the message, truncated to n - 1 bytes, if one was pending.
 LINKPY_UQ_API int linkpy_uq_take_error(char *buf, size_t n);
+// Not called from C: a lazy thunk jumps to it with %r11 = its slot, and the
+// argument registers as the caller left them (uqcore.cpp).
+LINKPY_UQ_API void linkpy_uq_lazy();
 }
 
 } // namespace linkpy::uq

@@ -17,6 +17,8 @@
 // Weak, so a runtime loaded without liballocs links and gets no type, as it
 // does from liballocs_dummyweaks.so when the preload is absent.
 extern "C" struct uniqtype *__liballocs_get_alloc_type(void *obj) __attribute__((weak));
+// false in dummyweaks; the preload's comes first when it is loaded.
+extern "C" bool __liballocs_is_initialized __attribute__((weak));
 
 namespace linkpy::uq {
 
@@ -376,6 +378,109 @@ std::string init_lib_dir(const Function &f)
         return "";
     return std::string(real, slash == real ? 1 : slash - real);
 }
+
+bool liballocs_live() { return &__liballocs_is_initialized && __liballocs_is_initialized; }
+
+namespace {
+
+struct Deferred { Function *fs; std::size_t n; LazyBind bind; bool bound; };
+std::mutex deferred_mutex;
+std::vector<Deferred> deferred;
+
+} // namespace
+
+bool defer(Function *fs, std::size_t n, LazyBind bind)
+{
+    std::lock_guard lock(deferred_mutex);
+    try
+    {
+        deferred.push_back({fs, n, bind, false});
+    }
+    catch (const std::bad_alloc &)
+    {
+        return false;
+    }
+    return true;
+}
+
+// linkpy_uq_lazy's: the code to go on to from slot. Every thread's first
+// call through a deferred library's slots waits here for the one bind.
+extern "C" __attribute__((visibility("hidden"))) void *linkpy_uq_lazy_bind(void **slot) noexcept
+{
+    std::lock_guard lock(deferred_mutex);
+    for (Deferred &d : deferred)
+        for (std::size_t i = 0; i < d.n; ++i)
+            if (d.fs[i].slot == slot)
+            {
+                if (!d.bound)
+                {
+                    d.bind(d.fs, d.n);
+                    d.bound = true;
+                }
+                return *slot;
+            }
+    // A slot no library deferred: its thunk ran before linkpy_uq_bind did.
+    std::fprintf(stderr, "linkpy: ERROR: a stub function was called before its library was bound "
+                 "(from another library's constructor?)\n");
+    std::abort();
+}
+
+// The lazy thunks' target. The caller's argument registers are saved around
+// the bind and restored for the jump, so the closure sees the call as made;
+// arguments on the stack are not touched. Entered as a function (the return
+// address on top), so the stack is 16-byte aligned after the push of %rbp.
+asm(R"(
+    .pushsection .text
+    .globl linkpy_uq_lazy
+    .type linkpy_uq_lazy, @function
+linkpy_uq_lazy:
+    .cfi_startproc
+    push %rbp
+    .cfi_def_cfa_offset 16
+    .cfi_offset %rbp, -16
+    mov %rsp, %rbp
+    .cfi_def_cfa_register %rbp
+    sub $192, %rsp
+    mov %rdi, 0(%rsp)
+    mov %rsi, 8(%rsp)
+    mov %rdx, 16(%rsp)
+    mov %rcx, 24(%rsp)
+    mov %r8, 32(%rsp)
+    mov %r9, 40(%rsp)
+    mov %rax, 48(%rsp)
+    movaps %xmm0, 64(%rsp)
+    movaps %xmm1, 80(%rsp)
+    movaps %xmm2, 96(%rsp)
+    movaps %xmm3, 112(%rsp)
+    movaps %xmm4, 128(%rsp)
+    movaps %xmm5, 144(%rsp)
+    movaps %xmm6, 160(%rsp)
+    movaps %xmm7, 176(%rsp)
+    mov %r11, %rdi
+    call linkpy_uq_lazy_bind
+    mov %rax, %r11
+    mov 0(%rsp), %rdi
+    mov 8(%rsp), %rsi
+    mov 16(%rsp), %rdx
+    mov 24(%rsp), %rcx
+    mov 32(%rsp), %r8
+    mov 40(%rsp), %r9
+    mov 48(%rsp), %rax
+    movaps 64(%rsp), %xmm0
+    movaps 80(%rsp), %xmm1
+    movaps 96(%rsp), %xmm2
+    movaps 112(%rsp), %xmm3
+    movaps 128(%rsp), %xmm4
+    movaps 144(%rsp), %xmm5
+    movaps 160(%rsp), %xmm6
+    movaps 176(%rsp), %xmm7
+    leave
+    .cfi_def_cfa %rsp, 8
+    jmp *%r11
+    .cfi_endproc
+    .size linkpy_uq_lazy, .-linkpy_uq_lazy
+    .popsection
+)");
 
 void fail(const Function &f, const std::string &what)
 {
