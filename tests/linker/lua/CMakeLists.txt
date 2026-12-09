@@ -185,7 +185,7 @@ if(LINKPY_UNIQTYPE)
         endif()
         get_test_property(lua_${_fixture}_uniqtype ENVIRONMENT _fixture_env)
         add_test(NAME ${_t}
-            COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_missing_function_uq.sh" ${_mode}
+            COMMAND sh "${LINKPY_TESTS_DIR}/uniqtype/check_missing_function_uq.sh" lua ${_mode}
                     $<TARGET_FILE:lua_${_fixture}_uniqtype_main>)
         set_tests_properties(${_t} PROPERTIES
             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${_fixture}_uniqtype"
