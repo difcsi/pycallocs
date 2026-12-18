@@ -18,6 +18,8 @@ int main(void)
     ok &= expect("rebind", value(), 2);
     replace();
     ok &= expect("replace", value(), 3);
+    subclass();
+    ok &= expect("subclass", value(), 4);
     printf("rebind ok=%d\n", ok);
     return ok ? 0 : 1;
 }

@@ -52,9 +52,11 @@ std::string generate(const std::vector<FunLinkEntry> &linkmap, const Options &op
                      const std::string &outpath);
 
 // The text for a link-time check that did not pass, "" when it did. `hint`
-// says where to look when the check could not finish.
+// says where to look when the check could not finish; `refusal` opens the
+// closing line (a uniqtype library is refused at its bind or its call).
 std::string check_failure(const check::CheckReport &report, const std::vector<FunLinkEntry> &linkmap,
-                          Callee callee, const std::string &hint);
+                          Callee callee, const std::string &hint,
+                          const std::string &refusal = "refusing to load libinit.so");
 
 // Run `command` with /bin/sh in `workdir`, without LD_AUDIT, LD_DEBUG and
 // LD_PRELOAD; `quiet` drops its stdout. The exit status, -1 when it could not

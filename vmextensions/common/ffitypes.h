@@ -3,7 +3,8 @@
 
 /* uniqtype -> ffi_type mapping, shared by every VM extension's function
  * proxy. COMPOSITE builds a real elements[] array (required for AMD64 ABI
- * classification) and patches size/alignment for unions.
+ * classification), with an array member as a struct of its elements, and
+ * patches size/alignment for unions.
  *
  * Ownership: results referring to COMPOSITE types are heap-allocated with
  * malloc and must be released with free_ffi_type / free_ffi_type_arr; all

@@ -3,20 +3,20 @@
 # defined in ../tests.cmake) with LANG python. Python additionally carries the
 # by-reference and heap-hints tests, which have no Lua analogue (see ../tests.cmake).
 
-add_linkpy_test(simple_divide LANG python PRELINK)
+add_linkpy_test(simple_divide LANG python PRELINK UNIQTYPE)
 # dlopen_divide mirrors simple_divide but resolves divide() at RUNTIME via
 # dlopen("./libinit.so") + dlsym instead of linking libinit.so at load time. The
 # auditor's la_objsearch redirects the dlopen to liblinkstub.so (matched by
 # basename), so the dlsym'd trampoline marshals into Python -- covering the
 # runtime-loading path the same auditor already drives for load-time deps.
-add_linkpy_test(dlopen_divide LANG python DLOPEN PRELINK)
-add_linkpy_test(struct LANG python)
+add_linkpy_test(dlopen_divide LANG python DLOPEN PRELINK UNIQTYPE)
+add_linkpy_test(struct LANG python UNIQTYPE)
 # struct_arg passes a struct *argument* from C into Python (exercises
 # T_to_PyObject + the reflexive argument marshalling), the mirror of struct.
-add_linkpy_test(struct_arg LANG python PRELINK)
+add_linkpy_test(struct_arg LANG python PRELINK UNIQTYPE)
 # generated_header ships no hand-written .py.h: pyhgen.py derives it from the
 # python type hints (incl. a struct), exercising header generation end to end.
-add_linkpy_test(generated_header LANG python GENERATE_HEADERS)
+add_linkpy_test(generated_header LANG python GENERATE_HEADERS UNIQTYPE)
 
 add_linkpy_typecheck_tests(LANG python)
 
@@ -54,9 +54,10 @@ add_test(NAME python_heap_hints_dwarf COMMAND ${CMAKE_COMMAND}
 # By-reference (ptr_arg) test: bump(struct Point *) -- Python adds 100 to p.x
 # through the proxy; main asserts the write is visible back in C. Needs liballocs,
 # so OFF by default (-DLINKPY_BYREF_TESTS=ON with the liballocs paths to enable).
+# Its uniqtype twin hands the pointer over through conv_py's Pointer case.
 # ---------------------------------------------------------------------------
 if(LINKPY_BYREF_TESTS)
-    add_linkpy_byref_test(ptr_arg)
+    add_linkpy_byref_test(ptr_arg UNIQTYPE)
 else()
     message(STATUS "linkpy: by-reference (ptr_arg) test disabled; "
                    "-DLINKPY_BYREF_TESTS=ON (with liballocs paths) to enable")
@@ -65,22 +66,22 @@ endif()
 # bytes_array: fixed-size char/unsigned char arrays inside by-value structs
 # cross as Python bytes in both directions (embedded NULs survive; the
 # Python -> C copy is zero-filled so C sees a NUL-terminated char[N]).
-add_linkpy_test(bytes_array LANG python PRELINK)
+add_linkpy_test(bytes_array LANG python PRELINK UNIQTYPE)
 # str_field: char* / const char* FIELDS of a by-value struct arrive in Python
 # as str (NULL -> None), the same mapping top-level char* arguments get.
-add_linkpy_test(str_field LANG python)
+add_linkpy_test(str_field LANG python UNIQTYPE)
 
 # Benchmarks, run as ordinary tests (they pass on exit code and print their
 # numbers; see them with `ctest -R python_bench -V`, LINKPY_BENCH_CALLS sets the
 # iteration count). bench_divide is the fixed cost of one trampoline call;
 # bench_structs the by-value structs carrying fixed-capacity arrays in both
 # directions plus a flat struct of strings as an argument.
-add_linkpy_test(bench_divide LANG python)
-add_linkpy_test(bench_structs LANG python)
+add_linkpy_test(bench_divide LANG python UNIQTYPE)
+add_linkpy_test(bench_structs LANG python UNIQTYPE)
 
 # padded: a by-value result with padding between its members arrives with its
 # padding zero -- the C caller compares, hashes or writes the struct whole.
-add_linkpy_test(padded LANG python)
+add_linkpy_test(padded LANG python UNIQTYPE)
 
 # marshaller_refs: the marshaller driven directly by a C++ host that catches
 # its exceptions and keeps calling; a failed call (the function raises, an
@@ -113,7 +114,7 @@ target_compile_definitions(python_call_native_direct PRIVATE NO_TRANSITION)
 # rebind: each call sees the module as it is at that moment -- a function
 # rebound in the module's namespace (what importlib.reload does) and a module
 # object replaced in sys.modules -- so the callable may not be kept across calls.
-add_linkpy_test(rebind LANG python)
+add_linkpy_test(rebind LANG python UNIQTYPE)
 
 # The auditor and the linkstub stay quiet unless debugging is requested: a
 # long-running host (a web server) cannot afford a line printed per call.
@@ -122,7 +123,7 @@ set_tests_properties(python_simple_divide PROPERTIES
 
 # gil_release: a Python thread started in one trampoline call keeps running
 # while C works between calls, i.e. the linkstub parks the GIL when idle.
-add_linkpy_test(gil_release LANG python)
+add_linkpy_test(gil_release LANG python UNIQTYPE)
 
 # linkstub_cache: the compiled linkstub is cached by content hash, so a second
 # process loading the same init library never invokes the compiler.
@@ -183,7 +184,7 @@ add_linkpy_test(environ_moved LANG python DLOPEN)
 # env_after_load: the host sets PYTHONPATH only after loading the init
 # library, so the linkstub's interpreter must start at the first call, not
 # at load time (the module is only reachable through that PYTHONPATH).
-add_linkpy_test(env_after_load LANG python DLOPEN)
+add_linkpy_test(env_after_load LANG python DLOPEN UNIQTYPE)
 # Nothing is reachable at load time, so the link-time check is off.
 set_property(TEST python_env_after_load APPEND PROPERTY ENVIRONMENT
     "LATE_MODULE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/env_after_load/elsewhere" "LINKPY_CHECK=0")
@@ -191,7 +192,7 @@ set_property(TEST python_env_after_load APPEND PROPERTY ENVIRONMENT
 # init_lib_dir: the Python module sits next to libinit.so (copied there at
 # configure time), with no PYTHONPATH pointing at it: the init library's
 # directory must be on the module search path.
-add_linkpy_test(init_lib_dir LANG python PRELINK)
+add_linkpy_test(init_lib_dir LANG python PRELINK UNIQTYPE)
 file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/init_lib_dir/beside/beside.py"
      DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/init_lib_dir")
 file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/init_lib_dir/beside/beside.py"
@@ -205,7 +206,7 @@ add_test(NAME python_prelink_moved
 
 # no_signal_handlers: the embedded interpreter leaves the host's signal
 # dispositions alone (Py_InitializeEx(0)).
-add_linkpy_test(no_signal_handlers LANG python)
+add_linkpy_test(no_signal_handlers LANG python UNIQTYPE)
 
 # linkstub_cache_untrusted: a cache entry writable by others is not loaded.
 # linkstub_cache_nohome: without LINKPY_CACHE_DIR and HOME the cache still
@@ -221,11 +222,11 @@ set_tests_properties(python_linkstub_cache_untrusted python_linkstub_cache_nohom
     ENVIRONMENT "${_simple_divide_env}")
 
 # concurrent_first_call: eight threads make their first call together.
-add_linkpy_test(concurrent_first_call LANG python)
+add_linkpy_test(concurrent_first_call LANG python UNIQTYPE)
 
 # no_src_dir: run from a directory without src/; the module sits beside the
 # init library; the relative "src" entry must not be on sys.path.
-add_linkpy_test(no_src_dir LANG python)
+add_linkpy_test(no_src_dir LANG python UNIQTYPE)
 file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/no_src_dir/beside/nosrc.py"
      DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/no_src_dir")
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/no_src_dir/elsewhere")
@@ -304,3 +305,86 @@ add_test(NAME python_linkstub_pch
 set_tests_properties(python_linkstub_pch PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide"
     ENVIRONMENT "${_simple_divide_env}")
+
+# uq_no_preload: without the liballocs preload no stub function has a type, so
+# the uniqtype libinit.so refuses to load, naming the function and the fix.
+if(LINKPY_UNIQTYPE)
+    get_test_property(python_simple_divide_uniqtype ENVIRONMENT _uq_env)
+    list(FILTER _uq_env EXCLUDE REGEX "^LD_PRELOAD=")
+    add_test(NAME python_uq_no_preload
+        COMMAND sh "${LINKPY_TESTS_DIR}/uniqtype/check_refused.sh"
+                "^linkpy: ERROR: [a-z]+\\.[a-z]+: no liballocs type for this function; run with LD_PRELOAD="
+                $<TARGET_FILE:python_simple_divide_uniqtype_main>)
+    set_tests_properties(python_uq_no_preload PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide_uniqtype"
+        ENVIRONMENT "${_uq_env}")
+
+    # uq_missing_function: the link-time check refuses a start-up library
+    # whose function is missing; a dlopen()ed one's refusal is the loader's
+    # (linkpy_uq_bind_pending), so a call into it aborts with the same report.
+    # _lazy: the dlopen()ed one through the lazy fallback, whose first call
+    # refuses the call into it.
+    foreach(_mode refused first_call lazy)
+        set(_fixture dlopen_divide)
+        if(_mode STREQUAL refused)
+            set(_t python_uq_missing_function)
+            set(_fixture simple_divide)
+        elseif(_mode STREQUAL first_call)
+            set(_t python_uq_missing_function_dlopen)
+        else()
+            set(_t python_uq_missing_function_lazy)
+        endif()
+        get_test_property(python_${_fixture}_uniqtype ENVIRONMENT _fixture_env)
+        if(_mode STREQUAL lazy)
+            list(APPEND _fixture_env LINKPY_UQ_FORCE_LAZY=1)
+        endif()
+        add_test(NAME ${_t}
+            COMMAND sh "${LINKPY_TESTS_DIR}/uniqtype/check_missing_function_uq.sh" py ${_mode}
+                    $<TARGET_FILE:python_${_fixture}_uniqtype_main>)
+        set_tests_properties(${_t} PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${_fixture}_uniqtype"
+            ENVIRONMENT "${_fixture_env}")
+    endforeach()
+
+    # simple_divide_uniqtype_audited: the uniqtype twin run under the auditor
+    # too, with the plain test's environment: the auditor leaves a uniqtype
+    # libinit.so to load as itself, so it compiles nothing into a fresh cache.
+    get_test_property(python_simple_divide_uniqtype ENVIRONMENT _uq_audited_env)
+    list(FILTER _uq_audited_env EXCLUDE REGEX "^LINKPY_CACHE_DIR=")
+    set(_audit_env "${_simple_divide_env}")
+    list(FILTER _audit_env EXCLUDE REGEX "^LINKPY_CACHE_DIR=")
+    add_test(NAME python_simple_divide_uniqtype_audited
+        COMMAND ${CMAKE_COMMAND} -DMAIN=$<TARGET_FILE:python_simple_divide_uniqtype_main>
+                "-DCACHE=${CMAKE_CURRENT_BINARY_DIR}/simple_divide_uniqtype/audited-cache"
+                "-DEXPECT=Result: 2" -P "${LINKPY_TESTS_DIR}/uniqtype/check_audited.cmake")
+    set_tests_properties(python_simple_divide_uniqtype_audited PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/simple_divide_uniqtype"
+        ENVIRONMENT "${_uq_audited_env};${_audit_env}")
+
+    # uq_audit_cache_cwd: the auditor's answer for ./libinit.so in the twin's
+    # directory is not reused for the plain test's, after a chdir.
+    add_executable(python_uq_audit_cache_cwd "${LINKPY_TESTS_DIR}/uniqtype/audit_cache_cwd/main.c")
+    target_link_libraries(python_uq_audit_cache_cwd PRIVATE ${CMAKE_DL_LIBS})
+    add_dependencies(python_uq_audit_cache_cwd python_simple_divide_uniqtype_init python_simple_divide_init)
+    set(_no_audit_env "${_simple_divide_env}")
+    list(FILTER _no_audit_env EXCLUDE REGEX "^LD_AUDIT=")
+    add_test(NAME python_uq_audit_cache_cwd
+        COMMAND python_uq_audit_cache_cwd $<TARGET_FILE:audit>
+                "${CMAKE_CURRENT_BINARY_DIR}/simple_divide_uniqtype" "${CMAKE_CURRENT_BINARY_DIR}/simple_divide")
+    set_tests_properties(python_uq_audit_cache_cwd PROPERTIES ENVIRONMENT "${_no_audit_env}")
+
+    # The twins' share of their plain tests' set-up above.
+    set_property(TEST python_env_after_load_uniqtype APPEND PROPERTY ENVIRONMENT
+        "LATE_MODULE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/env_after_load/elsewhere" "LINKPY_CHECK=0")
+    # Its dlopen("libinit.so") is the auditor's to redirect in the plain test.
+    # Not main's rpath: liballocs' dlopen wrapper is the caller the loader sees.
+    set_property(TEST python_env_after_load_uniqtype APPEND PROPERTY ENVIRONMENT_MODIFICATION
+        "LD_LIBRARY_PATH=path_list_append:${CMAKE_CURRENT_BINARY_DIR}/env_after_load_uniqtype")
+    file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/init_lib_dir/beside/beside.py"
+         DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/init_lib_dir_uniqtype")
+    file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/no_src_dir/beside/nosrc.py"
+         DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/no_src_dir_uniqtype")
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/no_src_dir_uniqtype/elsewhere")
+    set_tests_properties(python_no_src_dir_uniqtype PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/no_src_dir_uniqtype/elsewhere")
+endif()

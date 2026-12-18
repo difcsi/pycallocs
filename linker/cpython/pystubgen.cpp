@@ -7,6 +7,8 @@
 #include <cctype>
 #include <format>
 #include <set>
+#include <algorithm>
+#include <stdexcept>
 #include "linkmap.hpp"
 // #define DEBUG
 // #define MOD_PREFIX
@@ -98,6 +100,80 @@ void gen_stubs(const std::string &filepath, const std::string &header, std::vect
 )",
                            sig.return_type, name, sig.params_decl());
     }
+}
+
+// Uniqtype mode: one naked function per declaration whose whole body jumps
+// through its slot, which the callee runtime fills with a libffi closure.
+// Naked, as a C tail call would copy a by-value struct passed on the stack
+// and call. first is the declaration's slot index, global across modules.
+// The definitions carry the DWARF allocscc turns into each one's uniqtype,
+// so an empty parameter list is written (void): () is unprototyped.
+// optimize("O1"): at -O0, GCC copies the hidden pointer of a struct
+// returned in memory into %rdx before the asm, even in a naked function,
+// clobbering a parameter passed there.
+void gen_uq_stubs(const std::string &filepath, const std::string &header,
+                  const std::vector<FunLinkEntry> &signatures, std::size_t first)
+{
+    std::ofstream out(filepath);
+    out << std::format("#include \"{}\"\n#include \"uqstub.h\"\n", header);
+    for (std::size_t i = 0; i < signatures.size(); ++i)
+    {
+        const FunLinkEntry &sig = signatures[i];
+        std::string params = sig.params_decl();
+        out << std::format(R"c(__attribute__((naked, optimize("O1"))) {} {}({})
+{{
+    __asm__ volatile("jmp *__linkpy_uq_slots+{}(%rip)");
+}}
+)c",
+                           sig.return_type, sig.name, params.empty() ? "void" : params, 8 * (first + i));
+    }
+    if (!out)
+        throw std::runtime_error("cannot write " + filepath);
+}
+
+// The slots, the descriptors linkpy_uq_bind types and fills them from, and
+// the constructor handing them over. The slots are hidden: the stubs reach
+// them PC-relative, with no GOT load in the jump. Each starts at a lazy
+// thunk, which tells linkpy_uq_lazy its slot: a dlopen()ed library is bound
+// at its first call (uqcore.hpp's defer).
+void gen_uq_init(const std::string &filepath, const std::vector<std::string> &headers,
+                 const std::vector<FunLinkEntry> &fns)
+{
+    std::ofstream out(filepath);
+    for (const auto &h : headers)
+        out << std::format("#include \"{}\"\n", h);
+    out << "#include \"uqstub.h\"\n\n";
+    std::string lazies;
+    for (std::size_t i = 0; i < fns.size(); ++i)
+    {
+        out << std::format(R"c(__attribute__((naked)) static void linkpy_uq_lazy_{}(void)
+{{
+    __asm__ volatile("lea __linkpy_uq_slots+{}(%rip), %r11\n\tjmp *linkpy_uq_lazy@GOTPCREL(%rip)");
+}}
+)c",
+                           i, 8 * i);
+        lazies += std::format("{}(void *) linkpy_uq_lazy_{}", i ? ", " : "", i);
+    }
+    out << std::format(R"(
+__attribute__((visibility("hidden"))) void *__linkpy_uq_slots[{}] = {{{}}};
+const int linkpy_uniqtype_mode = 1;
+
+static const struct linkpy_uq_fn fns[] = {{
+)",
+                       std::max<std::size_t>(fns.size(), 1), lazies);
+    for (std::size_t i = 0; i < fns.size(); ++i)
+        out << std::format("    {{\"{}\", \"{}\", (void *) {}, &__linkpy_uq_slots[{}]}},\n",
+                           fns[i].name, fns[i].module_name, fns[i].name, i);
+    out << std::format(R"(}};
+
+__attribute__((constructor)) static void linkpy_uq_init(void)
+{{
+    linkpy_uq_bind(fns, {});
+}}
+)",
+                       fns.size());
+    if (!out)
+        throw std::runtime_error("cannot write " + filepath);
 }
 
 const std::string get_function_name(const std::string &signature, const std::string &module_name)
@@ -202,9 +278,13 @@ std::vector<FunLinkEntry> gen_lmap(const std::string &module, const std::vector<
 
 void print_help()
 {
-    std::cout << "Usage: pystubgen [include_path] [gen_path]" << std::endl;
+    std::cout << "Usage: pystubgen [--uniqtype] [include_path] [gen_path]" << std::endl;
     std::cout << "  include_path: Path to the directory containing .py.h files (default: ./include/)" << std::endl;
     std::cout << "  gen_path: Path to the directory where generated files will be saved (default: ./gen/)" << std::endl;
+    std::cout << "  --uniqtype: write the uniqtype mode's stubs: each <mod>.<lang>.c defines its" << std::endl;
+    std::cout << "    functions as jumps through slots, and <gen_path>/linkpy_uq_init.c holds the" << std::endl;
+    std::cout << "    slots and hands them to the callee runtime (linkpy_uq_bind) at load. Build" << std::endl;
+    std::cout << "    them with allocscc, so that liballocs knows each function's type." << std::endl;
     std::cout << "  -h, --help: Show this help message and exit" << std::endl;
     std::cout << std::endl;
     std::cout << "Always writes <gen_path>/heap_hints.txt: the functions whose pointer arguments" << std::endl;
@@ -219,6 +299,7 @@ int main(int argc, char *argv[])
 
     // Positional args (include_path, gen_path).
     std::vector<std::string> positionals;
+    bool uniqtype = false;
     for (int i = 1; i < argc; ++i)
     {
         std::string arg = argv[i];
@@ -226,6 +307,10 @@ int main(int argc, char *argv[])
         {
             print_help();
             return 0;
+        }
+        else if (arg == "--uniqtype")
+        {
+            uniqtype = true;
         }
         else
         {
@@ -249,6 +334,9 @@ int main(int argc, char *argv[])
         // Functions whose pointer arguments escape into Python; collected across
         // all modules and de-duplicated. Written to heap_hints.txt below.
         std::set<std::string> heap_hints;
+        // Uniqtype mode: every module's functions, in slot order, and its headers.
+        std::vector<FunLinkEntry> uq_fns;
+        std::vector<std::string> uq_headers;
         for (const auto &entry : fs::recursive_directory_iterator(includePath))
         {
             if (entry.is_regular_file())
@@ -260,7 +348,15 @@ int main(int argc, char *argv[])
                     auto modlmap = gen_lmap(module, extractSignatures(entry.path().string()));
                     // Strip the trailing ".h" and append ".c": <mod>.py.h -> <mod>.py.c,
                     // <mod>.lua.h -> <mod>.lua.c.
-                    gen_stubs(genPath + filename.substr(0, filename.size() - 2) + ".c", filename, modlmap);
+                    const std::string out = genPath + filename.substr(0, filename.size() - 2) + ".c";
+                    if (uniqtype)
+                    {
+                        gen_uq_stubs(out, filename, modlmap, uq_fns.size());
+                        uq_fns.insert(uq_fns.end(), modlmap.begin(), modlmap.end());
+                        uq_headers.push_back(filename);
+                    }
+                    else
+                        gen_stubs(out, filename, modlmap);
                     auto escaping = escaping_functions(modlmap);
                     heap_hints.insert(escaping.begin(), escaping.end());
 
@@ -283,6 +379,9 @@ int main(int argc, char *argv[])
                 }
             }
         }
+
+        if (uniqtype)
+            gen_uq_init(genPath + "linkpy_uq_init.c", uq_headers, uq_fns);
 
         // Yukon heap-promotion hints: the functions whose pointer arguments
         // escape into Python (so an address-taken stack object flowing into one

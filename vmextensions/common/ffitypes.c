@@ -26,6 +26,36 @@ void free_ffi_type_arr(ffi_type **arr)
     free(arr);
 }
 
+/* A struct member's ffi_type. An array of known length is a struct of its
+ * elements, libffi's way of describing an array: as a pointer it puts a
+ * struct { float v[2]; } in an integer register instead of an SSE one. */
+static ffi_type *ffi_type_for_member(const struct uniqtype *type)
+{
+    if (UNIQTYPE_KIND(type) != ARRAY) return ffi_type_for_uniqtype(type);
+    int n = UNIQTYPE_ARRAY_LENGTH(type);
+    if (n <= 0 || (unsigned) n == UNIQTYPE_ARRAY_LENGTH_UNBOUNDED)
+        return ffi_type_for_uniqtype(type);
+
+    /* One ffi_type per element, so a composite element is freed once. */
+    const struct uniqtype *elem = UNIQTYPE_ARRAY_ELEMENT_TYPE(type);
+    ffi_type **elems = malloc((1 + n) * sizeof(ffi_type *));
+    for (int i = 0; i < n; ++i)
+    {
+        elems[i] = ffi_type_for_member(elem);
+        if (!elems[i])
+        {
+            free_ffi_type_arr(elems);
+            return NULL;
+        }
+    }
+    elems[n] = NULL;
+
+    /* Size and alignment are filled in by the enclosing struct's prep. */
+    ffi_type *arr = malloc(sizeof(ffi_type));
+    *arr = (ffi_type){ .type = FFI_TYPE_STRUCT, .elements = elems };
+    return arr;
+}
+
 ffi_type *ffi_type_for_uniqtype(const struct uniqtype *type)
 {
     switch (UNIQTYPE_KIND(type))
@@ -98,7 +128,7 @@ ffi_type *ffi_type_for_uniqtype(const struct uniqtype *type)
             ffi_type **field_ffi_types = malloc((1 + nb_fields) * sizeof(ffi_type *));
             for (int i = 0; i < nb_fields; ++i)
             {
-                field_ffi_types[i] = ffi_type_for_uniqtype(type->related[i].un.t.ptr);
+                field_ffi_types[i] = ffi_type_for_member(type->related[i].un.t.ptr);
                 if (!field_ffi_types[i])
                 {
                     free_ffi_type_arr(field_ffi_types);

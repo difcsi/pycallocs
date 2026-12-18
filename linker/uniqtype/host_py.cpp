@@ -1,0 +1,212 @@
+#define PY_SSIZE_T_CLEAN
+#include <Python.h>
+#include <pycpputils.hpp>
+#include <algorithm>
+#include <cstdio>
+#include <memory>
+#include <new>
+#include <string>
+#include <vector>
+#include "conv_py.hpp"
+#include "uqcore.hpp"
+#include "uqhost.hpp"
+
+// _linkpy_uq: the uniqtype mode's Python host module. linkpy.load hands it a
+// uniqtype-mode stub library, and it makes one module in sys.modules per
+// foreign module there, each function a callable that converts by the
+// function's liballocs type and ffi_calls the stub, whose closure is the
+// callee runtime's (uqhost.hpp opens and binds the library). No libpython:
+// the host interpreter's API is the one there is, as for any extension.
+
+using namespace linkpy::uq;
+using host::Abi;
+
+namespace {
+
+// One per function, for the process's life, as its Function is. Its
+// callable is a builtin as the JIT bindings' is, with hostgen's doc; its
+// __self__ is the capsule holding this rather than the module, so its
+// __qualname__ is PyCapsule.<name>.
+struct Callable
+{
+    PyMethodDef def;
+    Function *f;
+    const Abi *abi;
+    std::string doc;
+};
+
+constexpr std::size_t align16(std::size_t n) { return (n + 15) & ~std::size_t{15}; }
+
+// One crossing. Under the GIL, which the callee does not need: the call
+// comes on the thread that loaded the library, as in the JIT bindings.
+PyObject *call(PyObject *self, PyObject *const *args, Py_ssize_t nargs)
+{
+    const Callable &c = *static_cast<const Callable *>(PyCapsule_GetPointer(self, nullptr));
+    Function &f = *c.f;
+    const std::size_t n = f.params.size();
+    if (static_cast<std::size_t>(nargs) != n)
+        return PyErr_Format(PyExc_TypeError, "linkpy: %s.%s expects %zu argument(s)", f.module, f.name, n);
+
+    // One block: the return value (libffi writes a whole ffi_arg for a
+    // narrower integer), each argument, then their addresses.
+    const std::size_t ret_size = align16(std::max<std::size_t>(f.ret->size, sizeof(ffi_arg)));
+    std::size_t size = ret_size;
+    for (const TypeInfo *t : f.params)
+        size += align16(t->size);
+    size += n * sizeof(void *);
+    alignas(16) unsigned char small[256];
+    auto *block = size <= sizeof small ? small : static_cast<unsigned char *>(PyMem_Malloc(size));
+    if (!block)
+        return PyErr_NoMemory();
+    void *ret = block;
+    void **argv = reinterpret_cast<void **>(block + size - n * sizeof(void *));
+    unsigned char *p = block + ret_size;
+    PyObject *result = nullptr;
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        argv[i] = p;
+        if (!py::from_py(args[i], *f.params[i], p))
+        {
+            char prefix[512];
+            std::snprintf(prefix, sizeof prefix, "%s.%s: argument %zu: ", f.module, f.name, i + 1);
+            py::prefix_error(prefix);
+            goto out;
+        }
+        p += align16(f.params[i]->size);
+    }
+
+    // The host token: the handler takes it at entry, so an error there is
+    // left for us to raise rather than abort.
+    linkpy::py::call_native([&] {
+        c.abi->host_enter();
+        ffi_call(&f.cif, FFI_FN(f.fn), ret, argv);
+        c.abi->host_leave();
+    });
+    if (char msg[512]; c.abi->take_error(msg, sizeof msg))
+        PyErr_Format(PyExc_RuntimeError, "linkpy: ERROR: %s", msg);
+    else if (f.ret->kind == Kind::Void)
+        result = Py_NewRef(Py_None);
+    else
+        result = py::to_py(*f.ret, ret);
+out:
+    if (block != small)
+        PyMem_Free(block);
+    return result;
+}
+
+PyObject *import_error(const std::string &text)
+{
+    PyErr_SetString(PyExc_ImportError, text.c_str());
+    return nullptr;
+}
+
+// Each module, made and put into sys.modules, or none.
+PyObject *add_modules(const host::Modules &mods, const Abi *abi)
+{
+    PyObject *sys_modules = PyImport_GetModuleDict(); // borrowed
+    for (const auto &[name, fs] : mods)
+        if (int has = PyDict_ContainsString(sys_modules, name.c_str()); has != 0)
+            return has < 0 ? nullptr
+                           : import_error("linkpy: ERROR: sys.modules already has '" + name
+                                          + "'; refusing to overwrite");
+    PyObject *names = PyList_New(0);
+    if (!names)
+        return nullptr;
+    for (const auto &[name, fs] : mods)
+    {
+        PyObject *modname = PyUnicode_FromString(name.c_str());
+        PyObject *mod = modname ? PyModule_NewObject(modname) : nullptr;
+        bool ok = mod && PyList_Append(names, modname) == 0;
+        for (std::size_t i = 0; ok && i < fs.size(); ++i)
+        {
+            Callable *c = nullptr;
+            try
+            {
+                c = new Callable{
+                    {fs[i]->name, reinterpret_cast<PyCFunction>(reinterpret_cast<void (*)()>(call)),
+                     METH_FASTCALL, nullptr},
+                    fs[i], abi, std::string("linkpy cross-language: ") + name + "." + fs[i]->name};
+                c->def.ml_doc = c->doc.c_str();
+            }
+            catch (const std::bad_alloc &)
+            {
+                PyErr_NoMemory();
+            }
+            PyObject *cap = c ? PyCapsule_New(c, nullptr, nullptr) : nullptr;
+            PyObject *fn = cap ? PyCFunction_NewEx(&c->def, cap, modname) : nullptr;
+            ok = fn && PyModule_Add(mod, fs[i]->name, fn) == 0;
+            Py_XDECREF(cap);
+        }
+        ok = ok && PyDict_SetItem(sys_modules, modname, mod) == 0;
+        Py_XDECREF(mod);
+        Py_XDECREF(modname);
+        if (!ok)
+        {
+            // The ones made so far go again: the load failed.
+            PyObject *exc = PyErr_GetRaisedException();
+            for (Py_ssize_t j = 0; j < PyList_GET_SIZE(names); ++j)
+                if (PyDict_DelItem(sys_modules, PyList_GET_ITEM(names, j)) < 0)
+                    PyErr_Clear();
+            PyErr_SetRaisedException(exc);
+            Py_DECREF(names);
+            return nullptr;
+        }
+    }
+    return names;
+}
+
+// register(path): binds the uniqtype-mode stub library at path, makes its
+// modules, and returns their names; None if it is not one, for linkpy.py to
+// load as a linkstub. OSError when it does not load, ImportError when the
+// library or any of its functions is refused, with every line already
+// "linkpy: ...".
+PyObject *register_lib(PyObject *, PyObject *arg)
+{
+    const char *path = PyUnicode_AsUTF8(arg);
+    if (!path)
+        return nullptr;
+    try
+    {
+        auto abi = std::make_unique<Abi>();
+        host::Modules mods;
+        std::string text;
+        switch (host::open(path, "python", "Python", *abi, mods, text))
+        {
+        case host::Opened::NotUniqtype:
+            Py_RETURN_NONE;
+        // As ctypes' load of a linkstub would fail.
+        case host::Opened::NotLoaded:
+            PyErr_SetString(PyExc_OSError, text.c_str());
+            return nullptr;
+        case host::Opened::Refused:
+            return import_error(text);
+        case host::Opened::Library:
+            break;
+        }
+        // For the process's life from here, as the callables that use it.
+        return add_modules(mods, abi.release());
+    }
+    catch (const std::bad_alloc &)
+    {
+        return PyErr_NoMemory();
+    }
+}
+
+PyMethodDef methods[] = {
+    {"register", register_lib, METH_O,
+     "register(path) -> list[str] | None: the modules of the uniqtype-mode stub library at path, "
+     "put into sys.modules; None if the library is not one."},
+    {nullptr, nullptr, 0, nullptr}};
+
+PyModuleDef moddef = {PyModuleDef_HEAD_INIT, "_linkpy_uq",
+                      "LinkPy's uniqtype mode, Python host side.", -1, methods,
+                      nullptr, nullptr, nullptr, nullptr};
+
+} // namespace
+
+PyMODINIT_FUNC PyInit__linkpy_uq()
+{
+    // The TypeInfos are the callee runtime's, whose lang is its own.
+    py::state = &TypeInfo::host;
+    return PyModule_Create(&moddef);
+}
