@@ -61,11 +61,14 @@ void Proxy_AddRefTo(ProxyObject *target_proxy, const void **from)
 // These callbacks only ever see raw (non-handle) objects: Python's interest in
 // a handle-backed object is an Alaska handle refcount (Proxy_Register_To_Dict),
 // not a liballocs lifetime policy, so liballocs never tracks handle writes here.
+// Except on an Alaska without a collector, where the policy is on handles too, but
+// holds them for good (ss_hold_handle): there is nothing to track.
 static void proxy_addref(const void *target, const void **from)
 {
     ProxyObject *target_proxy = lookup_proxydict(target);
     // We should only be called if a proxy is registered for target.
     // liballocs' GC callbacks operate in raw (translated) address space,
+    if (!target_proxy && ss_is_alaska_allocator(alloc_get_allocator((void *) target))) return;
     assert(target_proxy);
     assert(target_proxy->p_ptr == target);
 
@@ -164,10 +167,10 @@ void Proxy_Register_To_Dict(ProxyObject *proxy)
     // extension is never compiled with the Alaska transform. A raw object
     // (e.g. malloc'd by pycallocs itself, or any object when running without
     // Alaska) falls back to the liballocs lifetime policy. ss_is_handle() and
-    // ss_inc_refcount() compile to no-ops without SS_HAVE_ALASKA, so only the
+    // ss_hold_handle() compile to no-ops without SS_HAVE_ALASKA, so only the
     // policy branch exists there.
     if (ss_is_handle(proxy->p_ptr))
-        ss_inc_refcount(proxy->p_ptr);
+        ss_hold_handle(proxy->p_ptr, proxy_gc_policy_id);
     else
         __liballocs_attach_lifetime_policy(proxy_gc_policy_id, ss_translate(proxy->p_ptr));
     // Start tracking the object with the cycle GC
@@ -311,7 +314,7 @@ ProxyObject *Proxy_GetOrCreateBase(void *addr)
     void *raw = ss_translate(addr);
     err = __liballocs_get_alloc_info(raw, &allocator, &alloc_start, &alloc_size,
             &alloc_type, NULL);
-    if (err || !ALLOCATOR_HANDLE_LIFETIME_INSERT(allocator) || !alloc_type)
+    if (err || !SS_ALLOCATOR_HAS_LIFETIMES(allocator) || !alloc_type)
     {
         return NULL;
     }
