@@ -103,8 +103,7 @@ int *make_mover(void)
                 > (unsigned long) alaska_translate(arrs[keep]))
             keep = i;
     }
-    // A real free: plain hfree() is liballocs' "detach the manual policy",
-    // which leaves the object to a GC that the anchorage-only build lacks.
+    // A real free now: hfree() leaves an object still counted to the collector.
     for (int i = 0; i < NB_MOVERS; i++)
         if (i != keep) alaska_hfree_now(arrs[i]);
     return arrs[keep];

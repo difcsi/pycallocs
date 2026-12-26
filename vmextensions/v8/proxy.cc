@@ -173,7 +173,7 @@ void Proxy_Register(v8::Local<v8::Object> obj)
     if (!p || !p->p_ptr) return;
     g_cache[addr_key(p->p_ptr)] = p;
     if (ss_is_handle(p->p_ptr))
-        ss_inc_refcount(p->p_ptr);
+        ss_hold_handle(p->p_ptr, g_policy_id);
     else
         __liballocs_attach_lifetime_policy(g_policy_id, ss_translate(p->p_ptr));
     p->pr_registered = true;
@@ -190,7 +190,7 @@ v8::MaybeLocal<v8::Object> Proxy_GetOrCreateBase(void *addr)
     void *raw = ss_translate(addr);
     struct liballocs_err *err = __liballocs_get_alloc_info(raw, &allocator,
             &alloc_start, nullptr, &alloc_type, nullptr);
-    if (err || !allocator || !ALLOCATOR_HANDLE_LIFETIME_INSERT(allocator) || !alloc_type)
+    if (err || !SS_ALLOCATOR_HAS_LIFETIMES(allocator) || !alloc_type)
         return v8::MaybeLocal<v8::Object>();
 
     void *base = (char *)addr - ((char *)raw - (char *)alloc_start);

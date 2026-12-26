@@ -103,10 +103,14 @@ if(BUILD_ALASKA AND USE_ALASKA)
     #   PATH               exposes the bundled clang-16 and gclang to the sub-build.
     #   LLVM_RESOURCE_DIR  mirrors alaska's build.sh: clang needs its resource dir
     #                      on hand for some steps.
-    #   ALASKA_LIBALLOCS_INSERT_RESERVE = sizeof(struct insert) (8). Reserves a
-    #       trailing liballocs insert in every sized Alaska object so handle objects
-    #       carry a per-object lifetime-policy mask (manual + GC). Must match the
-    #       _Static_assert in contrib/liballocs/src/allocators/alaska.c.
+    #   ALASKA_ENABLE_LIBALLOCS builds libalaska's own liballocs allocator
+    #       (runtime/rt/liballocs_allocator.c), against the liballocs built here
+    #       (ALASKA_LIBALLOCS_PREFIX) and not the one Alaska pins: it answers
+    #       liballocs' queries about Alaska's objects and keeps their lifetime
+    #       policies. An Alaska without the option (its dev line) ignores both.
+    #   ALASKA_LIBALLOCS_INSERT_RESERVE = sizeof(struct insert) (8). Reserves the
+    #       trailing liballocs insert (type and lifetime-policy mask) in every
+    #       Alaska object. The option implies it; Alaska's dev line needs it said.
     #   The preset's own values are forced on the command line: a preset's
     #       cacheVariables only seed a FRESH cache and are silently ignored when
     #       build/<preset>/CMakeCache.txt already exists, whereas a -D entry is
@@ -172,6 +176,8 @@ fi
 
 \"${CMAKE_COMMAND}\" --preset ${_ALASKA_PRESET} -S \"${ALASKA_DIR}\" -B \"$bindir\" \\
     \"-DLLVM_DIR=${_ALASKA_LLVM}/lib/cmake/llvm\" \\
+    -DALASKA_ENABLE_LIBALLOCS=ON \\
+    \"-DALASKA_LIBALLOCS_PREFIX=${LIBALLOCS_DIR}\" \\
     -DALASKA_LIBALLOCS_INSERT_RESERVE=8 \\
     \"-DCMAKE_INSTALL_PREFIX=${_ALASKA_INSTALL}\" \\
     -DALASKA_ENABLE_TESTING=OFF
@@ -267,5 +273,10 @@ make -j${LIBALLOCS_BUILD_JOBS}
         VERBATIM
     )
     list(APPEND _RUNTIME_DEP_TARGETS liballocs)
+    # libalaska's liballocs allocator is compiled against liballocs' headers, some
+    # of which its build generates.
+    if(TARGET alaska)
+        add_dependencies(alaska liballocs)
+    endif()
 endif()
 set(_RUNTIME_DEP_TARGETS "${_RUNTIME_DEP_TARGETS}" PARENT_SCOPE)

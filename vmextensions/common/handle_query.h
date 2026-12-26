@@ -68,9 +68,16 @@ extern int  alaska_is_pinned(void *ptr);
  * `anchorage` one is built without ALASKA_ENABLE_REFCOUNT and has neither
  * symbol, and an extension that required them could not be loaded against it.
  * There the two wrappers below do nothing, as they do without Alaska at all;
- * what a count would have kept alive is simply never reclaimed. */
+ * what a count would have kept alive is simply never reclaimed (ss_hold_handle). */
 extern void alaska_inc_refcount(void *ptr) __attribute__((weak));
 extern void alaska_dec_refcount(void *ptr) __attribute__((weak));
+/* Only in a runtime with the collector. */
+extern unsigned long alaska_collect_cycles(void) __attribute__((weak));
+
+/* liballocs' allocator for Alaska's heap, which libalaska defines. Weak, for an
+ * Alaska that has none. */
+struct allocator;
+extern struct allocator __alaska_heap_allocator __attribute__((weak));
 #endif /* SS_HAVE_ALASKA */
 
 /* liballocs query aliases (query.c): __liballocs_get_base /
@@ -181,6 +188,42 @@ SS_ALWAYS_INLINE void ss_dec_refcount(void *handle)
 	(void) handle;
 #endif
 }
+
+/* A proxy's hold on the handle it is the base proxy of; dropped by
+ * ss_dec_refcount. hfree() leaves a counted handle to Alaska's collector. A
+ * runtime without one frees it there and then, whatever its count, unless a
+ * lifetime policy holds it: attach ours, for good, as nothing would tell when C
+ * no longer refers to the object. */
+SS_ALWAYS_INLINE void ss_hold_handle(void *handle, int policy_id)
+{
+	ss_inc_refcount(handle);
+#ifdef SS_HAVE_ALASKA
+	if (!&alaska_collect_cycles)
+		__liballocs_attach_lifetime_policy(policy_id, ss_translate(handle));
+#else
+	(void) policy_id;
+#endif
+}
+
+/* Is it the allocator of Alaska's heap? Never without Alaska. */
+SS_ALWAYS_INLINE _Bool ss_is_alaska_allocator(const struct allocator *a)
+{
+#ifdef SS_HAVE_ALASKA
+	return a && a == &__alaska_heap_allocator;
+#else
+	(void) a;
+	return 0;
+#endif
+}
+
+/* Do this allocator's objects have liballocs lifetime policies? An allocator says
+ * so itself; the liballocs for Alaska's dev line still has a list, in a macro of
+ * this name. For users of liballocs' allocmeta.h. */
+#ifdef ALLOCATOR_HANDLE_LIFETIME_INSERT
+#define SS_ALLOCATOR_HAS_LIFETIMES(a) ((a) && ALLOCATOR_HANDLE_LIFETIME_INSERT(a))
+#else
+#define SS_ALLOCATOR_HAS_LIFETIMES(a) ((a) && (a)->has_lifetime_insert)
+#endif
 
 /* Base address of the allocation containing `ptr`, or NULL if unknown. */
 SS_ALWAYS_INLINE void *ss_alloc_get_base(void *ptr)

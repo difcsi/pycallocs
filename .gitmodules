@@ -5,6 +5,7 @@
 [submodule "contrib/lua"]
 	path = contrib/lua
 	url = git@github.com:difcsi/lua.git
+	branch = liballocs
 [submodule "contrib/v8"]
 	path = contrib/v8
 	url = git@github.com:difcsi/v8.git
@@ -12,7 +13,7 @@
 [submodule "contrib/liballocs"]
 	path = contrib/liballocs
 	url = git@github.com:difcsi/liballocs.git
-	branch = alaska-pageindex-lock
+	branch = lp2-rebased
 [submodule "contrib/alaska"]
 	path = contrib/alaska
 	url = git@github.com:difcsi/alaska.git

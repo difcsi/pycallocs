@@ -234,7 +234,7 @@ void LuaProxy_Register(lua_State *L, int proxy_idx)
      * objects, else the liballocs lifetime policy (whose callbacks maintain
      * SLOT_REFS on tracked pointer writes). */
     if (ss_is_handle(p->p_ptr))
-        ss_inc_refcount(p->p_ptr);
+        ss_hold_handle(p->p_ptr, lp_policy_id);
     else
         __liballocs_attach_lifetime_policy(lp_policy_id, ss_translate(p->p_ptr));
 }
@@ -252,7 +252,7 @@ bool LuaProxy_GetOrCreateBase(lua_State *L, void *addr)
     void *raw = ss_translate(addr);
     struct liballocs_err *err = __liballocs_get_alloc_info(raw, &allocator,
             &alloc_start, NULL, &alloc_type, NULL);
-    if (err || !allocator || !ALLOCATOR_HANDLE_LIFETIME_INSERT(allocator) || !alloc_type)
+    if (err || !SS_ALLOCATOR_HAS_LIFETIMES(allocator) || !alloc_type)
         return false;
 
     /* liballocs answers in raw address space; recover the base addresslike. */

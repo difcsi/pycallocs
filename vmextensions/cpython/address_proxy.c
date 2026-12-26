@@ -257,20 +257,18 @@ static void addrproxy_initlength(AddressProxyObject *self, ForeignTypeObject *ty
     // an object the collector has moved), where __fetch_bounds_internal
     // degenerates to its [obj, obj+1) failure sentinel.
     //
-    // Asked of liballocs' Alaska allocator, not of Alaska. Alaska's size is the
-    // slot's: rounded up to 16 and ending in liballocs' own 8-byte insert, so
-    // an array measured by it has the lifetime-policy mask for its last
-    // elements, and a write through the proxy destroys it. liballocs answers
-    // with the size that was requested when it has it and with the slot less
-    // the insert when it has not; without a type asked for, an untyped object
-    // is not an error.
+    // Asked of liballocs, not of Alaska. Alaska's size is the slot's: rounded
+    // up to 16 and ending in liballocs' own 8-byte insert, so an array measured
+    // by it has the lifetime-policy mask for its last elements, and a write
+    // through the proxy destroys it. liballocs answers with the size that was
+    // requested; without a type asked for, an untyped object is not an error.
     void *ab = NULL;
     unsigned long asz = 0;
     if (info)
     {
         // The query below would succeed too (info's query asked for the type
         // as well, so it did not fail), with info's owner, start and size.
-        if (info->allocator == &__alaska_heap_allocator)
+        if (ss_is_alaska_allocator(info->allocator))
         {
             ab = (void *) info->start;
             asz = info->size;
@@ -282,7 +280,7 @@ static void addrproxy_initlength(AddressProxyObject *self, ForeignTypeObject *ty
         const void *start = NULL;
         unsigned long size = 0;
         if (!__liballocs_get_alloc_info(ptr, &owner, &start, &size, NULL, NULL)
-                && owner == &__alaska_heap_allocator)
+                && ss_is_alaska_allocator(owner))
         {
             ab = (void *) start;
             asz = size;

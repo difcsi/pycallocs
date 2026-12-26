@@ -3,7 +3,7 @@
 Goal: make liballocs answer metadata queries (`alloc_get_base/size/type`) for
 objects allocated by Alaska's `halloc`. The query-side glue is the header-only
 `vmextensions/common/handle_query.h`. The allocator-side support lives in
-liballocs and Alaska. (This note was written for the retired stackscan repo,
+Alaska. (This note was written for the retired stackscan repo,
 where the glue originated; the CTests it cites, e.g. `tests/halloc_type`, live
 there.)
 
@@ -13,12 +13,11 @@ Alaska's `halloc()` returns a **handle**, not a backing address: a non-canonical
 pointer with **bit 63 set** (`(long)p < 0`). The real bytes live elsewhere; the
 compiler inserts a translation at every handle dereference. liballocs, in
 contrast, indexes every allocation by its **real address** in a pageindex /
-bigalloc tree that only spans canonical lower-half addresses. Worse, liballocs
-**deliberately leaves Alaska's heap mmap un-indexed** (its mmap allocator skips
-`libalaska`-made mappings to avoid an init-time re-entrancy loop), so even the
-backing address is unknown to it.
+bigalloc tree that only spans canonical lower-half addresses. And it knows
+nothing of how Alaska lays out its heap: that a backing address is an object's,
+where the object starts, how big it is, of what type.
 
-## The solution: translate-then-index + an Alaska allocator in liballocs
+## The solution: translate-then-index + libalaska's own liballocs allocator
 
 Two cooperating halves:
 
@@ -31,41 +30,43 @@ points the query at the right memory. See `ss_alloc_get_base/size/type` /
 `ss_translate`. liballocs only ever sees raw backing pointers — it never learns
 about handles.
 
-### 2. Index (allocator side) — a handle-agnostic Alaska allocator in liballocs
+### 2. Index (allocator side) — libalaska's liballocs allocator
 
-`contrib/liballocs/src/allocators/alaska.c` adds `__alaska_heap_allocator`, which
-owns Alaska's backing heap and answers `get_info` for backing pointers:
+libalaska built with `ALASKA_ENABLE_LIBALLOCS` (pycallocs' build turns it on)
+defines `__alaska_heap_allocator`, a liballocs allocator, in
+`contrib/alaska/runtime/rt/liballocs_allocator.c`. liballocs has nothing specific
+to Alaska.
 
-- **Lazy region claim.** Since Alaska's heap mmap is un-indexed, the first query
-  for a backing address misses and reaches
-  `__alaska_allocator_notify_unindexed_address` (wired into
-  `__liballocs_notify_unindexed_address`). It claims the containing **2 MiB
-  Alaska page** as a bigalloc owned by `__alaska_heap_allocator`, and the query
-  retries and routes to us. Claiming from liballocs' own query path — not
-  Alaska's runtime — avoids the re-entrancy the mmap allocator guards against; a
-  thread-local guard short-circuits nested entries while we talk to Alaska.
-- **base** comes from Alaska's page table via raw-pointer helpers exported by the
-  runtime (`contrib/alaska/runtime/rt/liballocs_export.cpp`): `alaska_object_base`,
-  `alaska_heap_page_extent` (plus `SizedPage::object_base`).
-- **size** is the caller's **exact requested size**, so heap-array lengths are
-  exact (mirroring the generic-malloc padding mechanism rather than reporting the
-  rounded-up size class). Alaska's `halloc` passes the requested size to the weak
-  hook; `get_info` returns it, falling back to `alaska_object_size` (the size
-  class) only for un-recorded objects.
-- **type** comes from the **recorded allocsite**. allocscc already stashes each
-  halloc call site in liballocs' `__current_allocsite` TLS; Alaska's `halloc`/
-  `hfree` call weak hooks (`__liballocs_notify_alaska_alloc/free`) that bind/
-  unbind the site *and the requested size* to the object in a side table.
-  `get_info` then resolves the site to a `uniqtype` through the ordinary
-  `__liballocs_find_allocsite_entry_at` machinery and the per-binary meta-DSO.
-  The table is keyed by the object's **handle** (found from the backing base
-  with `alaska_handle_for`), not by the base: compaction and `hrealloc` move an
-  object and keep its handle, so the record stays the object's without Alaska
-  telling liballocs of the move. An object without a handle (a huge one, which
-  never moves) is keyed by its base.
+- **Registration.** libalaska registers its heap, and each huge object's mapping,
+  with liballocs as a bigalloc of that allocator.
+- **base** comes from Alaska's page table, **size** is the caller's **exact
+  requested size**, which each object's page keeps, so heap-array lengths are
+  exact.
+- **type** is in the object's 8-byte trailer, a liballocs `struct insert`, written
+  at allocation: allocscc stashes each halloc call site in liballocs'
+  `__current_allocsite` TLS, and libalaska asks liballocs for the site's
+  `uniqtype` the first time it sees the site. The trailer moves with the object in
+  compaction and `hrealloc`.
 
 The allocator is **not cacheable**: Alaska's GC compacts/relocates objects, so a
 cached base/size could go stale.
+
+### Lifetimes
+
+The trailer also has the object's lifetime-policy mask, and the allocator says so
+to liballocs (`has_lifetime_insert`). One bit is Alaska's own: the program, and
+its collector, still have the object. An object is freed once no bit is left:
+
+- `hfree` drops Alaska's bit, unless a refcount still references the object: then
+  the object is the collector's.
+- The collector frees an object only if Alaska's bit is the only one.
+- When a client detaches the last policy, liballocs calls the allocator's `free`.
+
+A proxy holds a handle by its refcount, and anything else by pycallocs' own
+policy. An Alaska runtime without the collector (`alaska-anchorage`,
+`alaska-refcount-anchorage`) frees at `hfree` whatever the count, so there a proxy
+attaches the policy to handles too, and leaves it on: nothing would tell when C no
+longer refers to the object, so it is never freed (`ss_hold_handle`).
 
 ## Current status (`tests/halloc_type`)
 
@@ -75,8 +76,7 @@ liballocs: allocator=alaska base=0x… size=24 type=0x… name=__ARR_point
 RESULT: liballocs answered base/size/type for the halloc'd object
 ```
 
-The query is handled by the **`alaska`** allocator (`__alaska_heap_allocator` in
-`src/allocators/alaska.c`), not the generic-malloc one -- both tests assert this
+The query is handled by the **`alaska`** allocator (`__alaska_heap_allocator`), not the generic-malloc one -- both tests assert this
 via `ss_alloc_get_allocator(h)->name == "alaska"`.
 
 i.e. liballocs reports the base, the exact requested size (24 for a `struct
@@ -103,11 +103,10 @@ duplicate its `__wrap_malloc` stub and fail to compile.
 | Where | What |
 | --- | --- |
 | `vmextensions/common/handle_query.h` | translate-then-index query glue (`ss_alloc_get_base/size/type/allocator`) |
-| `contrib/liballocs/src/allocators/alaska.c` | `__alaska_heap_allocator`: lazy claim, `get_info`, allocsite side table |
-| `contrib/liballocs/src/pageindex.c` | dispatches `notify_unindexed_address` to the Alaska allocator |
-| `contrib/alaska/runtime/rt/liballocs_export.cpp` | raw-pointer helpers (`alaska_object_base/size`, `alaska_heap_page_extent`) |
-| `contrib/alaska/runtime/.../SizedPage,HeapPage` | `object_base(ptr)` for interior backing pointers |
-| `contrib/alaska/runtime/rt/halloc.cpp` | weak `__liballocs_notify_alaska_alloc/free` calls to bind the allocsite |
+| `contrib/alaska/runtime/rt/liballocs_allocator.c` | `__alaska_heap_allocator`: registration, queries, types and lifetime policies |
+| `contrib/alaska/runtime/rt/liballocs_export.cpp` | raw-pointer helpers (`alaska_object_base/size/requested_size`) |
+| `contrib/alaska/runtime/rt/halloc.cpp` | `hfree`, and typing each new object |
+| `contrib/liballocs/src/lifetime_policies.c` | attaching and detaching policies, for any allocator with `has_lifetime_insert` |
 
 ## Toolchain fix made here
 
@@ -123,12 +122,7 @@ path aliasing.
 
 ## Known limitations / follow-ups
 
-- **Huge objects** (Alaska's separate-mmap allocations) are not covered: only the
-  sized heap is page-claimed. `get_info` returns "unindexed" for them.
 - **Localization** moves objects into `LocalityPage`s, which implement neither
   `object_base` nor `mapping_of`: liballocs cannot find such an object at all.
   (Sized-page compaction and `hrealloc` are covered; `tests/py/relocate` checks
   both.)
-- The side table is a fixed-size open-addressing map; on overflow it drops new
-  records (type degrades to NULL and size to the rounded-up size class), it never
-  faults.
