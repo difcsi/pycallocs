@@ -12,7 +12,8 @@
 static int allocs_proxy_from_address(lua_State *L)
 {
     lua_Integer addr = luaL_checkinteger(L, 1);
-    if (!LuaProxy_GetOrCreateBase(L, ss_handle_for((void *)(uintptr_t)addr)))
+    if (!LuaProxy_GetOrCreateTypedBase(L, ss_handle_for((void *)(uintptr_t)addr))
+            || ((LuaProxy *)lua_touserdata(L, -1))->pr_untyped)
         return luaL_error(L,
                 "proxy_from_address: no liballocs proxy type for address %p",
                 (void *)(uintptr_t)addr);

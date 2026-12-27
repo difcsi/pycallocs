@@ -59,14 +59,15 @@ typedef struct LuaProxy {
     bool ap_follows_alloc;
     unsigned long ap_alloc_size;
     /* True iff this proxy is the registered base proxy for p_ptr (it owns the
-     * hold registration took, pr_by_policy, that __gc must release). Kept
-     * here, NOT derived from the identity cache: the cache is weak-valued and
+     * hold registration took, which __gc must release). Kept here, NOT
+     * derived from the identity cache: the cache is weak-valued and
      * Lua clears weak values for finalizable objects BEFORE running __gc, so
      * the cache can never answer this question inside the finalizer. */
     bool pr_registered;
-    /* Whether registration held a handle by the lifetime policy, not by a
-     * count (ss_is_base_handle). Read only while pr_registered. */
-    bool pr_by_policy;
+    /* True iff LuaProxy_GetOrCreateBase made this proxy only to hold an
+     * allocation that liballocs has no type with a proxy for: a byte array,
+     * never handed to user code. Read only while pr_registered. */
+    bool pr_untyped;
 } LuaProxy;
 
 typedef struct LuaForeignType {
@@ -122,13 +123,18 @@ void LuaProxy_CreateMetatable(lua_State *L, LuaForeignType *ft, const luaL_Reg *
 /* Push a fresh unregistered proxy userdata of ft at addr (sets metatable). */
 LuaProxy *LuaProxy_PushNew(lua_State *L, void *addr, LuaForeignType *ft);
 /* Register the proxy at proxy_idx as the base proxy for its address: identity
- * cache entry + liballocs lifetime-policy attach (ss_hold_handle for a handle;
- * a count for a handle at a non-base key). */
+ * cache entry + liballocs lifetime-policy attach (ss_hold_handle for a handle).
+ * Only a proxy at the base of its allocation is registered, where the
+ * allocator has lifetime inserts. */
 void LuaProxy_Register(lua_State *L, int proxy_idx);
 /* Push the registered base proxy for the allocation containing addr, creating
- * (and registering) it if liballocs can type the allocation. Returns false
- * (nothing pushed) when no base proxy can exist (untyped/static memory). */
+ * (and registering) it at the allocation's base if needed. Returns false
+ * (nothing pushed) when no base proxy can exist (memory without lifetime
+ * inserts, e.g. static). */
 bool LuaProxy_GetOrCreateBase(lua_State *L, void *addr);
+/* As LuaProxy_GetOrCreateBase, but makes nothing for memory without a type
+ * with a proxy (it may still push a byte array made before). */
+bool LuaProxy_GetOrCreateTypedBase(lua_State *L, void *addr);
 /* Generic vtable implementations for proxy-kinded types (composite, and later
  * address/array/function). LuaProxy_SetupType wires them into ft. */
 int LuaProxy_GetFrom(lua_State *L, void *data, LuaForeignType *ft);

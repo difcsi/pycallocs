@@ -333,17 +333,19 @@ static int addrproxy_getfrom(lua_State *L, void *data, LuaForeignType *ft)
     }
 
     /* Prefer returning the existing base proxy when that does not break
-     * semantics (void pointee: always; else when type-compatible). */
+     * semantics (void pointee: a typed one; else when type-compatible). */
     if (LuaProxy_GetOrCreateBase(L, ptr))
     {
         LuaProxy *base = (LuaProxy *)lua_touserdata(L, -1);
-        if (at->pointee_type
-                && UNIQTYPE_KIND(at->pointee_type->ft_type) == VOID)
-            return 0;
-        if (base->p_ptr == ptr && at->pointee_type
-                && (base->pr_type->ft_mtname == ft->ft_mtname /* same proxy class */
-                    || LuaProxy_TypeAcceptable(base->pr_type, at->pointee_type)))
-            return 0;
+        if (!base->pr_untyped && at->pointee_type)
+        {
+            if (UNIQTYPE_KIND(at->pointee_type->ft_type) == VOID)
+                return 0;
+            if (base->p_ptr == ptr
+                    && (base->pr_type->ft_mtname == ft->ft_mtname /* same proxy class */
+                        || LuaProxy_TypeAcceptable(base->pr_type, at->pointee_type)))
+                return 0;
+        }
 
         LuaProxy *p = LuaProxy_PushNew(L, ptr, ft);
         lua_insert(L, -2);
