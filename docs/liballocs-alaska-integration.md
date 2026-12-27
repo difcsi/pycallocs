@@ -62,11 +62,12 @@ its collector, still have the object. An object is freed once no bit is left:
 - The collector frees an object only if Alaska's bit is the only one.
 - When a client detaches the last policy, liballocs calls the allocator's `free`.
 
-A proxy holds a handle by its refcount, and anything else by pycallocs' own
-policy. An Alaska runtime without the collector (`alaska-anchorage`,
-`alaska-refcount-anchorage`) frees at `hfree` whatever the count, so there a proxy
-attaches the policy to handles too, and leaves it on: nothing would tell when C no
-longer refers to the object, so it is never freed (`ss_hold_handle`).
+A base proxy holds an Alaska object by pycallocs' own policy, as it holds anything
+else. Its release counts the object across the detach (`ss_release_handle`), so
+one that nobody holds then goes to the collector. An Alaska runtime without the
+collector (`alaska-anchorage`, `alaska-refcount-anchorage`) frees at `hfree`
+whatever the count, so there a proxy leaves the policy on: nothing would tell
+when C no longer refers to the object, so it is never freed (`ss_hold_handle`).
 
 ## Current status (`tests/halloc_type`)
 

@@ -58,11 +58,9 @@ void Proxy_AddRefTo(ProxyObject *target_proxy, const void **from)
 // 1. The allocscc compiles the foreign code with alaska
 // 2. Target is a handle
 
-// These callbacks only ever see raw (non-handle) objects: Python's interest in
-// a handle-backed object is an Alaska handle refcount (Proxy_Register_To_Dict),
-// not a liballocs lifetime policy, so liballocs never tracks handle writes here.
-// Except on an Alaska without a collector, where the policy is on handles too, but
-// holds them for good (ss_hold_handle): there is nothing to track.
+// The policy is on handle-backed objects too (ss_hold_handle), but their proxies
+// are keyed by handle: a raw address of one that a tracked slot is given finds
+// none, and nothing is tracked for it. Alaska's counts keep it for C's slots.
 static void proxy_addref(const void *target, const void **from)
 {
     ProxyObject *target_proxy = lookup_proxydict(target);
@@ -171,14 +169,12 @@ void Proxy_Register_To_Dict(ProxyObject *proxy)
     Py_DECREF(proxy_ptr);
     Py_DECREF(proxy_key);
 
-    // Python's interest in the pointee. A handle-backed object (from
-    // Alaska-transformed code) gets one handle refcount owned by the live
-    // proxy -- Alaska's own barrier cannot count this store, because the
-    // extension is never compiled with the Alaska transform. A raw object
-    // (e.g. malloc'd by pycallocs itself, or any object when running without
-    // Alaska) falls back to the liballocs lifetime policy. ss_is_handle() and
-    // ss_hold_handle() compile to no-ops without SS_HAVE_ALASKA, so only the
-    // policy branch exists there.
+    // Python's interest in the pointee: the liballocs lifetime policy, on a
+    // handle-backed object (from Alaska-transformed code) as on a raw one, with
+    // what more a handle needs (ss_hold_handle). Only the proxy of an
+    // allocation's base is registered, so the policy has one owner.
+    // ss_is_handle() compiles to 0 without SS_HAVE_ALASKA, so only the raw
+    // branch exists there.
     if (ss_is_handle(proxy->p_ptr))
         ss_hold_handle(proxy->p_ptr, proxy_gc_policy_id);
     else
@@ -197,10 +193,9 @@ void Proxy_Unregister_From_Dict(ProxyObject *proxy)
     {
         // Stop tracking the object with the cycle GC
         if (PyType_IS_GC(Py_TYPE(proxy))) PyObject_GC_UnTrack(proxy);
-        // Mirror of Proxy_Register_To_Dict: drop the handle reference we took
-        // there, or detach the liballocs lifetime policy for raw objects.
+        // Mirror of Proxy_Register_To_Dict.
         if (ss_is_handle(proxy->p_ptr))
-            ss_dec_refcount(proxy->p_ptr);
+            ss_release_handle(proxy->p_ptr, proxy_gc_policy_id);
         else
             __liballocs_detach_lifetime_policy(proxy_gc_policy_id, ss_translate(proxy->p_ptr));
         PyDict_DelItem(proxy_dict, proxy_key);
@@ -297,12 +292,12 @@ ProxyObject *Proxy_GetOrCreateBase(void *addr)
     SS_ASSERT_PINNED(addr); // We expect the caller to have pinned the handle, otherwise the proxy may be invalid
 
     // Prevent recursion inside ourself
-    static bool creating_base = false;
+    static bool creating_base = false, finding_owner = false;
     if (creating_base) return NULL;
 
     // A live base proxy this function registered for exactly `addr` is what the
     // query below would lead to, with one exception: it holds the object's
-    // lifetime policy (or Alaska refcount), so the allocation is still the one
+    // lifetime policy, so the allocation is still the one
     // liballocs typed, and `addr` is its base (handle), so the base computation
     // below is the identity.  The exception: after an in-place realloc of a
     // proxied object at an untyped allocation site, the query finds no type and
@@ -370,21 +365,46 @@ ProxyObject *Proxy_GetOrCreateBase(void *addr)
     // Register the base proxy. getfrom need not return a proxy: an ADDRESS-kind
     // allocation holding NULL gives None, which has no ProxyObject fields to
     // read or write, so it is returned as it is.
-    if (PyObject_TypeCheck((PyObject *) proxy, &Proxy_Type))
+    if (!PyObject_TypeCheck((PyObject *) proxy, &Proxy_Type)) return proxy;
+    if (proxy->p_ptr == base_handle)
     {
         Proxy_Register_To_Dict(proxy);
-        // Only a proxy of the allocation itself is the fast path's answer for
-        // base_handle: an ADDRESS-kind allocation's getfrom returns its pointee's.
-        if (proxy->p_ptr == base_handle) proxy->p_query_base = 1;
+        proxy->p_query_base = 1;
+        return proxy;
     }
+    // An ADDRESS-kind allocation's getfrom returns its pointee's proxy, made
+    // while creating_base kept it from the pointee's base proxy. Only that one
+    // holds the pointee: this one keeps it alive, as addrproxy_getfrom's own
+    // do. Without one (none can be made, or the pointee is a cell too), a raw
+    // pointee's proxy holds it by the policy under its own key, and a handle's
+    // keeps the count it took.
+    ProxyObject *owner = NULL;
+    if (!finding_owner)
+    {
+        finding_owner = true;
+        owner = Proxy_GetOrCreateBase(proxy->p_ptr);
+        finding_owner = false;
+    }
+    char *raw_ptr = ss_translate(proxy->p_ptr), *raw_base = ss_alloc_get_base(proxy->p_ptr);
+    void *ptr_base = raw_base ? (char *) proxy->p_ptr - (raw_ptr - raw_base) : NULL;
+    if (owner && owner->p_ptr == ptr_base && lookup_proxydict(ptr_base) == owner)
+    {
+        Proxy_AddRefTo(owner, (const void **) &proxy->p_ptr);
+        if (proxy->p_counted) ss_dec_refcount(proxy->p_ptr);
+        proxy->p_counted = 0;
+    }
+    else if (!ss_is_handle(proxy->p_ptr) && !lookup_proxydict(proxy->p_ptr))
+        Proxy_Register_To_Dict(proxy);
+    Py_XDECREF(owner);
     return proxy;
 }
 
 SS_SCRUBBED_VOID(proxy_dealloc, (ProxyObject *self), (self))
 {
-    // Drop the Alaska reference this proxy took for itself. A registered base
-    // proxy's own is dropped by Proxy_Unregister_From_Dict (below); an inner
-    // proxy took none, its base proxy holds the object.
+    // Drop the Alaska reference this proxy took for itself (an address proxy
+    // with no base proxy to keep alive, a slice). A registered proxy holds by
+    // Proxy_Register_To_Dict's hold, released below; an inner proxy took none,
+    // its base proxy holds the object.
     if (self->p_counted)
         ss_dec_refcount(self->p_ptr);
 

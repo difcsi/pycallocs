@@ -59,7 +59,7 @@ typedef struct LuaProxy {
     bool ap_follows_alloc;
     unsigned long ap_alloc_size;
     /* True iff this proxy is the registered base proxy for p_ptr (it owns a
-     * lifetime-policy attach / handle refcount that __gc must release). Kept
+     * lifetime-policy attach that __gc must release). Kept
      * here, NOT derived from the identity cache: the cache is weak-valued and
      * Lua clears weak values for finalizable objects BEFORE running __gc, so
      * the cache can never answer this question inside the finalizer. */
@@ -119,7 +119,7 @@ void LuaProxy_CreateMetatable(lua_State *L, LuaForeignType *ft, const luaL_Reg *
 /* Push a fresh unregistered proxy userdata of ft at addr (sets metatable). */
 LuaProxy *LuaProxy_PushNew(lua_State *L, void *addr, LuaForeignType *ft);
 /* Register the proxy at proxy_idx as the base proxy for its address: identity
- * cache entry + liballocs lifetime-policy attach (or Alaska handle refcount). */
+ * cache entry + liballocs lifetime-policy attach (ss_hold_handle for a handle). */
 void LuaProxy_Register(lua_State *L, int proxy_idx);
 /* Push the registered base proxy for the allocation containing addr, creating
  * (and registering) it if liballocs can type the allocation. Returns false

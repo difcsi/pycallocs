@@ -132,10 +132,11 @@ static void proxy_weak_second_pass(const v8::WeakCallbackInfo<V8Proxy> &data)
      * lp_delref for its tracked slots (map + Global ops only). */
     if (p->pr_registered && p->p_ptr)
     {
+        int id = cache_has_other(p) ? -1 : g_policy_id;
         if (ss_is_handle(p->p_ptr))
-            ss_dec_refcount(p->p_ptr);
-        else if (!cache_has_other(p))
-            __liballocs_detach_lifetime_policy(g_policy_id, ss_translate(p->p_ptr));
+            ss_release_handle(p->p_ptr, id);
+        else if (id >= 0)
+            __liballocs_detach_lifetime_policy(id, ss_translate(p->p_ptr));
     }
     delete p;
 }
@@ -192,9 +193,11 @@ void Proxy_Register(v8::Local<v8::Object> obj)
     p->pr_registered = true;
 }
 
+static v8::Local<v8::Private> base_anchor_key();
+
 v8::MaybeLocal<v8::Object> Proxy_GetOrCreateBase(void *addr)
 {
-    static bool creating_base = false;
+    static bool creating_base = false, finding_owner = false;
     if (creating_base) return v8::MaybeLocal<v8::Object>();
 
     struct allocator *allocator = nullptr;
@@ -227,7 +230,36 @@ v8::MaybeLocal<v8::Object> Proxy_GetOrCreateBase(void *addr)
     if (!maybe.ToLocal(&v) || !v->IsObject())
         return v8::MaybeLocal<v8::Object>();
     v8::Local<v8::Object> obj = v.As<v8::Object>();
-    Proxy_Register(obj);
+    V8Proxy *p = Proxy_Untyped(obj);
+    if (!p || p->p_ptr == base)
+    {
+        Proxy_Register(obj);
+        return obj;
+    }
+    /* An ADDRESS-kind allocation's getfrom returns its pointee's proxy, made
+     * while creating_base kept it from the pointee's base proxy. Only that one
+     * holds the pointee: anchor it, as addrproxy_getfrom does. Without one
+     * (none can be made, or the pointee is a cell too), it holds the pointee
+     * by the policy under its own key, raw or handle alike: derived proxies
+     * here take no count to fall back on, unlike the Python port's. */
+    if (!finding_owner)
+    {
+        char *raw_ptr = (char *)ss_translate(p->p_ptr);
+        char *raw_base = (char *)ss_alloc_get_base(p->p_ptr);
+        void *ptr_base = raw_base ? (char *)p->p_ptr - (raw_ptr - raw_base) : nullptr;
+        finding_owner = true;
+        v8::Local<v8::Object> owner;
+        bool found = Proxy_GetOrCreateBase(p->p_ptr).ToLocal(&owner);
+        finding_owner = false;
+        V8Proxy *op = found ? Proxy_Untyped(owner) : nullptr;
+        if (op && op->pr_registered && op->p_ptr == ptr_base)
+        {
+            obj->SetPrivate(g_context.Get(g_isolate), base_anchor_key(), owner).Check();
+            return obj;
+        }
+    }
+    if (!g_cache.count(addr_key(p->p_ptr)))
+        Proxy_Register(obj);
     return obj;
 }
 
@@ -397,10 +429,11 @@ void Proxy_ReleaseCallback(const v8::FunctionCallbackInfo<v8::Value> &args)
 
     if (p->pr_registered)
     {
+        int id = cache_has_other(p) ? -1 : g_policy_id;
         if (ss_is_handle(p->p_ptr))
-            ss_dec_refcount(p->p_ptr);
-        else if (!cache_has_other(p))
-            __liballocs_detach_lifetime_policy(g_policy_id, ss_translate(p->p_ptr));
+            ss_release_handle(p->p_ptr, id);
+        else if (id >= 0)
+            __liballocs_detach_lifetime_policy(id, ss_translate(p->p_ptr));
         auto it = g_cache.find(addr_key(p->p_ptr));
         if (it != g_cache.end() && it->second == p) g_cache.erase(it);
         p->pr_registered = false;

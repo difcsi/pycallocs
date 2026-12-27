@@ -155,9 +155,9 @@ static bool cache_has_other(lua_State *L, LuaProxy *p)
     return other;
 }
 
-/* __gc: mirror of registration. A registered base proxy detaches the lifetime
- * policy / handle refcount it owns (freeing the chunk when ours was the last
- * policy), but leaves the policy to a successor (cache_has_other); derived
+/* __gc: mirror of registration. A registered base proxy releases the lifetime
+ * policy it owns (freeing the chunk when ours was the last policy), but leaves
+ * the policy to a successor (cache_has_other); derived
  * proxies have nothing to do (their base is kept alive via
  * uservalue 1). The pr_registered flag decides -- the weak cache cannot, since
  * its value for a finalizable object is cleared before __gc runs. Idempotent;
@@ -169,10 +169,11 @@ int LuaProxy_GC(lua_State *L)
 
     if (p->pr_registered)
     {
+        int id = cache_has_other(L, p) ? -1 : lp_policy_id;
         if (ss_is_handle(p->p_ptr))
-            ss_dec_refcount(p->p_ptr);
-        else if (!cache_has_other(L, p))
-            __liballocs_detach_lifetime_policy(lp_policy_id, ss_translate(p->p_ptr));
+            ss_release_handle(p->p_ptr, id);
+        else if (id >= 0)
+            __liballocs_detach_lifetime_policy(id, ss_translate(p->p_ptr));
         /* The weak cache entry is usually cleared already; remove it only when
          * it still maps to this very proxy (mirrors Proxy_Unregister's guard). */
         push_cache(L);
@@ -248,9 +249,9 @@ void LuaProxy_Register(lua_State *L, int proxy_idx)
     lua_pop(L, 1);
     p->pr_registered = true;
 
-    /* Lua's interest in the pointee: a handle refcount for Alaska-backed
-     * objects, else the liballocs lifetime policy (whose callbacks maintain
-     * SLOT_REFS on tracked pointer writes). */
+    /* Lua's interest in the pointee: the liballocs lifetime policy (whose
+     * callbacks maintain SLOT_REFS on tracked pointer writes), with what more
+     * an Alaska handle needs (ss_hold_handle). */
     if (ss_is_handle(p->p_ptr))
         ss_hold_handle(p->p_ptr, lp_policy_id);
     else
@@ -261,7 +262,7 @@ bool LuaProxy_GetOrCreateBase(lua_State *L, void *addr)
 {
     /* ft_getfrom of the base type re-enters us; break the recursion so it
      * builds a plain unregistered proxy that we then register. */
-    static bool creating_base = false;
+    static bool creating_base = false, finding_owner = false;
     if (creating_base) return false;
 
     struct allocator *allocator = NULL;
@@ -287,7 +288,36 @@ bool LuaProxy_GetOrCreateBase(lua_State *L, void *addr)
     creating_base = false;
     if (r) { lua_pop(L, 1); return false; }
 
-    LuaProxy_Register(L, -1);
+    LuaProxy *p = (LuaProxy *)lua_touserdata(L, -1);
+    if (!p) { lua_pop(L, 1); return false; } /* a NULL pointer cell */
+    if (p->p_ptr == base)
+    {
+        LuaProxy_Register(L, -1);
+        return true;
+    }
+    /* An ADDRESS-kind allocation's getfrom returns its pointee's proxy, made
+     * while creating_base kept it from the pointee's base proxy. Only that one
+     * holds the pointee: anchor it, as addrproxy_getfrom does. Without one
+     * (none can be made, or the pointee is a cell too), it holds the pointee
+     * by the policy under its own key, raw or handle alike: derived proxies
+     * here take no count to fall back on, unlike the Python port's. */
+    if (!finding_owner)
+    {
+        char *raw_ptr = ss_translate(p->p_ptr), *raw_base = ss_alloc_get_base(p->p_ptr);
+        void *ptr_base = raw_base ? (char *)p->p_ptr - (raw_ptr - raw_base) : NULL;
+        finding_owner = true;
+        bool found = LuaProxy_GetOrCreateBase(L, p->p_ptr);
+        finding_owner = false;
+        LuaProxy *o = found ? (LuaProxy *)lua_touserdata(L, -1) : NULL;
+        if (o && o->pr_registered && o->p_ptr == ptr_base)
+        {
+            lua_setiuservalue(L, -2, 1);
+            return true;
+        }
+        if (found) lua_pop(L, 1);
+    }
+    if (cache_get(L, p->p_ptr)) lua_pop(L, 1);
+    else LuaProxy_Register(L, -1);
     return true;
 }
 
@@ -432,10 +462,11 @@ int LuaProxy_Release(lua_State *L)
 
     if (p->pr_registered)
     {
+        int id = cache_has_other(L, p) ? -1 : lp_policy_id;
         if (ss_is_handle(p->p_ptr))
-            ss_dec_refcount(p->p_ptr);
-        else if (!cache_has_other(L, p))
-            __liballocs_detach_lifetime_policy(lp_policy_id, ss_translate(p->p_ptr));
+            ss_release_handle(p->p_ptr, id);
+        else if (id >= 0)
+            __liballocs_detach_lifetime_policy(id, ss_translate(p->p_ptr));
         push_cache(L);
         lua_rawgeti(L, -1, addr_key(p->p_ptr));
         if (lua_rawequal(L, -1, 1))
