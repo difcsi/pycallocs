@@ -1,8 +1,8 @@
 /* Struct/union proxies: port of src/composite_proxy.c. Field access goes
  * through __index/__newindex metamethods dispatching over a per-type field
  * table (the CPython version uses a PyGetSetDef array; the logic is the same:
- * field address = ss_translate(p_ptr) + offset, then the field type's
- * ft_getfrom / ft_storeinto). The offset-0 first-member chain is walked on
+ * field address = p_ptr + offset for ft_getfrom, ss_translate(p_ptr) + offset
+ * for ft_storeinto). The offset-0 first-member chain is walked on
  * lookup miss, giving the same visible behaviour as the Python port's
  * tp_base "struct inheritance". */
 
@@ -82,7 +82,9 @@ static int compositeproxy_index(lua_State *L)
     if (!f->type)
         return luaL_error(L, "field '%s': foreign datatype is not handled", key);
 
-    void *field = (char *)ss_translate(p->p_ptr) + extra_off + f->offset;
+    /* Handle plus offset: a proxy of the field follows the object when it
+     * moves, under its one base proxy. A getfrom that reads it translates it. */
+    void *field = (char *)p->p_ptr + extra_off + f->offset;
     if (f->type->ft_getfrom(L, field, f->type)) return lua_error(L);
     return 1;
 }
@@ -137,7 +139,7 @@ static int compositeproxy_tostring(lua_State *L)
         first = false;
         luaL_addstring(&b, f->name);
         luaL_addstring(&b, ": ");
-        void *field = (char *)ss_translate(p->p_ptr) + f->offset;
+        void *field = (char *)p->p_ptr + f->offset;
         if (f->type->ft_getfrom(L, field, f->type)) return lua_error(L);
         luaL_tolstring(L, -1, NULL); /* value -> its display string (on top) */
         lua_remove(L, -2);           /* drop the raw value: luaL_addvalue allows

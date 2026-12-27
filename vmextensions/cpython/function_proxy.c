@@ -233,6 +233,7 @@ SS_SCRUBBED(PyObject *, funproxy_call, (ProxyObject *self, PyObject *args, PyObj
         if (sizeof(ffi_arg) > retsize) retsize = sizeof(ffi_arg);
         char retval[retsize];
 
+        for (int i = 0 ; i < narg ; ++i) ff_args[i] = ss_translate(ff_args[i]);
         ffi_call(type->ff_cif, self->p_ptr, retval, ff_args);
 
         // libffi widens *integral* return values (ints, enums, pointers) smaller

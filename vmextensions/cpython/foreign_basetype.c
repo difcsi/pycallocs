@@ -9,7 +9,7 @@
 
 static PyObject *bool_getfrom(void *data, ForeignTypeObject *type)
 {
-    bool b = *(uint8_t*) data;
+    bool b = *(uint8_t*) ss_translate(data);
     if (b) Py_RETURN_TRUE;
     else Py_RETURN_FALSE;
 }
@@ -25,7 +25,7 @@ static int bool_storeinto(PyObject *obj, void *dest, ForeignTypeObject *type)
 static PyObject *uint##size##_getfrom(void *data, ForeignTypeObject *type)\
 {\
     unsigned long long u;\
-    u = *(uint##size##_t *) data;\
+    u = *(uint##size##_t *) ss_translate(data);\
     return PyLong_FromUnsignedLongLong(u);\
 }\
 static int uint##size##_storeinto(PyObject *obj, void *dest, ForeignTypeObject *type)\
@@ -52,7 +52,7 @@ DEFINE_UINT_GETSTORE(64)
 static PyObject *int##size##_getfrom(void *data, ForeignTypeObject *type)\
 {\
     long long i;\
-    i = *(int##size##_t *) data;\
+    i = *(int##size##_t *) ss_translate(data);\
     return PyLong_FromLongLong(i);\
 }\
 static int int##size##_storeinto(PyObject *obj, void *dest, ForeignTypeObject *type)\
@@ -124,7 +124,7 @@ static PyObject *char_to_long(PyObject* c)
 #define DEFINE_CHAR_GETSTORE(size) \
 static PyObject *char##size##_getfrom(void *data, ForeignTypeObject *type)\
 {\
-    return PyBytes_FromStringAndSize(data, size/8);\
+    return PyBytes_FromStringAndSize(ss_translate(data), size/8);\
 }\
 static int uchar##size##_storeinto(PyObject *obj, void *dest, ForeignTypeObject *type)\
 {\
@@ -151,7 +151,7 @@ DEFINE_CHAR_GETSTORE(64)
 static PyObject *t##_getfrom(void *data, ForeignTypeObject *type)\
 {\
     double f;\
-    f = *(t *) data;\
+    f = *(t *) ss_translate(data);\
     return PyFloat_FromDouble(f);\
 }\
 static int t##_storeinto(PyObject *obj, void *dest, ForeignTypeObject *type)\
@@ -171,7 +171,7 @@ DEFINE_FLOAT_GETSTORE(long_double)
 static PyObject *t##_getfrom(void *data, ForeignTypeObject *type)\
 {\
     complex double z;\
-    z = *(t *) data;\
+    z = *(t *) ss_translate(data);\
     return PyComplex_FromDoubles(creal(z), cimag(z));\
 }\
 static int t##_storeinto(PyObject *obj, void *dest, ForeignTypeObject *type)\

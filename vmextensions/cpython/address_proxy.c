@@ -37,8 +37,8 @@ SS_SCRUBBED(PyObject *, addrproxy_item, (AddressProxyObject *self, Py_ssize_t in
         PyErr_SetString(PyExc_IndexError, "address proxy index out of range");
         return NULL;
     }
-    // Re-derive the raw backing from the handle at each access (no-op when raw).
-    void *item = ss_translate(self->p_base.p_ptr) + index * Py_TYPE(self)->tp_itemsize;
+    // Handle plus offset, as for a struct's field (compositeproxy_getfield).
+    void *item = self->p_base.p_ptr + index * Py_TYPE(self)->tp_itemsize;
     ForeignTypeObject *itemtype = ((AddressProxyTypeObject *) Py_TYPE(self))->pointee_type;
     return itemtype->ft_getfrom(item, itemtype);
 }
@@ -75,6 +75,7 @@ SS_SCRUBBED(PyObject *, addrproxy_subscript, (AddressProxyObject *self, PyObject
             sliceobj->p_base.p_ptr = self->p_base.p_ptr + start * Py_TYPE(self)->tp_itemsize;
             // ZMTODO: why
             ss_inc_refcount(sliceobj->p_base.p_ptr);
+            sliceobj->p_base.p_counted = 1;
             sliceobj->ap_length = len;
         }
         return (PyObject *) sliceobj;
@@ -344,7 +345,7 @@ static void addrproxy_initlength(AddressProxyObject *self, ForeignTypeObject *ty
 
 static PyObject *addrproxy_getfrom(void *data, ForeignTypeObject *type)
 {
-    void *ptr = *(void **) data; // Data is an address to a pointer
+    void *ptr = *(void **) ss_translate(data); // Data is an address to a pointer
 
     // NULL -> None
     if (!ptr) Py_RETURN_NONE;
@@ -388,6 +389,7 @@ static PyObject *addrproxy_getfrom(void *data, ForeignTypeObject *type)
 
         obj->p_base.p_ptr = ptr;
         ss_inc_refcount(ptr); // Keep the pointed object alive while this proxy exists
+        obj->p_base.p_counted = 1;
         addrproxy_initlength(obj, type, NULL);
 
         // base_proxy == NULL here means liballocs could not type this pointee -- under
@@ -709,6 +711,7 @@ static PyObject *arrayproxy_ctor(PyObject *args, PyObject *kwargs, ForeignTypeOb
     AddressProxyObject *obj = PyObject_GC_New(AddressProxyObject, type->ft_proxy_type);
     if (obj)
     {
+        obj->p_base.p_counted = 0;
         Py_ssize_t itemsize = type->ft_proxy_type->tp_itemsize;
 
         if (ForeignBaseType_IsChar(UNIQTYPE_ARRAY_ELEMENT_TYPE(type->ft_type)))
