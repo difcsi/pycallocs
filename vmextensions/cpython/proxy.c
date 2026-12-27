@@ -1,4 +1,5 @@
 #include "foreign_library.h"
+#include <dlfcn.h>
 
 #if PY_VERSION_HEX < 0x030D0000
 #error "pycallocs needs Python >= 3.13 (PyDict_Pop)"
@@ -151,8 +152,8 @@ int Proxy_InitGCPolicy(void)
     return 0;
 }
 
-// Registers a proxy into the proxy dict to keep it alive.
-void Proxy_Register_To_Dict(ProxyObject *proxy)
+// Registers a proxy at its allocation's base into the proxy dict.
+static void register_base(ProxyObject *proxy)
 {
     // Keyed by base handle when p_ptr is an Alaska handle (relocation-stable), raw
     // base otherwise (
@@ -161,6 +162,7 @@ void Proxy_Register_To_Dict(ProxyObject *proxy)
 
     // Not a query-found base unless Proxy_GetOrCreateBase says so after this.
     proxy->p_query_base = 0;
+    proxy->p_untyped = 0;
 
     // proxy_dict must only have a 'weak' reference
     // So use a PyLong for storing it instead of storing the object
@@ -171,21 +173,30 @@ void Proxy_Register_To_Dict(ProxyObject *proxy)
 
     // Python's interest in the pointee: the liballocs lifetime policy, on a
     // handle-backed object (from Alaska-transformed code) as on a raw one, with
-    // what more a handle needs (ss_hold_handle); a handle at a key that is not
-    // its allocation's base is held by a count instead (ss_is_base_handle).
-    // p_counted is left as it is: that count is the proxy's own, which
-    // proxy_dealloc drops. ss_is_handle() compiles to 0 without SS_HAVE_ALASKA,
-    // so only the raw branch exists there.
+    // what more a handle needs (ss_hold_handle). ss_is_handle() compiles to 0
+    // without SS_HAVE_ALASKA, so only the raw branch exists there.
     if (ss_is_handle(proxy->p_ptr))
-    {
-        proxy->p_by_policy = ss_is_base_handle(proxy->p_ptr);
-        if (proxy->p_by_policy) ss_hold_handle(proxy->p_ptr, proxy_gc_policy_id);
-        else ss_inc_refcount(proxy->p_ptr);
-    }
+        ss_hold_handle(proxy->p_ptr, proxy_gc_policy_id);
     else
         __liballocs_attach_lifetime_policy(proxy_gc_policy_id, ss_translate(proxy->p_ptr));
     // Start tracking the object with the cycle GC
     if (PyType_IS_GC(Py_TYPE(proxy))) PyObject_GC_Track(proxy);
+}
+
+// Registers a proxy into the proxy dict to keep it alive.
+void Proxy_Register_To_Dict(ProxyObject *proxy)
+{
+    // Only an allocation's base proxy holds it: one per allocation, at its base.
+    // Memory without lifetime inserts (a closure's trampoline) is not checked.
+    void *raw = ss_translate(proxy->p_ptr);
+    struct allocator *allocator = NULL;
+    const void *alloc_start = NULL;
+    struct liballocs_err *err = __liballocs_get_alloc_info(raw, &allocator,
+            &alloc_start, NULL, NULL, NULL);
+    bool at_base = (err && err != &__liballocs_err_unrecognised_alloc_site)
+            || !SS_ALLOCATOR_HAS_LIFETIMES(allocator) || alloc_start == raw;
+    assert(at_base);
+    if (at_base) register_base(proxy);
 }
 
 // Does nothing if obj has not been registered before
@@ -199,10 +210,8 @@ void Proxy_Unregister_From_Dict(ProxyObject *proxy)
         // Stop tracking the object with the cycle GC
         if (PyType_IS_GC(Py_TYPE(proxy))) PyObject_GC_UnTrack(proxy);
         // Mirror of Proxy_Register_To_Dict.
-        if (ss_is_handle(proxy->p_ptr) && proxy->p_by_policy)
+        if (ss_is_handle(proxy->p_ptr))
             ss_release_handle(proxy->p_ptr, proxy_gc_policy_id);
-        else if (ss_is_handle(proxy->p_ptr))
-            ss_dec_refcount(proxy->p_ptr);
         else
             __liballocs_detach_lifetime_policy(proxy_gc_policy_id, ss_translate(proxy->p_ptr));
         PyDict_DelItem(proxy_dict, proxy_key);
@@ -293,23 +302,23 @@ void Proxy_AdoptPtrFields(void *region, struct uniqtype *t)
 }
 
 // Create a base proxy for the foreign object at `addr`
-// Return NULL or a new reference
-ProxyObject *Proxy_GetOrCreateBase(void *addr)
+// Return a new reference; NULL with no exception set when there is nothing to
+// hold, NULL with one set when the proxy could not be made. Not to be called
+// with an exception pending.
+static ProxyObject *get_or_create_base(void *addr, bool typed_only)
 {
     SS_ASSERT_PINNED(addr); // We expect the caller to have pinned the handle, otherwise the proxy may be invalid
 
     // Prevent recursion inside ourself
+    // A call from inside (a finalizer run while the base proxy is made) gets
+    // NULL as if there were nothing to hold.
     static bool creating_base = false;
     if (creating_base) return NULL;
 
     // A live base proxy this function registered for exactly `addr` is what the
-    // query below would lead to, with one exception: it holds the object's
-    // lifetime policy, so the allocation is still the one
-    // liballocs typed, and `addr` is its base (handle), so the base computation
-    // below is the identity.  The exception: after an in-place realloc of a
-    // proxied object at an untyped allocation site, the query finds no type and
-    // returns NULL, where this returns the still-registered live proxy of that
-    // same address.
+    // query below would lead to: it holds the object's lifetime policy, so the
+    // allocation is still the one it was made for, and `addr` is its base
+    // (handle), so the base computation below is the identity.
     ProxyObject *proxy = lookup_proxydict(addr);
     if (proxy && proxy->p_query_base && proxy->p_ptr == addr)
     {
@@ -317,19 +326,22 @@ ProxyObject *Proxy_GetOrCreateBase(void *addr)
         return proxy;
     }
 
-    struct allocator *allocator;
+    struct allocator *allocator = NULL;
     const void *alloc_start;
     unsigned long alloc_size;
-    struct uniqtype *alloc_type;
+    struct uniqtype *alloc_type = NULL;
     struct liballocs_err* err;
     
+    // An allocation liballocs has no type for has a base and a size all the same.
     void *raw = ss_translate(addr);
     err = __liballocs_get_alloc_info(raw, &allocator, &alloc_start, &alloc_size,
             &alloc_type, NULL);
-    if (err || !SS_ALLOCATOR_HAS_LIFETIMES(allocator) || !alloc_type)
+    if ((err && err != &__liballocs_err_unrecognised_alloc_site)
+            || !SS_ALLOCATOR_HAS_LIFETIMES(allocator))
     {
         return NULL;
     }
+    if (err) alloc_type = NULL;
 
     // liballocs answers in raw (translated) address space, but the proxy must hold the Alaska *handle* for its base --
     // Recover the base handle from the pointer results
@@ -344,52 +356,89 @@ ProxyObject *Proxy_GetOrCreateBase(void *addr)
         return proxy;
     }
 
-    ForeignTypeObject *ftyp = ForeignType_GetOrCreate(alloc_type);
-    assert(ftyp);
-    if (!ftyp->ft_proxy_type)
+    // The base proxy is a proxy at the base: the type's own; an array of the
+    // type when its reader gives none there (a pointer's follows the pointer,
+    // so it is not called); a byte array that only holds when there is no type
+    // with a proxy.
+    static struct uniqtype *byte_type;
+    static bool byte_type_looked_up;
+    if (!byte_type_looked_up)
     {
-        Py_DECREF(ftyp);
+        byte_type_looked_up = true;
+        byte_type = dlsym(RTLD_DEFAULT, "__uniqtype____uninterpreted_byte");
+        if (!byte_type)
+            fprintf(stderr, "pycallocs: liballocs has no __uniqtype____uninterpreted_byte: "
+                "memory it has no type for is not kept alive by its proxies. "
+                "Fix: run under a liballocs that defines it\n");
+    }
+    ForeignTypeObject *ftyp = NULL;
+    if (alloc_type && !(ftyp = ForeignType_GetOrCreate(alloc_type))) PyErr_Clear();
+    bool untyped = !ftyp || !ftyp->ft_proxy_type;
+    if (untyped && (typed_only || !byte_type))
+    {
+        Py_XDECREF(ftyp);
         return NULL;
     }
+    // Hand over the query's answer, so that the proxy (an array measuring
+    // its length) need not ask liballocs about this allocation again.
+    struct base_alloc_info info = {
+        .allocator = allocator,
+        .start = alloc_start,
+        .size = alloc_size,
+        .type = alloc_type,
+    };
     creating_base = true;
-    if (ftyp->ft_getfrom_base)
+    PyObject *obj = NULL;
+    if (!untyped && !UNIQTYPE_IS_POINTER_TYPE(alloc_type))
     {
-        // Hand over the query's answer, so that the proxy (an array measuring
-        // its length) need not ask liballocs about this allocation again.
-        struct base_alloc_info info = {
-            .allocator = allocator,
-            .start = alloc_start,
-            .size = alloc_size,
-            .type = alloc_type,
-        };
-        proxy = (ProxyObject *) ftyp->ft_getfrom_base(base_handle, ftyp, &info);
+        obj = ftyp->ft_getfrom_base ? ftyp->ft_getfrom_base(base_handle, ftyp, &info)
+            : ftyp->ft_getfrom(base_handle, ftyp);
+        if (obj && (!PyObject_TypeCheck(obj, &Proxy_Type)
+                || ((ProxyObject *) obj)->p_ptr != base_handle))
+            Py_CLEAR(obj);
+        else if (!obj) goto fail;
     }
-    else proxy = (ProxyObject *) ftyp->ft_getfrom(base_handle, ftyp);
+    if (!obj)
+    {
+        info.type = __liballocs_get_or_create_flexible_array_type(
+            untyped ? byte_type : alloc_type);
+        ForeignTypeObject *arr = info.type ? ForeignType_GetOrCreate(info.type) : NULL;
+        if (arr) obj = arr->ft_getfrom_base(base_handle, arr, &info);
+        Py_XDECREF(arr);
+    }
+fail:
     creating_base = false;
-    Py_DECREF(ftyp);
-    assert(proxy);
-
-    // Register the base proxy. getfrom need not return a proxy: an ADDRESS-kind
-    // allocation holding NULL gives None, which has no ProxyObject fields to
-    // read or write, so it is returned as it is.
-    if (PyObject_TypeCheck((PyObject *) proxy, &Proxy_Type))
+    Py_XDECREF(ftyp);
+    if (!obj)
     {
-        Proxy_Register_To_Dict(proxy);
-        // Only a proxy of the allocation itself is the fast path's answer for
-        // base_handle: an ADDRESS-kind allocation's getfrom returns its pointee's.
-        if (proxy->p_ptr == base_handle) proxy->p_query_base = 1;
+        if (!PyErr_Occurred())
+            PyErr_Format(PyExc_SystemError, "cannot make the base proxy of the "
+                "allocation at %p", base_handle);
+        return NULL;
     }
+
+    proxy = (ProxyObject *) obj;
+    assert(proxy->p_ptr == base_handle);
+    register_base(proxy);
+    proxy->p_query_base = 1;
+    proxy->p_untyped = untyped;
     return proxy;
+}
+
+ProxyObject *Proxy_GetOrCreateBase(void *addr)
+{
+    return get_or_create_base(addr, false);
+}
+
+// As Proxy_GetOrCreateBase, but makes nothing for memory without a type with a
+// proxy (it may still return a byte array made before).
+ProxyObject *Proxy_GetOrCreateTypedBase(void *addr)
+{
+    return get_or_create_base(addr, true);
 }
 
 SS_SCRUBBED_VOID(proxy_dealloc, (ProxyObject *self), (self))
 {
-    // Drop the Alaska reference this proxy took for itself. A registered proxy
-    // also holds by Proxy_Register_To_Dict's hold, released below; an inner
-    // proxy that its base proxy keeps alive took none.
-    if (self->p_counted)
-        ss_dec_refcount(self->p_ptr);
-
     Proxy_Unregister_From_Dict(self);
 
     // Notify deletion of the reference
@@ -429,6 +478,7 @@ PyObject *Proxy_GetFrom(void *data, ForeignTypeObject *type)
     PyTypeObject *proxy_type = type->ft_proxy_type;
 
     ProxyObject *base_proxy = Proxy_GetOrCreateBase(data);
+    if (!base_proxy && PyErr_Occurred()) return NULL;
     if (base_proxy && Py_TYPE(base_proxy) == type->ft_proxy_type &&
             base_proxy->p_ptr == data)
     {
@@ -441,7 +491,6 @@ PyObject *Proxy_GetFrom(void *data, ForeignTypeObject *type)
     {
         if (base_proxy) Proxy_AddRefTo(base_proxy, (const void **) &obj->p_ptr);
         obj->p_ptr = data;
-        obj->p_counted = 0;
     }
     Py_XDECREF(base_proxy);
     return (PyObject *) obj;
@@ -454,7 +503,6 @@ PyObject *Proxy_CopyFrom(void *src, ForeignTypeObject *type)
     if (obj)
     {
         obj->p_ptr = totally_malloc(UNIQTYPE_SIZE_IN_BYTES(type->ft_type));
-        obj->p_counted = 0;
         __liballocs_set_alloc_type(obj->p_ptr, type->ft_type);
         // Should memcpy copy type information ?
         // Re-derive raw backing from the handle(s) for the libc memcpy (not Alaska-

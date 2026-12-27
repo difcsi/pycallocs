@@ -5,4 +5,5 @@ values after re-proxy: 3 4
 interior address: __PTR_Point
 exception kept across proxy death: KeyError
 pointer cell holding NULL: [None, None, None]
+pointer cell proxy is stable: True
 point after: 3 4

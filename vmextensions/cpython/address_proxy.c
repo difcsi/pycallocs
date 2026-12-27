@@ -83,19 +83,20 @@ SS_SCRUBBED(PyObject *, addrproxy_subscript, (AddressProxyObject *self, PyObject
         }
         Py_ssize_t len = PySlice_AdjustIndices(addrproxy_length(self), &start, &stop, step);
 
+        // Extend lifetime of the pointed object
+        ProxyObject *base_proxy = Proxy_GetOrCreateBase(self->p_base.p_ptr);
+        if (!base_proxy && PyErr_Occurred()) return NULL;
         AddressProxyObject *sliceobj = PyObject_GC_New(AddressProxyObject, Py_TYPE(self));
+        if (!sliceobj) Py_XDECREF(base_proxy);
         if (sliceobj)
         {
-            // Extend lifetime of the pointed object (a base should always already exist)
-            ProxyObject *base_proxy = Proxy_GetOrCreateBase(self->p_base.p_ptr);
-            assert(base_proxy);
-            Proxy_AddRefTo(base_proxy, (const void **) &sliceobj->p_base.p_ptr);
-            Py_DECREF(base_proxy);
+            if (base_proxy)
+            {
+                Proxy_AddRefTo(base_proxy, (const void **) &sliceobj->p_base.p_ptr);
+                Py_DECREF(base_proxy);
+            }
 
             sliceobj->p_base.p_ptr = self->p_base.p_ptr + start * Py_TYPE(self)->tp_itemsize;
-            // ZMTODO: why
-            ss_inc_refcount(sliceobj->p_base.p_ptr);
-            sliceobj->p_base.p_counted = 1;
             sliceobj->ap_length = len;
             sliceobj->ap_follows_alloc = false;
         }
@@ -385,8 +386,22 @@ static PyObject *addrproxy_getfrom(void *data, ForeignTypeObject *type)
     // This means we can return something that is not an address proxy if it
     // would be meaningless to do indexing anyway (e.g. because we get
     // something that does not have the exact expected type)
+    // As ft_copyfrom, this runs for a callback's arguments and a call's result,
+    // maybe after a callback raised: that exception is kept across the query.
+    PyObject *pending = PyErr_GetRaisedException();
     ProxyObject *base_proxy = Proxy_GetOrCreateBase(ptr);
-    if (base_proxy)
+    if (!base_proxy && PyErr_Occurred())
+    {
+        if (pending)
+        {
+            PyObject *e = PyErr_GetRaisedException();
+            PyException_SetContext(e, pending);
+            PyErr_SetRaisedException(e);
+        }
+        return NULL;
+    }
+    if (pending) PyErr_SetRaisedException(pending);
+    if (base_proxy && !base_proxy->p_untyped)
     {
         AddressProxyTypeObject *ptype = (AddressProxyTypeObject *) type->ft_proxy_type;
         if (ptype->pointee_type->ft_type == &__uniqtype__void)
@@ -406,12 +421,18 @@ static PyObject *addrproxy_getfrom(void *data, ForeignTypeObject *type)
             // places where there is always a single value.
             return (PyObject *) base_proxy;
         }
+
+        // A pointer to a block of pointers gives the block's own proxy
+        if (Py_TYPE(base_proxy) == type->ft_proxy_type && base_proxy->p_ptr == ptr
+                && UNIQTYPE_IS_POINTER_TYPE(ptype->pointee_type->ft_type))
+            return (PyObject *) base_proxy;
     }
 
     AddressProxyObject *obj = PyObject_GC_New(AddressProxyObject, type->ft_proxy_type);
     if (obj)
     {
         // Extend lifetime of the pointed object
+        bool untyped = !base_proxy || base_proxy->p_untyped;
         if (base_proxy)
         {
             Proxy_AddRefTo(base_proxy, (const void **) &obj->p_base.p_ptr);
@@ -419,17 +440,15 @@ static PyObject *addrproxy_getfrom(void *data, ForeignTypeObject *type)
         }
 
         obj->p_base.p_ptr = ptr;
-        ss_inc_refcount(ptr); // Keep the pointed object alive while this proxy exists
-        obj->p_base.p_counted = 1;
         addrproxy_initlength(obj, NULL);
 
-        // base_proxy == NULL here means liballocs could not type this pointee -- under
+        // An untyped base proxy here means liballocs could not type this pointee -- under
         // Alaska, that is a foreign (e.g. fixture-allocated) chunk whose internal
         // pointer fields never went through a working __notify_copy. 
         // Re-establish those references from the static pointee type so the pointees survive once whatever
-        // else points at them is dropped (struct_memcpy_lifetime). Typed pointees take
-        // the base_proxy branch above and are already tracked, so they are not walked.
-        if (!base_proxy && ss_libalaska_is_present())
+        // else points at them is dropped (struct_memcpy_lifetime). Typed pointees
+        // are already tracked, so they are not walked.
+        if (untyped && ss_libalaska_is_present())
         {
             struct uniqtype *pointee_t =
                 ((AddressProxyTypeObject *) type->ft_proxy_type)->pointee_type->ft_type;
@@ -748,7 +767,6 @@ static PyObject *arrayproxy_ctor(PyObject *args, PyObject *kwargs, ForeignTypeOb
     AddressProxyObject *obj = PyObject_GC_New(AddressProxyObject, type->ft_proxy_type);
     if (obj)
     {
-        obj->p_base.p_counted = 0;
         Py_ssize_t itemsize = type->ft_proxy_type->tp_itemsize;
 
         if (ForeignBaseType_IsChar(UNIQTYPE_ARRAY_ELEMENT_TYPE(type->ft_type)))
