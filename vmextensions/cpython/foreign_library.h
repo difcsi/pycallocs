@@ -56,6 +56,9 @@ typedef struct {
     // p_ptr without a liballocs query. Only read on proxies found in proxy_dict:
     // Proxy_Register_To_Dict clears it (PyObject_New/GC_New do not zero memory).
     unsigned char p_query_base;
+    // 1 iff this proxy took a handle refcount of its own for p_ptr (an address
+    // proxy, a slice), which proxy_dealloc drops. Set wherever a proxy is made.
+    unsigned char p_counted;
 } ProxyObject;
 extern PyTypeObject Proxy_Type;
 
