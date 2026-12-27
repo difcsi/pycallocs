@@ -213,6 +213,7 @@ LuaProxy *LuaProxy_PushNew(lua_State *L, void *addr, LuaForeignType *ft)
     p->p_ptr = addr;
     p->pr_type = ft;
     p->ap_length = 0;
+    p->ap_follows_alloc = false;
     p->pr_registered = false;
     luaL_setmetatable(L, ft->ft_mtname);
     return p;

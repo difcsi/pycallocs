@@ -53,6 +53,11 @@ typedef struct LuaProxy {
     void *p_ptr;                    /* the underlying addresslike (may be a handle) */
     struct LuaForeignType *pr_type; /* foreign type of the pointee */
     size_t ap_length;               /* element count for address/array proxies */
+    /* ap_length was measured on an allocation of ap_alloc_size bytes, and is
+     * measured again when the allocation's size is not that any more (an
+     * in-place realloc). Slices and explicit lengths keep theirs. */
+    bool ap_follows_alloc;
+    unsigned long ap_alloc_size;
     /* True iff this proxy is the registered base proxy for p_ptr (it owns a
      * lifetime-policy attach / handle refcount that __gc must release). Kept
      * here, NOT derived from the identity cache: the cache is weak-valued and

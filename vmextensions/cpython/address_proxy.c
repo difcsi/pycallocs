@@ -23,24 +23,44 @@ PyTypeObject AddressProxy_Metatype = {
 typedef struct {
     ProxyObject p_base;
     Py_ssize_t ap_length;
+    // ap_length was measured on an allocation of ap_alloc_size bytes, and is
+    // measured again when the allocation's size is not that any more (an
+    // in-place realloc). Slices and explicit lengths keep theirs.
+    bool ap_follows_alloc;
+    unsigned long ap_alloc_size;
 } AddressProxyObject;
+
+static void addrproxy_initlength(AddressProxyObject *self, const struct base_alloc_info *info);
 
 SS_SCRUBBED(Py_ssize_t, addrproxy_length, (AddressProxyObject *self), (self))
 {
+    const void *start;
+    unsigned long size;
+    if (self->ap_follows_alloc
+            && !__liballocs_get_alloc_info(ss_translate(self->p_base.p_ptr),
+                NULL, &start, &size, NULL, NULL)
+            && size != self->ap_alloc_size)
+        addrproxy_initlength(self, NULL);
     return self->ap_length;
 }
 
-SS_SCRUBBED(PyObject *, addrproxy_item, (AddressProxyObject *self, Py_ssize_t index), (self, index))
+// index is in range
+static PyObject *addrproxy_item_at(AddressProxyObject *self, Py_ssize_t index)
 {
-    if (index < 0 || index >= self->ap_length)
-    {
-        PyErr_SetString(PyExc_IndexError, "address proxy index out of range");
-        return NULL;
-    }
     // Handle plus offset, as for a struct's field (compositeproxy_getfield).
     void *item = self->p_base.p_ptr + index * Py_TYPE(self)->tp_itemsize;
     ForeignTypeObject *itemtype = ((AddressProxyTypeObject *) Py_TYPE(self))->pointee_type;
     return itemtype->ft_getfrom(item, itemtype);
+}
+
+SS_SCRUBBED(PyObject *, addrproxy_item, (AddressProxyObject *self, Py_ssize_t index), (self, index))
+{
+    if (index < 0 || index >= addrproxy_length(self))
+    {
+        PyErr_SetString(PyExc_IndexError, "address proxy index out of range");
+        return NULL;
+    }
+    return addrproxy_item_at(self, index);
 }
 
 SS_SCRUBBED(PyObject *, addrproxy_subscript, (AddressProxyObject *self, PyObject *index), (self, index))
@@ -49,7 +69,7 @@ SS_SCRUBBED(PyObject *, addrproxy_subscript, (AddressProxyObject *self, PyObject
     {
         // Single element
         Py_ssize_t i = PyLong_AsSsize_t(index);
-        return addrproxy_item(self, i < 0 ? i + self->ap_length : i);
+        return addrproxy_item(self, i < 0 ? i + addrproxy_length(self) : i);
     }
     else if (PySlice_Check(index))
     {
@@ -61,7 +81,7 @@ SS_SCRUBBED(PyObject *, addrproxy_subscript, (AddressProxyObject *self, PyObject
                     "cannot get a slice with custom step on an address proxy");
             return NULL;
         }
-        Py_ssize_t len = PySlice_AdjustIndices(self->ap_length, &start, &stop, step);
+        Py_ssize_t len = PySlice_AdjustIndices(addrproxy_length(self), &start, &stop, step);
 
         AddressProxyObject *sliceobj = PyObject_GC_New(AddressProxyObject, Py_TYPE(self));
         if (sliceobj)
@@ -77,6 +97,7 @@ SS_SCRUBBED(PyObject *, addrproxy_subscript, (AddressProxyObject *self, PyObject
             ss_inc_refcount(sliceobj->p_base.p_ptr);
             sliceobj->p_base.p_counted = 1;
             sliceobj->ap_length = len;
+            sliceobj->ap_follows_alloc = false;
         }
         return (PyObject *) sliceobj;
     }
@@ -91,7 +112,7 @@ SS_SCRUBBED(PyObject *, addrproxy_subscript, (AddressProxyObject *self, PyObject
 
 SS_SCRUBBED(int, addrproxy_ass_item, (AddressProxyObject *self, Py_ssize_t index, PyObject *value), (self, index, value))
 {
-    if (index >= self->ap_length)
+    if (index < 0 || index >= addrproxy_length(self))
     {
         PyErr_SetString(PyExc_IndexError, "address proxy index out of range");
         return -1;
@@ -130,7 +151,7 @@ SS_SCRUBBED(int, addrproxy_init, (AddressProxyObject *self, PyObject *args, PyOb
     // Default initialization => zero initialize the underlying array
     if (nargs == 0)
     {
-        memset(ss_translate(self->p_base.p_ptr), 0, self->ap_length * Py_TYPE(self)->tp_itemsize);
+        memset(ss_translate(self->p_base.p_ptr), 0, addrproxy_length(self) * Py_TYPE(self)->tp_itemsize);
         return 0;
     }
 
@@ -139,10 +160,11 @@ SS_SCRUBBED(int, addrproxy_init, (AddressProxyObject *self, PyObject *args, PyOb
     if (!seqarg) return -1;
 
     unsigned arglen = PySequence_Fast_GET_SIZE(seqarg);
-    if (arglen > self->ap_length)
+    Py_ssize_t len = addrproxy_length(self);
+    if (arglen > len)
     {
         PyErr_Format(PyExc_ValueError, "Sequence given is too long "
-            "to be stored at this address (only %d items)", self->ap_length);
+            "to be stored at this address (only %zd items)", len);
         Py_DECREF(seqarg);
         return -1;
     }
@@ -161,10 +183,10 @@ SS_SCRUBBED(int, addrproxy_init, (AddressProxyObject *self, PyObject *args, PyOb
     }
 
     // Zero initialize the rest of the array
-    if (self->ap_length > arglen)
+    if (len > arglen)
     {
         void *first_uninit_item = ss_translate(self->p_base.p_ptr) + arglen * itemsize;
-        memset(first_uninit_item, 0, (self->ap_length - arglen) * itemsize);
+        memset(first_uninit_item, 0, (len - arglen) * itemsize);
     }
 
     Py_DECREF(seqarg);
@@ -174,9 +196,10 @@ SS_SCRUBBED(int, addrproxy_init, (AddressProxyObject *self, PyObject *args, PyOb
 SS_SCRUBBED(PyObject *, addrproxy_repr, (AddressProxyObject *self), (self))
 {
     PyObject *repr_acc = PyUnicode_New(0, 0);
-    for (int i = 0; i < self->ap_length; ++i)
+    Py_ssize_t len = addrproxy_length(self);
+    for (int i = 0; i < len; ++i)
     {
-        PyObject *item_obj = addrproxy_item(self, i);
+        PyObject *item_obj = addrproxy_item_at(self, i);
         PyObject *item_repr = PyObject_Repr(item_obj);
         Py_DECREF(item_obj);
         const char* fmt = i == 0 ? "%U%U" : "%U, %U";
@@ -194,7 +217,7 @@ SS_SCRUBBED(PyObject *, addrproxy_repr, (AddressProxyObject *self), (self))
 // Special version for native strings
 SS_SCRUBBED(PyObject *, addrproxy_str_repr, (AddressProxyObject *self), (self))
 {
-    PyObject *str_repr = PyUnicode_FromStringAndSize(ss_translate(self->p_base.p_ptr), self->ap_length);
+    PyObject *str_repr = PyUnicode_FromStringAndSize(ss_translate(self->p_base.p_ptr), addrproxy_length(self));
     if (!str_repr)
     {
         PyErr_Clear();
@@ -209,10 +232,10 @@ SS_SCRUBBED(PyObject *, addrproxy_str_repr, (AddressProxyObject *self), (self))
 // info, when not NULL, is what Proxy_GetOrCreateBase's query said about the
 // allocation starting at self's pointer: the same answer the two queries below
 // would get, so they are not made.
-static void addrproxy_initlength(AddressProxyObject *self, ForeignTypeObject *type,
-                                 const struct base_alloc_info *info)
+static void addrproxy_initlength(AddressProxyObject *self, const struct base_alloc_info *info)
 {
-    AddressProxyTypeObject *proxy_type = (AddressProxyTypeObject *) type->ft_proxy_type;
+    AddressProxyTypeObject *proxy_type = (AddressProxyTypeObject *) Py_TYPE(self);
+    self->ap_follows_alloc = false;
     // Defensive: pointee_type is NULL when the pointee's kind has no
     // ForeignType representation (AddressProxy_InitType clears that error and
     // leaves a degraded class). Give such proxies length 0 instead of crashing.
@@ -265,6 +288,7 @@ static void addrproxy_initlength(AddressProxyObject *self, ForeignTypeObject *ty
     // requested; without a type asked for, an untyped object is not an error.
     void *ab = NULL;
     unsigned long asz = 0;
+    bool measured = info;
     if (info)
     {
         // The query below would succeed too (info's query asked for the type
@@ -274,18 +298,20 @@ static void addrproxy_initlength(AddressProxyObject *self, ForeignTypeObject *ty
             ab = (void *) info->start;
             asz = info->size;
         }
+        self->ap_alloc_size = info->size;
     }
     else
     {
         struct allocator *owner = NULL;
         const void *start = NULL;
         unsigned long size = 0;
-        if (!__liballocs_get_alloc_info(ptr, &owner, &start, &size, NULL, NULL)
-                && ss_is_alaska_allocator(owner))
+        measured = !__liballocs_get_alloc_info(ptr, &owner, &start, &size, NULL, NULL);
+        if (measured && ss_is_alaska_allocator(owner))
         {
             ab = (void *) start;
             asz = size;
         }
+        self->ap_alloc_size = size;
     }
 
     // NB size 0 is a legitimate answer (an empty array), so do not require
@@ -299,6 +325,7 @@ static void addrproxy_initlength(AddressProxyObject *self, ForeignTypeObject *ty
         // liballocs knows the allocation (typed, exact size): ptr is the
         // first element of an array
         self->ap_length = bounds.size / elem_sz;
+        self->ap_follows_alloc = measured;
     }
     else if (ForeignBaseType_IsChar(ptyp) && elem_sz == 1)
     {
@@ -327,6 +354,7 @@ static void addrproxy_initlength(AddressProxyObject *self, ForeignTypeObject *ty
             unsigned long n = 0;
             while (n < cap && ((const char *) ptr)[n] != '\0') ++n;
             self->ap_length = n;
+            self->ap_follows_alloc = measured;
         }
         else self->ap_length = 1;
     }
@@ -334,6 +362,7 @@ static void addrproxy_initlength(AddressProxyObject *self, ForeignTypeObject *ty
     {
         // Fall back to Alaska's chunk bounds
         self->ap_length = asz / elem_sz;
+        self->ap_follows_alloc = measured;
     }
     else
     {
@@ -392,7 +421,7 @@ static PyObject *addrproxy_getfrom(void *data, ForeignTypeObject *type)
         obj->p_base.p_ptr = ptr;
         ss_inc_refcount(ptr); // Keep the pointed object alive while this proxy exists
         obj->p_base.p_counted = 1;
-        addrproxy_initlength(obj, type, NULL);
+        addrproxy_initlength(obj, NULL);
 
         // base_proxy == NULL here means liballocs could not type this pointee -- under
         // Alaska, that is a foreign (e.g. fixture-allocated) chunk whose internal
@@ -438,7 +467,7 @@ static bool addrproxy_typecheck(PyObject *obj, ForeignTypeObject *type)
         // But we do not have any clue about this (yet).
         PyTypeObject *objtyp = Py_TYPE(obj);
         if (Py_TYPE(objtyp) != &AddressProxy_Metatype) return true;
-        if (((AddressProxyObject *) obj)->ap_length == 1) return true;
+        if (addrproxy_length((AddressProxyObject *) obj) == 1) return true;
     }
 
     if (proxy_type->pointee_type->ft_type == &__uniqtype__void)
@@ -559,11 +588,24 @@ static void *addrproxy_getdataptr(PyObject *obj, ForeignTypeObject *type)
     {
         AddressProxyTypeObject *objtyp = (AddressProxyTypeObject *) Py_TYPE(obj);
         if (objtyp->pointee_type == type
-                && ((AddressProxyObject *) obj)->ap_length == 1)
+                && addrproxy_length((AddressProxyObject *) obj) == 1)
             return ((ProxyObject *) obj)->p_ptr;
     }
 
     return NULL;
+}
+
+static int addrproxy_traverse_items(AddressProxyObject *self, Py_ssize_t len,
+                                    visitproc visit, void *arg)
+{
+    ForeignTypeObject *elem_type = ((AddressProxyTypeObject *) Py_TYPE(self))->pointee_type;
+    for (int i = 0 ; i < len ; ++i)
+    {
+        void *item = ss_translate(self->p_base.p_ptr) + i * Py_TYPE(self)->tp_itemsize;
+        int vret = elem_type->ft_traverse(item, visit, arg, elem_type);
+        if (vret) return vret;
+    }
+    return 0;
 }
 
 static int addrproxy_traverse(AddressProxyObject *self, visitproc visit, void *arg)
@@ -571,14 +613,7 @@ static int addrproxy_traverse(AddressProxyObject *self, visitproc visit, void *a
     ForeignTypeObject *elem_type = ((AddressProxyTypeObject *) Py_TYPE(self))->pointee_type;
     // Check if the elem type must be traversed
     if (!elem_type->ft_traverse) return 0;
-
-    for (int i = 0 ; i < self->ap_length ; ++i)
-    {
-        void *item = ss_translate(self->p_base.p_ptr) + i * Py_TYPE(self)->tp_itemsize;
-        int vret = elem_type->ft_traverse(item, visit, arg, elem_type);
-        if (vret) return vret;
-    }
-    return 0;
+    return addrproxy_traverse_items(self, addrproxy_length(self), visit, arg);
 }
 
 static int addrproxy_clear(AddressProxyObject *self)
@@ -724,6 +759,7 @@ static PyObject *arrayproxy_ctor(PyObject *args, PyObject *kwargs, ForeignTypeOb
         }
         else obj->p_base.p_ptr = totally_malloc(len * itemsize);
         obj->ap_length = len;
+        obj->ap_follows_alloc = false;
 
         __liballocs_set_alloc_type(ss_translate(obj->p_base.p_ptr), 
             __liballocs_get_or_create_array_type(
@@ -755,8 +791,9 @@ static PyObject *arrayproxy_getfrom_base(void *data, ForeignTypeObject *type,
         if (UNIQTYPE_HAS_KNOWN_LENGTH(type->ft_type))
         {
             obj->ap_length = UNIQTYPE_ARRAY_LENGTH(type->ft_type);
+            obj->ap_follows_alloc = false;
         }
-        else addrproxy_initlength(obj, type, info);
+        else addrproxy_initlength(obj, info);
     }
 
     return (PyObject *) obj;
@@ -782,13 +819,16 @@ static int arrayproxy_traverse(void *data, visitproc visit, void *arg, ForeignTy
         .p_ptr = data
     } };
 
+    ForeignTypeObject *elem_type = ((AddressProxyTypeObject *) type->ft_proxy_type)->pointee_type;
+    if (!elem_type->ft_traverse) return 0;
+
     if (UNIQTYPE_HAS_KNOWN_LENGTH(type->ft_type))
     {
         fake_proxy.ap_length = UNIQTYPE_ARRAY_LENGTH(type->ft_type);
     }
-    else addrproxy_initlength(&fake_proxy, type, NULL);
+    else addrproxy_initlength(&fake_proxy, NULL);
 
-    return addrproxy_traverse(&fake_proxy, visit, arg);
+    return addrproxy_traverse_items(&fake_proxy, fake_proxy.ap_length, visit, arg);
 }
 
 ForeignTypeObject *ArrayProxy_NewType(const struct uniqtype *type)

@@ -40,6 +40,11 @@ struct V8Proxy {
     void *p_ptr;                 /* underlying addresslike; NULL after release */
     V8ForeignType *pr_type;
     size_t ap_length;            /* element count for address/array proxies */
+    /* ap_length was measured on an allocation of ap_alloc_size bytes, and is
+     * measured again when the allocation's size is not that any more (an
+     * in-place realloc). Slices and explicit lengths keep theirs. */
+    bool ap_follows_alloc;
+    unsigned long ap_alloc_size;
     /* True iff this proxy is the registered base proxy for p_ptr (owns a
      * lifetime-policy attach that finalization must release). Lives HERE:
      * the weak identity cache cannot answer this inside a finalizer. */
