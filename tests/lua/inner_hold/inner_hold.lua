@@ -41,5 +41,5 @@ print(n[1], rawequal(m.null_cell(), n))
 local v = m.untyped_void()   -- void * into the untyped block, offset 4
 print(m.addr_of(v) == m.block_addr() + 4)
 local v0 = m.untyped_void_base()   -- at offset 0: a void *, not the block's base proxy
-print(getmetatable(v0).__name, m.addr_of(v0) == m.block_addr())
+print(#v0, m.addr_of(v0) == m.block_addr())
 print(pcall(allocs.proxy_from_address, m.block_addr()) and "no error" or "error")
