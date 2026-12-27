@@ -111,7 +111,7 @@ extern v8::Global<v8::Context> g_context;
 v8::MaybeLocal<v8::Value> Throwf(const char *fmt, ...);
 
 /* ---- proxy.cc ---- */
-void Proxy_Init(v8::Isolate *isolate, v8::Local<v8::Context> context);
+bool Proxy_Init(v8::Isolate *isolate, v8::Local<v8::Context> context);
 void Proxy_Teardown();
 /* NULL if v is not a v8proxy object (brand check on internal field 0). */
 V8Proxy *Proxy_Untyped(v8::Local<v8::Value> v);

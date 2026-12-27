@@ -71,9 +71,9 @@ int luaopen_luaproxy(lua_State *L)
     if (lp_globalL && lp_globalL != mainL)
         return luaL_error(L, "luaproxy already serves another lua_State "
                 "(one state per process)");
+    LuaProxy_InitGCPolicy(L);
     lp_globalL = mainL;
 
-    LuaProxy_InitGCPolicy(L);
     LuaForeignType_InitMeta(L);
 
     luaL_newlib(L, luaproxy_funcs);
