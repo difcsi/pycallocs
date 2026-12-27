@@ -92,11 +92,9 @@ extern void           *alloc_get_base(void *);
 extern unsigned long   alloc_get_size(void *);
 extern struct uniqtype *alloc_get_type(void *);
 extern struct allocator *alloc_get_allocator(void *);
-/* liballocs lifetime-policy API (Bertholon & Kell). Policy 0 is the manual
- * deallocation policy by convention. */
+/* liballocs lifetime-policy API. */
 extern void __liballocs_attach_lifetime_policy(int policy_id, const void *obj);
 extern void __liballocs_detach_lifetime_policy(int policy_id, const void *obj);
-#define SS_MANUAL_DEALLOCATION_POLICY 0
 
 /* Whether the build was configured with the Alaska handle transformation.
  * A compile-time constant in this configure-time model. */
@@ -209,18 +207,49 @@ SS_ALWAYS_INLINE void ss_dec_refcount(void *handle)
 #endif
 }
 
-/* A proxy's hold on the handle it is the base proxy of; dropped by
- * ss_dec_refcount. hfree() leaves a counted handle to Alaska's collector. A
- * runtime without one frees it there and then, whatever its count, unless a
- * lifetime policy holds it: attach ours, for good, as nothing would tell when C
- * no longer refers to the object. */
+/* Is a handle its allocation's base? Its registered proxy holds the object by
+ * the lifetime policy then (ss_hold_handle), and by a count otherwise: a proxy
+ * at an interior key would share the base proxy's policy bit. */
+SS_ALWAYS_INLINE _Bool ss_is_base_handle(void *handle)
+{
+	void *raw = ss_translate(handle);
+	return alloc_get_base(raw) == raw;
+}
+
+/* A base proxy's hold on a handle's object: its lifetime policy, as on any other
+ * object, so that hfree() only lets go of it. Without Alaska's collector the
+ * policy stays for good (ss_release_handle), as nothing would tell when C no
+ * longer refers to the object, and the proxy takes a count as well, as before. */
 SS_ALWAYS_INLINE void ss_hold_handle(void *handle, int policy_id)
 {
-	ss_inc_refcount(handle);
+#ifdef SS_HAVE_ALASKA
+	if (!&alaska_collect_cycles) ss_inc_refcount(handle);
+	__liballocs_attach_lifetime_policy(policy_id, ss_translate(handle));
+#else
+	(void) handle;
+	(void) policy_id;
+#endif
+}
+
+/* Mirror of ss_hold_handle. The object is counted across the detach, so one that
+ * nobody holds then goes to the collector, which the decrement wakes: a count is
+ * what makes the collector look at it. A policy_id < 0 says the policy is
+ * another proxy's (a successor's, whose attach found it set): only a count of our
+ * own is dropped. */
+SS_ALWAYS_INLINE void ss_release_handle(void *handle, int policy_id)
+{
 #ifdef SS_HAVE_ALASKA
 	if (!&alaska_collect_cycles)
-		__liballocs_attach_lifetime_policy(policy_id, ss_translate(handle));
+	{
+		ss_dec_refcount(handle);
+		return;
+	}
+	if (policy_id < 0) return;
+	ss_inc_refcount(handle);
+	__liballocs_detach_lifetime_policy(policy_id, ss_translate(handle));
+	ss_dec_refcount(handle);
 #else
+	(void) handle;
 	(void) policy_id;
 #endif
 }
@@ -268,23 +297,6 @@ SS_ALWAYS_INLINE struct uniqtype *ss_alloc_get_type(void *ptr)
 SS_ALWAYS_INLINE struct allocator *ss_alloc_get_allocator(void *ptr)
 {
 	return alloc_get_allocator(ss_translate(ptr));
-}
-
-/* Attach the liballocs MANUAL lifetime policy to a handle's backing object: while
- * attached, liballocs (and any allocator that honours its lifetime policies, such
- * as Alaska's GC) will not reclaim the object until the policy is detached.
- * liballocs keys objects by backing base, so translate first. */
-SS_ALWAYS_INLINE void ss_attach_manual_policy(void *handle)
-{
-	__liballocs_attach_lifetime_policy(SS_MANUAL_DEALLOCATION_POLICY, ss_translate(handle));
-}
-
-/* Detach the manual lifetime policy (the explicit "I'm done" / manual free of the
- * policy). After this the object is governed solely by its remaining policies
- * (e.g. Alaska's GC). */
-SS_ALWAYS_INLINE void ss_detach_manual_policy(void *handle)
-{
-	__liballocs_detach_lifetime_policy(SS_MANUAL_DEALLOCATION_POLICY, ss_translate(handle));
 }
 
 // takes multiple arguments, is an assert

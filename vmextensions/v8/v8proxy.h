@@ -45,10 +45,13 @@ struct V8Proxy {
      * in-place realloc). Slices and explicit lengths keep theirs. */
     bool ap_follows_alloc;
     unsigned long ap_alloc_size;
-    /* True iff this proxy is the registered base proxy for p_ptr (owns a
-     * lifetime-policy attach that finalization must release). Lives HERE:
+    /* True iff this proxy is the registered base proxy for p_ptr (owns the
+     * hold registration took, pr_by_policy, that finalization must release). Lives HERE:
      * the weak identity cache cannot answer this inside a finalizer. */
     bool pr_registered;
+    /* Whether registration held a handle by the lifetime policy, not by a
+     * count (ss_is_base_handle). Read only while pr_registered. */
+    bool pr_by_policy;
     v8::Global<v8::Object> pr_self; /* weak self-handle; the SetWeak target */
 };
 
@@ -124,7 +127,7 @@ void Proxy_CreateTemplate(V8ForeignType *ft,
  * SetWeak). Empty on failure (pending exception). */
 v8::MaybeLocal<v8::Object> Proxy_NewObject(void *addr, V8ForeignType *ft);
 /* Register obj as the base proxy for its address: identity-cache insert +
- * liballocs lifetime-policy attach. */
+ * liballocs lifetime-policy attach, or a count for a handle at a non-base key. */
 void Proxy_Register(v8::Local<v8::Object> obj);
 /* The registered base proxy for the allocation containing addr, creating and
  * registering it if liballocs can type it. Empty if none can exist. */

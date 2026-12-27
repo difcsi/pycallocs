@@ -40,11 +40,11 @@ file(GLOB LIB_SOURCES "${LIBS_SRC_DIR}/*/*.c")
 # Drop allocscc-generated intermediates (*.cil.c, *.allocstubs.c, *.usedtypes.c).
 list(FILTER LIB_SOURCES EXCLUDE REGEX "\\.(cil|allocstubs|usedtypes)\\.")
 
-# The relocate fixture hard-depends on the Alaska runtime (hrealloc/alaska_translate),
-# so its .so is unloadable without Alaska. Only build it when Alaska is enabled,
-# matching the gated relocate test below.
+# The relocate and gc_handle_hold fixtures hard-depend on the Alaska runtime
+# (hrealloc/alaska_translate), so their .so is unloadable without Alaska. Only
+# build them when Alaska is enabled, matching the gated tests below.
 if(NOT _ALASKA_ENABLED)
-    list(FILTER LIB_SOURCES EXCLUDE REGEX "/relocate/")
+    list(FILTER LIB_SOURCES EXCLUDE REGEX "/(relocate|gc_handle_hold)/")
 endif()
 
 # When Alaska is enabled, build EVERY fixture through the Alaska transform so the
@@ -185,8 +185,9 @@ foreach(script ${TEST_SCRIPTS})
     # `relocate` proves a proxy survives an Alaska backing move (hrealloc). It only
     # holds under the full Alaska handle transform: without it, a realloc move would
     # invalidate the proxy's pointer. Skip registering it in non-Alaska builds.
+    # gc_handle_hold is about Alaska objects only.
     # (_ALASKA_ENABLED is set by the top-level CMakeLists before add_subdirectory.)
-    if(name STREQUAL "relocate" AND NOT _ALASKA_ENABLED)
+    if(name MATCHES "^(relocate|gc_handle_hold)$" AND NOT _ALASKA_ENABLED)
         continue()
     endif()
 
@@ -206,6 +207,10 @@ foreach(script ${TEST_SCRIPTS})
     if(_ALASKA_ENABLED)
         set(_test_ld_lib "${_ALASKA_ANCHORAGE}/lib:${LIBALLOCS_DIR}/lib")
     endif()
+    # It tells by raw address whether an object is still there.
+    if(name STREQUAL "gc_handle_hold")
+        string(APPEND _test_extra_env ";ALASKA_NO_COMPACT=1")
+    endif()
 
     add_test(NAME ${name}
         COMMAND ${CMAKE_COMMAND}
@@ -219,6 +224,7 @@ foreach(script ${TEST_SCRIPTS})
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
         FIXTURES_REQUIRED testlibs
         TIMEOUT 300
+        SKIP_REGULAR_EXPRESSION "test skipped: "
         # GLIBC_TUNABLES: the liballocs preload uses initial-exec TLS for its
         # malloc-hook reentrancy guard (so reading it never calls __tls_get_addr,
         # which would recurse into malloc during DTV allocation). That forces the
