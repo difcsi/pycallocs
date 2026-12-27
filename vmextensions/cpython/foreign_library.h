@@ -56,12 +56,10 @@ typedef struct {
     // p_ptr without a liballocs query. Only read on proxies found in proxy_dict:
     // Proxy_Register_To_Dict clears it (PyObject_New/GC_New do not zero memory).
     unsigned char p_query_base;
-    // 1 iff this proxy took a handle refcount of its own for p_ptr (an address
-    // proxy, a slice), which proxy_dealloc drops. Set wherever a proxy is made.
-    unsigned char p_counted;
-    // 1 iff Proxy_Register_To_Dict held a handle by the lifetime policy, not by
-    // a count (ss_is_base_handle). Only read on proxies found in proxy_dict.
-    unsigned char p_by_policy;
+    // 1 iff Proxy_GetOrCreateBase made this proxy only to hold an allocation
+    // that liballocs has no type with a proxy for: a byte array, never handed
+    // to user code. Only read on proxies found in proxy_dict, as p_query_base.
+    unsigned char p_untyped;
 } ProxyObject;
 extern PyTypeObject Proxy_Type;
 
@@ -144,6 +142,7 @@ int Proxy_InitGCPolicy(void);
 void Proxy_Register_To_Dict(ProxyObject *proxy);
 void Proxy_Unregister_From_Dict(ProxyObject *proxy);
 ProxyObject *Proxy_GetOrCreateBase(void *addr);
+ProxyObject *Proxy_GetOrCreateTypedBase(void *addr);
 void Proxy_AddRefTo(ProxyObject *target_proxy, const void **from);
 void Proxy_RetainStoredPtr(const void **dest, PyObject *valobj, const void *val);
 
