@@ -4,7 +4,10 @@
 True
 True
 5
+5
 <[1, 2, 3, 4, 5]>
+2
+IndexError
 2
 <[1, 2]>
 True
