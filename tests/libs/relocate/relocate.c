@@ -129,9 +129,10 @@ struct line *make_line(int ax, int ay, int bx, int by)
     return l;
 }
 
+// Moved, not grown past one line: a proxy's length is its allocation's.
 void relocate_line(struct line *l)
 {
-    hrealloc(l, 1024);
+    hrealloc(l, sizeof *l + 1);
 }
 
 int sum_point(struct point p)

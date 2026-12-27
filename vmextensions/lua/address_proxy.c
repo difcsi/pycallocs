@@ -35,6 +35,7 @@ static size_t elem_size(LuaAddressType *at)
 
 static void addrproxy_initlength(LuaProxy *p, LuaAddressType *at)
 {
+    p->ap_follows_alloc = false;
     /* Degraded proxy class (pointee kind unhandled): length 0, no indexing. */
     if (!at->pointee_type)
     {
@@ -51,13 +52,18 @@ static void addrproxy_initlength(LuaProxy *p, LuaAddressType *at)
     void *ptr = ss_translate(p->p_ptr);
     Bounds bounds = __fetch_bounds_internal(ptr, ptyp);
     unsigned long esz = UNIQTYPE_SIZE_IN_BYTES(ptyp);
+    const void *start;
+    bool measured = !__liballocs_get_alloc_info(ptr, NULL, &start, &p->ap_alloc_size, NULL, NULL);
 
     /* (Alaska's chunk-bounds fallback from the Python port is omitted: the
      * v1 Lua build never runs with SS_HAVE_ALASKA.) */
     bool liballocs_exact = ((void *)bounds.base == ptr && bounds.size != 1);
 
     if ((void *)bounds.base == ptr && bounds.size != 1)
+    {
         p->ap_length = bounds.size / esz;
+        p->ap_follows_alloc = measured;
+    }
     else if (LuaForeignBaseType_IsChar(ptyp) && esz == 1)
     {
         /* A char pointer whose exact extent liballocs could not determine:
@@ -74,6 +80,7 @@ static void addrproxy_initlength(LuaProxy *p, LuaAddressType *at)
             unsigned long n = 0;
             while (n < cap && ((const char *)ptr)[n] != '\0') ++n;
             p->ap_length = n;
+            p->ap_follows_alloc = measured;
         }
         else p->ap_length = 1;
     }
@@ -81,6 +88,17 @@ static void addrproxy_initlength(LuaProxy *p, LuaAddressType *at)
         p->ap_length = 1; /* interior pointer to a single element */
 
     (void)liballocs_exact;
+}
+
+static size_t addrproxy_length(LuaProxy *p)
+{
+    const void *start;
+    unsigned long size;
+    if (p->ap_follows_alloc && p->p_ptr
+            && !__liballocs_get_alloc_info(ss_translate(p->p_ptr), NULL, &start, &size, NULL, NULL)
+            && size != p->ap_alloc_size)
+        addrproxy_initlength(p, addr_type(p));
+    return p->ap_length;
 }
 
 /* ---- element access ------------------------------------------------------ */
@@ -92,7 +110,7 @@ static int addrproxy_getitem(lua_State *L, LuaProxy *p, lua_Integer i)
         return luaL_error(L, "access to a released foreign proxy");
     if (!at->pointee_type)
         return luaL_error(L, "pointee foreign datatype is not handled");
-    if (i < 1 || (size_t)i > p->ap_length)
+    if (i < 1 || (size_t)i > addrproxy_length(p))
     {
         /* Out-of-range reads yield nil (not an error) so ipairs/generic-for
          * terminate naturally -- the Lua counterpart of Python's IndexError
@@ -114,9 +132,10 @@ static int addrproxy_setitem(lua_State *L, LuaProxy *p, lua_Integer i, int valid
         return luaL_error(L, "pointee foreign datatype is not handled");
     if (!LuaForeignType_IsTriviallyCopiable(at->pointee_type))
         return luaL_error(L, "cannot assign elements of this type (not trivially copiable)");
-    if (i < 1 || (size_t)i > p->ap_length)
+    size_t n = addrproxy_length(p);
+    if (i < 1 || (size_t)i > n)
         return luaL_error(L, "index %I out of range (length %I)",
-                (LUAI_UACINT)i, (LUAI_UACINT)p->ap_length);
+                (LUAI_UACINT)i, (LUAI_UACINT)n);
     void *item = (char *)ss_translate(p->p_ptr) + (i - 1) * elem_size(at);
     if (at->pointee_type->ft_storeinto(L, validx, item, at->pointee_type))
         return lua_error(L);
@@ -131,9 +150,10 @@ static int addrproxy_sub(lua_State *L)
     if (!p) return luaL_error(L, "sub: not an address proxy");
     LuaAddressType *at = addr_type(p);
     lua_Integer i = luaL_checkinteger(L, 2);
-    lua_Integer j = luaL_optinteger(L, 3, (lua_Integer)p->ap_length);
+    lua_Integer n = (lua_Integer)addrproxy_length(p);
+    lua_Integer j = luaL_optinteger(L, 3, n);
     if (i < 1) i = 1;
-    if (j > (lua_Integer)p->ap_length) j = (lua_Integer)p->ap_length;
+    if (j > n) j = n;
     if (j < i) j = i - 1; /* empty slice */
 
     LuaProxy *slice = LuaProxy_PushNew(L,
@@ -155,7 +175,7 @@ static int addrproxy_str(lua_State *L)
     if (!at->pointee_type || !LuaForeignBaseType_IsChar(at->pointee_type->ft_type))
         return luaL_error(L, "str: only available for char pointees");
     const char *s = (const char *)ss_translate(p->p_ptr);
-    size_t n = p->ap_length;
+    size_t n = addrproxy_length(p);
     while (n > 0 && s[n - 1] == '\0') --n;
     lua_pushlstring(L, s, n);
     return 1;
@@ -240,7 +260,7 @@ static int addrproxy_newindex(lua_State *L)
 static int addrproxy_len(lua_State *L)
 {
     LuaProxy *p = (LuaProxy *)lua_touserdata(L, 1);
-    lua_pushinteger(L, (lua_Integer)p->ap_length);
+    lua_pushinteger(L, (lua_Integer)addrproxy_length(p));
     return 1;
 }
 
@@ -258,7 +278,7 @@ static int addrproxy_tostring(lua_State *L)
             && elem_size(at) == 1)
     {
         const char *s = (const char *)ss_translate(p->p_ptr);
-        size_t n = p->ap_length;
+        size_t n = addrproxy_length(p);
         while (n > 0 && s[n - 1] == '\0') --n;
         luaL_Buffer b;
         luaL_buffinit(L, &b);
@@ -273,7 +293,8 @@ static int addrproxy_tostring(lua_State *L)
     luaL_Buffer b;
     luaL_buffinit(L, &b);
     luaL_addstring(&b, "<[");
-    for (size_t i = 0; i < p->ap_length; ++i)
+    size_t n = addrproxy_length(p);
+    for (size_t i = 0; i < n; ++i)
     {
         if (i > 0) luaL_addstring(&b, ", ");
         void *item = (char *)p->p_ptr + i * elem_size(at);
@@ -406,7 +427,7 @@ static void *addrproxy_getdataptr(lua_State *L, int idx, LuaForeignType *ft)
      * pointer stored IN the cell (p_ptr itself), so a cell can be a T**
      * out-param first and the resulting T* handle afterwards. */
     LuaProxy *p = LuaProxy_Untyped(L, idx);
-    if (p && p->ap_length == 1)
+    if (p && addrproxy_length(p) == 1)
     {
         const struct uniqtype *k = p->pr_type->ft_type;
         if (UNIQTYPE_KIND(k) == ADDRESS || UNIQTYPE_KIND(k) == ARRAY)
@@ -461,17 +482,18 @@ static int array_fill(lua_State *L, LuaProxy *p, int tbl_idx)
     LuaAddressType *at = addr_type(p);
     size_t esz = elem_size(at);
     void *raw = ss_translate(p->p_ptr);
+    size_t n = addrproxy_length(p);
 
     if (!tbl_idx)
     {
-        memset(raw, 0, p->ap_length * esz);
+        memset(raw, 0, n * esz);
         return 0;
     }
     lua_Integer arglen = luaL_len(L, tbl_idx);
-    if (arglen > (lua_Integer)p->ap_length)
+    if (arglen > (lua_Integer)n)
     {
         lua_pushfstring(L, "sequence too long to be stored at this address (only %d items)",
-                (int)p->ap_length);
+                (int)n);
         return -1;
     }
     for (lua_Integer i = 1; i <= arglen; ++i)
@@ -482,8 +504,8 @@ static int array_fill(lua_State *L, LuaProxy *p, int tbl_idx)
         if (r) { lua_remove(L, -2); return -1; }
         lua_pop(L, 1);
     }
-    if ((size_t)arglen < p->ap_length)
-        memset((char *)raw + arglen * esz, 0, (p->ap_length - arglen) * esz);
+    if ((size_t)arglen < n)
+        memset((char *)raw + arglen * esz, 0, (n - arglen) * esz);
     return 0;
 }
 
@@ -556,7 +578,10 @@ static int arrayproxy_getfrom(lua_State *L, void *data, LuaForeignType *ft)
     if (LuaProxy_GetFrom(L, data, ft)) return -1;
     LuaProxy *p = (LuaProxy *)lua_touserdata(L, -1);
     if (UNIQTYPE_HAS_KNOWN_LENGTH(ft->ft_type))
+    {
         p->ap_length = UNIQTYPE_ARRAY_LENGTH(ft->ft_type);
+        p->ap_follows_alloc = false;
+    }
     else
         addrproxy_initlength(p, (LuaAddressType *)ft);
     return 0;

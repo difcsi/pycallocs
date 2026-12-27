@@ -159,6 +159,7 @@ v8::MaybeLocal<v8::Object> Proxy_NewObject(void *addr, V8ForeignType *ft)
     p->p_ptr = addr;
     p->pr_type = ft;
     p->ap_length = 0;
+    p->ap_follows_alloc = false;
     p->pr_registered = false;
     obj->SetAlignedPointerInInternalField(0, &g_brand_tag);
     obj->SetAlignedPointerInInternalField(1, p);

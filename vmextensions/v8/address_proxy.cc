@@ -36,6 +36,7 @@ static size_t elem_size(V8AddressType *at)
 
 static void addrproxy_initlength(V8Proxy *p, V8AddressType *at)
 {
+    p->ap_follows_alloc = false;
     if (!at->pointee_type) { p->ap_length = 0; return; }
     const struct uniqtype *ptyp = at->pointee_type->ft_type;
     if (UNIQTYPE_SIZE_IN_BYTES(ptyp) == 0 || !UNIQTYPE_HAS_KNOWN_LENGTH(ptyp))
@@ -47,9 +48,15 @@ static void addrproxy_initlength(V8Proxy *p, V8AddressType *at)
     void *ptr = ss_translate(p->p_ptr);
     Bounds bounds = __fetch_bounds_internal(ptr, ptyp);
     unsigned long esz = UNIQTYPE_SIZE_IN_BYTES(ptyp);
+    const void *start;
+    bool measured = !__liballocs_get_alloc_info(ptr, nullptr, &start, &p->ap_alloc_size,
+            nullptr, nullptr);
 
     if ((void *)bounds.base == ptr && bounds.size != 1)
+    {
         p->ap_length = bounds.size / esz;
+        p->ap_follows_alloc = measured;
+    }
     else if (ForeignBaseType_IsChar(ptyp) && esz == 1)
     {
         /* char pointer with unknown extent: C length = NUL terminator,
@@ -64,11 +71,24 @@ static void addrproxy_initlength(V8Proxy *p, V8AddressType *at)
             unsigned long n = 0;
             while (n < cap && ((const char *)ptr)[n] != '\0') ++n;
             p->ap_length = n;
+            p->ap_follows_alloc = measured;
         }
         else p->ap_length = 1;
     }
     else
         p->ap_length = 1; /* interior pointer to a single element */
+}
+
+static size_t addrproxy_length(V8Proxy *p)
+{
+    const void *start;
+    unsigned long size;
+    if (p->ap_follows_alloc && p->p_ptr
+            && !__liballocs_get_alloc_info(ss_translate(p->p_ptr), nullptr, &start, &size,
+                nullptr, nullptr)
+            && size != p->ap_alloc_size)
+        addrproxy_initlength(p, addr_type(p));
+    return p->ap_length;
 }
 
 /* ---- interceptors -------------------------------------------------------- */
@@ -82,7 +102,7 @@ static Intercepted indexed_get(uint32_t index,
     if (!p->p_ptr) { Throwf("access to a released foreign proxy"); return Intercepted::kYes; }
     if (!at->pointee_type)
     { Throwf("pointee foreign datatype is not handled"); return Intercepted::kYes; }
-    if (index >= p->ap_length)
+    if (index >= addrproxy_length(p))
         return Intercepted::kYes; /* undefined: JS-idiomatic bounds behaviour */
     void *item = (char *)ss_translate(p->p_ptr) + (size_t)index * elem_size(at);
     Local<Value> v;
@@ -102,7 +122,7 @@ static Intercepted indexed_set(uint32_t index, Local<Value> value,
     { Throwf("pointee foreign datatype is not handled"); return Intercepted::kYes; }
     if (!ForeignType_IsTriviallyCopiable(at->pointee_type))
     { Throwf("cannot assign elements of this type (not trivially copiable)"); return Intercepted::kYes; }
-    if (index >= p->ap_length)
+    if (index >= addrproxy_length(p))
     {
         g_isolate->ThrowException(v8::Exception::RangeError(
                 v8::String::NewFromUtf8Literal(g_isolate, "index out of range")));
@@ -124,7 +144,7 @@ static Intercepted addr_named_get(Local<v8::Name> name,
 
     if (strcmp(*key, "length") == 0)
     {
-        info.GetReturnValue().Set(v8::Number::New(g_isolate, (double)p->ap_length));
+        info.GetReturnValue().Set(v8::Number::New(g_isolate, (double)addrproxy_length(p)));
         return Intercepted::kYes;
     }
 
@@ -189,11 +209,12 @@ static void addr_slice(const v8::FunctionCallbackInfo<Value> &args)
     if (!p) { Throwf("slice: not an address proxy"); return; }
     if (!p->p_ptr) { Throwf("access to a released foreign proxy"); return; }
     V8AddressType *at = addr_type(p);
-    int64_t i = 0, j = (int64_t)p->ap_length;
+    int64_t n = (int64_t)addrproxy_length(p);
+    int64_t i = 0, j = n;
     if (args.Length() >= 1 && args[0]->IsNumber()) i = (int64_t)args[0].As<v8::Number>()->Value();
     if (args.Length() >= 2 && args[1]->IsNumber()) j = (int64_t)args[1].As<v8::Number>()->Value();
     if (i < 0) i = 0;
-    if (j > (int64_t)p->ap_length) j = (int64_t)p->ap_length;
+    if (j > n) j = n;
     if (j < i) j = i;
 
     Local<v8::Object> obj;
@@ -216,7 +237,7 @@ static void addr_str(const v8::FunctionCallbackInfo<Value> &args)
     if (!at->pointee_type || !ForeignBaseType_IsChar(at->pointee_type->ft_type))
     { Throwf("str: only available for char pointees"); return; }
     const char *s = (const char *)ss_translate(p->p_ptr);
-    size_t n = p->ap_length;
+    size_t n = addrproxy_length(p);
     while (n > 0 && s[n - 1] == '\0') --n;
     args.GetReturnValue().Set(v8::String::NewFromUtf8(g_isolate, s,
             v8::NewStringType::kNormal, (int)n).ToLocalChecked());
@@ -239,14 +260,15 @@ static void addr_tostring(const v8::FunctionCallbackInfo<Value> &args)
             && elem_size(at) == 1)
     {
         const char *s = (const char *)ss_translate(p->p_ptr);
-        size_t n = p->ap_length;
+        size_t n = addrproxy_length(p);
         while (n > 0 && s[n - 1] == '\0') --n;
         out = "<'" + std::string(s, n) + "'>";
     }
     else
     {
         out = "<[";
-        for (size_t i = 0; i < p->ap_length; ++i)
+        size_t n = addrproxy_length(p);
+        for (size_t i = 0; i < n; ++i)
         {
             if (i > 0) out += ", ";
             void *item = (char *)ss_translate(p->p_ptr) + i * elem_size(at);
@@ -390,7 +412,7 @@ static void *addrproxy_getdataptr(Local<Value> v, V8ForeignType *ft)
     /* one-element pointer cell passed where T* is expected: hand over the
      * pointer stored IN the cell (out-param/handle idiom) */
     V8Proxy *p = Proxy_Untyped(v);
-    if (p && p->p_ptr && p->ap_length == 1)
+    if (p && p->p_ptr && addrproxy_length(p) == 1)
     {
         const struct uniqtype *k = p->pr_type->ft_type;
         if (UNIQTYPE_KIND(k) == ADDRESS || UNIQTYPE_KIND(k) == ARRAY)
@@ -442,10 +464,11 @@ static bool array_fill(V8Proxy *p, Local<v8::Object> init /* empty => zero */)
     V8AddressType *at = addr_type(p);
     size_t esz = elem_size(at);
     void *raw = ss_translate(p->p_ptr);
+    size_t n = addrproxy_length(p);
 
     if (init.IsEmpty())
     {
-        memset(raw, 0, p->ap_length * esz);
+        memset(raw, 0, n * esz);
         return true;
     }
     uint32_t arglen = 0;
@@ -459,10 +482,9 @@ static bool array_fill(V8Proxy *p, Local<v8::Object> init /* empty => zero */)
         }
         arglen = (uint32_t)lv.As<v8::Number>()->Value();
     }
-    if (arglen > p->ap_length)
+    if (arglen > n)
     {
-        Throwf("sequence too long to be stored at this address (only %zu items)",
-                p->ap_length);
+        Throwf("sequence too long to be stored at this address (only %zu items)", n);
         return false;
     }
     for (uint32_t i = 0; i < arglen; ++i)
@@ -473,8 +495,8 @@ static bool array_fill(V8Proxy *p, Local<v8::Object> init /* empty => zero */)
                 at->pointee_type))
             return false;
     }
-    if (arglen < p->ap_length)
-        memset((char *)raw + (size_t)arglen * esz, 0, (p->ap_length - arglen) * esz);
+    if (arglen < n)
+        memset((char *)raw + (size_t)arglen * esz, 0, (n - arglen) * esz);
     return true;
 }
 
@@ -536,7 +558,10 @@ static MaybeLocal<Value> arrayproxy_getfrom(void *data, V8ForeignType *ft)
     if (p)
     {
         if (UNIQTYPE_HAS_KNOWN_LENGTH(ft->ft_type))
+        {
             p->ap_length = UNIQTYPE_ARRAY_LENGTH(ft->ft_type);
+            p->ap_follows_alloc = false;
+        }
         else
             addrproxy_initlength(p, (V8AddressType *)ft);
     }

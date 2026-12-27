@@ -6,6 +6,11 @@ char = m.signed_char__8
 
 int_arr = m.uint__16.array([1,2,3,4,5])
 print(int_arr)
+try:
+    int_arr[-100] = 1
+except IndexError:
+    print("IndexError")
+print(int_arr)
 
 char_arr = char.array("why not ?")
 print(char_arr)
