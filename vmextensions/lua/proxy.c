@@ -110,6 +110,12 @@ void LuaProxy_InitGCPolicy(lua_State *L)
 {
     if (lp_cache_ref != LUA_NOREF) return; /* already initialised */
 
+    if (lp_policy_id < 0)
+        lp_policy_id = __liballocs_register_gc_policy(lp_addref, lp_delref);
+    if (lp_policy_id < 0) /* raising is legal: the caller is the require loader */
+        luaL_error(L, "liballocs has no lifetime policy left for Lua proxies: "
+                "at most 3 runtimes can register one in a process");
+
     lua_newtable(L);                   /* PROXY_CACHE */
     lua_createtable(L, 0, 1);          /* its metatable */
     lua_pushstring(L, "v");
@@ -122,8 +128,6 @@ void LuaProxy_InitGCPolicy(lua_State *L)
 
     lua_newtable(L);
     lp_defer_list_ref = luaL_ref(L, LUA_REGISTRYINDEX);
-
-    lp_policy_id = __liballocs_register_gc_policy(lp_addref, lp_delref);
 }
 
 /* ---- proxy userdata ----------------------------------------------------- */

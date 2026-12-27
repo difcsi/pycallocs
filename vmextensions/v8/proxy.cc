@@ -85,12 +85,14 @@ void Proxy_EndDeferFrees()
         g_defer_list.clear(); /* Global dtors Reset; anything unadopted dies at next GC */
 }
 
-void Proxy_Init(v8::Isolate *isolate, v8::Local<v8::Context> context)
+bool Proxy_Init(v8::Isolate *isolate, v8::Local<v8::Context> context)
 {
-    g_isolate = isolate;
-    g_context.Reset(isolate, context);
     if (g_policy_id < 0)
         g_policy_id = __liballocs_register_gc_policy(v8proxy_lp_addref, v8proxy_lp_delref);
+    if (g_policy_id < 0) return false;
+    g_isolate = isolate;
+    g_context.Reset(isolate, context);
+    return true;
 }
 
 void Proxy_Teardown()

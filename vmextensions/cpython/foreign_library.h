@@ -137,7 +137,7 @@ PyObject *ForeignType_NewCell(ForeignTypeObject *elem_ftype, PyObject *init);
 PyObject *ForeignType_CellCtorZero(PyObject *args, PyObject *kwargs, ForeignTypeObject *type);
 PyObject *ForeignType_CellCtorNull(PyObject *args, PyObject *kwargs, ForeignTypeObject *type);
 
-void Proxy_InitGCPolicy();
+int Proxy_InitGCPolicy(void);
 void Proxy_Register_To_Dict(ProxyObject *proxy);
 void Proxy_Unregister_From_Dict(ProxyObject *proxy);
 ProxyObject *Proxy_GetOrCreateBase(void *addr);
