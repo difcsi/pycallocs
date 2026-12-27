@@ -33,3 +33,80 @@ int free_kept(void)
     c->value = 7;
     return (unsigned long) c == kept;
 }
+
+// A dead proxy's late finalizer must not touch an allocation that now covers
+// its address: big neighbours x and p (above tcache and fastbin sizes), p
+// directly above x, a guard directly below x so that no free chunk merges
+// with it, and one allocated after p against the top chunk (not checked to be
+// adjacent).
+struct big { int value; char pad[2044]; };
+struct cover { int value; char pad[2 * sizeof (struct big) - sizeof (int)]; };
+
+static struct big *x;
+static struct cover *n;
+static struct big *guard_lo, *guard_hi;
+
+static _Bool adjacent(struct big *lo, struct big *hi)
+{
+    unsigned long gap = (unsigned long) hi - (unsigned long) lo;
+    return gap > sizeof *lo && gap <= sizeof *lo + 64;
+}
+
+struct big *make_neighbours(void)
+{
+    for (int tries = 0; tries < 16; ++tries)  // misses stay allocated
+    {
+        guard_lo = malloc(sizeof *guard_lo);
+        struct big *lo = malloc(sizeof *lo);
+        struct big *hi = malloc(sizeof *hi);
+        guard_hi = malloc(sizeof *guard_hi);
+        if (adjacent(guard_lo, lo) && adjacent(lo, hi))
+        {
+            x = lo;
+            hi->value = 42;
+            kept = (unsigned long) hi;
+            return hi;
+        }
+    }
+    return 0;
+}
+
+struct big *kept_big(void)
+{
+    return (struct big *) kept;
+}
+
+// One call, so that nothing of Lua's runs between the frees and the malloc.
+struct cover *cover(void)
+{
+    free((void *) kept);
+    free(x);
+    n = malloc(sizeof *n);
+    return n;
+}
+
+// Whether the cover contains p's old address at a non-zero offset.
+_Bool covers(void)
+{
+    return kept > (unsigned long) n && kept < (unsigned long) n + sizeof *n;
+}
+
+void free_cover(void)
+{
+    free(n);
+}
+
+void scribble(void)
+{
+    struct cover *c = malloc(sizeof *c);
+    c->value = 7;
+}
+
+// Whether objects are Alaska handles, which the cover case is not about.
+_Bool handles(void)
+{
+    void *q = malloc(1);
+    _Bool h = (long) q < 0;
+    free(q);
+    return h;
+}
