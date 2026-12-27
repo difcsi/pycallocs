@@ -10,7 +10,7 @@ SS_SCRUBBED(PyObject *, allocs_proxy_from_address, (PyObject *self, PyObject *ar
     void *addr = PyLong_AsVoidPtr(arg);
     if (addr == NULL && PyErr_Occurred()) return NULL;
 
-    PyObject *proxy = (PyObject *) Proxy_GetOrCreateBase(addr); // new ref or NULL
+    PyObject *proxy = (PyObject *) Proxy_GetOrCreateBase(ss_handle_for(addr)); // new ref or NULL
     if (proxy == NULL)
     {
         PyErr_Format(PyExc_ValueError,

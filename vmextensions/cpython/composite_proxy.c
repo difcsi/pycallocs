@@ -84,10 +84,9 @@ static PyObject *compositeproxy_getinvalidfield(PyObject *self, void *cb)
 
 SS_SCRUBBED(PyObject *, compositeproxy_getfield, (ProxyObject *self, struct field_info *field_info), (self, field_info))
 {
-    // Re-derive the raw backing from the handle at each access (never cache it):
-    // under Alaska the GC may have relocated the backing since last time. No-op
-    // (identity) when p_ptr is already a raw pointer / Alaska is off.
-    void *field = ss_translate(self->p_ptr) + field_info->offset;
+    // Handle plus offset: a proxy of the field follows the object when it moves,
+    // under the object's one base proxy. A getfrom that reads it translates it.
+    void *field = self->p_ptr + field_info->offset;
     ForeignTypeObject *ftype = field_info->type;
     return ftype->ft_getfrom(field, ftype);
 }
@@ -244,6 +243,7 @@ static PyObject *compositeproxy_ctor(PyObject *args, PyObject *kwds, ForeignType
     if (obj)
     {
         obj->p_ptr = totally_malloc(type->ft_proxy_type->tp_itemsize);
+        obj->p_counted = 0;
         __liballocs_set_alloc_type(ss_translate(obj->p_ptr), type->ft_type);
         Proxy_Register_To_Dict(obj);
         totally_free(obj->p_ptr);  // remains kept alive by proxy object

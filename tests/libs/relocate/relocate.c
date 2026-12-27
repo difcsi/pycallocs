@@ -113,3 +113,30 @@ unsigned long ints_addr(int *arr)
 {
     return (unsigned long) alaska_translate(arr);
 }
+
+
+// A struct of structs, moved: a proxy of a field, made before the move, must
+// follow the object to its new backing.
+struct line { struct point a, b; };
+
+struct line *make_line(int ax, int ay, int bx, int by)
+{
+    struct line *l = malloc(sizeof *l);
+    l->a.x = ax;
+    l->a.y = ay;
+    l->b.x = bx;
+    l->b.y = by;
+    return l;
+}
+
+void relocate_line(struct line *l)
+{
+    hrealloc(l, 1024);
+}
+
+// The object's raw backing address, as C may hand it back: a proxy of it must be
+// the object's one base proxy.
+struct line *raw_line(struct line *l)
+{
+    return alaska_translate(l);
+}

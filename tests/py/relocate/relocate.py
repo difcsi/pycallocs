@@ -43,3 +43,23 @@ print(m.ints_addr(d) != at)
 e = m.same_ints(d)
 print(len(e))
 print(e[0], e[44], sum(e))
+
+# A field's proxy, made before the object moved, follows it; dropping it leaves
+# the object held.
+import allocs
+l = m.make_line(1, 2, 3, 4)
+before = allocs.debug_handle_info(l)[2]
+a = l.a
+m.relocate_line(l)
+l.a.x = 10
+print(a.x)
+del a
+import gc; gc.collect()
+print(l.b.y)
+print(allocs.debug_handle_info(l)[2] == before)
+
+# A raw address of the object, from C, is proxied through its handle.
+r = m.raw_line(l)
+print(r is l)
+print(r.a.x)
+print(allocs.proxy_from_address(m.backing_addr(l)) is l)

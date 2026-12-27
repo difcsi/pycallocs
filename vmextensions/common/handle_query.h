@@ -78,6 +78,11 @@ extern unsigned long alaska_collect_cycles(void) __attribute__((weak));
  * Alaska that has none. */
 struct allocator;
 extern struct allocator __alaska_heap_allocator __attribute__((weak));
+
+/* Alaska: the handle (with offset) of a raw address inside a sized object, or
+ * NULL for none or a huge object (runtime/rt/liballocs_export.cpp). Weak, for an
+ * Alaska that has none. */
+extern void *alaska_handle_for(void *backing) __attribute__((weak));
 #endif /* SS_HAVE_ALASKA */
 
 /* liballocs query aliases (query.c): __liballocs_get_base /
@@ -127,6 +132,21 @@ SS_ALWAYS_INLINE void *ss_translate(void *ptr)
 #else
 	return ptr;
 #endif
+}
+
+/* The handle (with offset) by which a raw address of an Alaska object is
+ * reached, so that a proxy made of it follows the object when it moves. Handles,
+ * other memory and huge objects pass through. */
+SS_ALWAYS_INLINE void *ss_handle_for(void *ptr)
+{
+#ifdef SS_HAVE_ALASKA
+	if ((intptr_t) ptr > 0 && &alaska_handle_for)
+	{
+		void *handle = alaska_handle_for(ptr);
+		if (handle) { ss_raw_seen = 1; return handle; }
+	}
+#endif
+	return ptr;
 }
 
 /* Pin a handle so its backing object cannot be relocated by the GC until the
