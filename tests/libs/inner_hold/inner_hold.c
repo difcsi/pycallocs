@@ -51,11 +51,24 @@ unsigned long pair_addr(struct pair *p)
     return address(p);
 }
 
-// Whether objects are Alaska handles, which this test is not about
-// (gc_handle_hold is).
+// Whether objects are Alaska handles.
 _Bool handles(void)
 {
     return (long) cell < 0;
+}
+
+// Alaska's collector, which frees what C freed while C memory still referred
+// to it, once nothing does.
+extern unsigned long alaska_collect_cycles(void) __attribute__((weak));
+
+_Bool has_collector(void)
+{
+    return &alaska_collect_cycles != 0;
+}
+
+void collect(void)
+{
+    alaska_collect_cycles();
 }
 
 void free_pair(struct pair *p)
