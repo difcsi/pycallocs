@@ -110,3 +110,28 @@ _Bool handles(void)
     free(q);
     return h;
 }
+
+// Whether a held block's free has happened: C frees it while a proxy holds it,
+// and glibc's free writes its links over the first two words when it goes.
+struct canary { unsigned long word[4]; };
+
+static struct canary *canary;
+
+struct canary *make_canary(void)
+{
+    canary = malloc(sizeof *canary);
+    for (int i = 0; i < 4; ++i)
+        canary->word[i] = 0x5e5e5e5e5e5e5e5eul;
+    return canary;
+}
+
+void free_canary(void)
+{
+    free(canary);
+}
+
+_Bool canary_freed(void)
+{
+    return canary->word[0] != 0x5e5e5e5e5e5e5e5eul
+        || canary->word[1] != 0x5e5e5e5e5e5e5e5eul;
+}

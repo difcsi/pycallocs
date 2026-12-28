@@ -7,6 +7,8 @@
  *                  field keeps the proxy (and its chunk) alive; maintained
  *                  by the liballocs GC-policy callbacks
  *   g_defer_list - strong parking for proxies doomed inside a foreign call
+ *   g_owner      - strong: address -> the V8Proxy* that holds the allocation;
+ *                  an id, which keeps nothing alive
  *
  * V8 weak-callback rules shape finalization: the FIRST pass may only Reset
  * the triggering handle (plus plain C work); V8 API use goes in the SECOND
@@ -33,6 +35,7 @@ static char g_brand_tag; /* address = the proxy brand */
 static std::unordered_map<uintptr_t, V8Proxy *> g_cache;
 static std::unordered_map<uintptr_t, v8::Global<v8::Object>> g_slot_refs;
 static std::vector<v8::Global<v8::Object>> g_defer_list;
+static std::unordered_map<uintptr_t, V8Proxy *> g_owner;
 static int g_policy_id = -1;
 static int g_defer_depth = 0;
 
@@ -101,6 +104,8 @@ void Proxy_Teardown()
 {
     g_slot_refs.clear();
     g_defer_list.clear();
+    g_cache.clear();
+    g_owner.clear();
     g_context.Reset();
     g_isolate = nullptr; /* late liballocs callbacks become no-ops */
 }
@@ -116,14 +121,29 @@ V8Proxy *Proxy_Untyped(v8::Local<v8::Value> v)
     return static_cast<V8Proxy *>(obj->GetAlignedPointerFromInternalField(1));
 }
 
-/* True iff the cache maps p's address to another proxy: one made between p's
- * passes, whose attach found p's policy bit already set. The bit is then that
- * proxy's to clear. Relies on V8 running every pending second pass before the
- * next GC (checked in 13.6), so that proxy cannot die before p's finishes. */
-static bool cache_has_other(V8Proxy *p)
+/* The hold on an allocation belongs to its key's owner: the proxy registered
+ * last, which may replace one awaiting its second pass (whose cache entry the
+ * first pass erased) and takes over its hold. The record is cleared only by its
+ * owner's release or second pass; a registered proxy is deleted only after its
+ * second pass has run, and an unregistered one is never in the record, so the
+ * record never names a deleted proxy and a stale id never matches. */
+
+/* Makes p its key's owner; true iff the key had none (p then takes the hold). */
+static bool owner_take(V8Proxy *p)
 {
-    auto it = g_cache.find(addr_key(p->p_ptr));
-    return it != g_cache.end() && it->second != p;
+    V8Proxy *&owner = g_owner[addr_key(p->p_ptr)];
+    bool first = !owner;
+    owner = p;
+    return first;
+}
+
+/* True iff p owned its key; the record is then cleared (p releases the hold). */
+static bool owner_drop(V8Proxy *p)
+{
+    auto it = g_owner.find(addr_key(p->p_ptr));
+    if (it == g_owner.end() || it->second != p) return false;
+    g_owner.erase(it);
+    return true;
 }
 
 /* Weak finalization, two passes (see file header). */
@@ -132,13 +152,13 @@ static void proxy_weak_second_pass(const v8::WeakCallbackInfo<V8Proxy> &data)
     V8Proxy *p = data.GetParameter();
     /* V8 API legal here, JS forbidden. The detach may free the chunk ->
      * lp_delref for its tracked slots (map + Global ops only). */
-    if (p->pr_registered && p->p_ptr)
+    if (p->pr_registered && p->p_ptr && owner_drop(p))
     {
         if (ss_is_handle(p->p_ptr) && p->pr_by_policy)
-            ss_release_handle(p->p_ptr, cache_has_other(p) ? -1 : g_policy_id);
+            ss_release_handle(p->p_ptr, g_policy_id);
         else if (ss_is_handle(p->p_ptr))
             ss_dec_refcount(p->p_ptr);
-        else if (!cache_has_other(p))
+        else
             __liballocs_detach_lifetime_policy(g_policy_id, ss_translate(p->p_ptr));
     }
     delete p;
@@ -188,17 +208,21 @@ v8::MaybeLocal<v8::Object> Proxy_NewObject(void *addr, V8ForeignType *ft)
 /* Registers p, at its allocation's base. */
 static void register_base(V8Proxy *p)
 {
-    g_cache[addr_key(p->p_ptr)] = p;
-    if (ss_is_handle(p->p_ptr))
-    {
-        p->pr_by_policy = ss_is_base_handle(p->p_ptr);
-        if (p->pr_by_policy) ss_hold_handle(p->p_ptr, g_policy_id);
-        else ss_inc_refcount(p->p_ptr);
-    }
-    else
-        __liballocs_attach_lifetime_policy(g_policy_id, ss_translate(p->p_ptr));
+    bool first = owner_take(p);
     p->pr_registered = true;
     p->pr_untyped = false;
+    if (ss_is_handle(p->p_ptr))
+        p->pr_by_policy = ss_is_base_handle(p->p_ptr);
+    if (first)
+    {
+        if (ss_is_handle(p->p_ptr) && p->pr_by_policy)
+            ss_hold_handle(p->p_ptr, g_policy_id);
+        else if (ss_is_handle(p->p_ptr))
+            ss_inc_refcount(p->p_ptr);
+        else
+            __liballocs_attach_lifetime_policy(g_policy_id, ss_translate(p->p_ptr));
+    }
+    g_cache[addr_key(p->p_ptr)] = p;
 }
 
 void Proxy_Register(v8::Local<v8::Object> obj)
@@ -493,12 +517,15 @@ void Proxy_ReleaseCallback(const v8::FunctionCallbackInfo<v8::Value> &args)
 
     if (p->pr_registered)
     {
-        if (ss_is_handle(p->p_ptr) && p->pr_by_policy)
-            ss_release_handle(p->p_ptr, cache_has_other(p) ? -1 : g_policy_id);
-        else if (ss_is_handle(p->p_ptr))
-            ss_dec_refcount(p->p_ptr);
-        else if (!cache_has_other(p))
-            __liballocs_detach_lifetime_policy(g_policy_id, ss_translate(p->p_ptr));
+        if (owner_drop(p))
+        {
+            if (ss_is_handle(p->p_ptr) && p->pr_by_policy)
+                ss_release_handle(p->p_ptr, g_policy_id);
+            else if (ss_is_handle(p->p_ptr))
+                ss_dec_refcount(p->p_ptr);
+            else
+                __liballocs_detach_lifetime_policy(g_policy_id, ss_translate(p->p_ptr));
+        }
         auto it = g_cache.find(addr_key(p->p_ptr));
         if (it != g_cache.end() && it->second == p) g_cache.erase(it);
         p->pr_registered = false;
