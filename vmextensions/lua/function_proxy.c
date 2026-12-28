@@ -164,6 +164,8 @@ static int funproxy_call(lua_State *L)
         if (sizeof(ffi_arg) > retsize) retsize = sizeof(ffi_arg);
         char retval[retsize];
 
+        for (unsigned i = 0; i < narg; ++i)
+            ff_args[i] = ss_translate(ff_args[i]);
         ffi_call(type->ff_cif, (void (*)(void))self->p_ptr, retval, ff_args);
 
         char *retp = retval;
