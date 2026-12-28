@@ -96,14 +96,34 @@ void free_middle(void)
     free(middle);
 }
 
-// An interior pointer into a block liballocs has no type for (allocated
-// inside libc), whose base proxy is a byte array that only holds it.
+// A block liballocs has no type for: from libc's strdup, or under Alaska, whose
+// strdup is compiled into this file, from its halloc called directly, which
+// notes no allocation site (as in gc_handle_hold).
+#ifdef ALASKA_PREFIXED_NAMES
+#define HALLOC "alaska_halloc"
+#else
+#define HALLOC "halloc"
+#endif
+extern void *dlsym(void *handle, const char *name);
 extern char *strdup(const char *s);
+
+static char *untyped_block(void)
+{
+    static const char s[] = "0123456789abcde";
+    char *(*get_block)(__SIZE_TYPE__) = dlsym(0, HALLOC);
+    if (!get_block) return strdup(s);
+    char *b = get_block(sizeof s);
+    for (unsigned i = 0; i < sizeof s; ++i) b[i] = s[i];
+    return b;
+}
+
+// An interior pointer into an untyped block, whose base proxy is a byte array
+// that only holds it.
 static char *block;
 
 int **untyped_cell(void)
 {
-    block = strdup("0123456789abcde");
+    block = untyped_block();
     ((int *) block)[1] = 42;
     int **c = malloc(sizeof *c);
     __liballocs_set_alloc_type(c, __liballocs_get_alloc_type(&one_pointer));
@@ -145,7 +165,7 @@ static char *loose;
 
 void *untyped_void(void)
 {
-    if (!loose) loose = strdup("0123456789abcde");
+    if (!loose) loose = untyped_block();
     return loose + 4;
 }
 
@@ -162,6 +182,6 @@ unsigned long addr_of(void *v)
 // A void * to the start of that block.
 void *untyped_void_base(void)
 {
-    if (!loose) loose = strdup("0123456789abcde");
+    if (!loose) loose = untyped_block();
     return loose;
 }
