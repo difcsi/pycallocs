@@ -7,9 +7,6 @@
 #include <vector>
 #include "pycpputils.hpp"
 
-// linkpy.h's type for any Python object.
-struct linkpy_object;
-
 namespace linkpy::py {
 
 // What the arguments of one call borrow, until C has returned.
@@ -84,9 +81,6 @@ inline bool failed_at(const Place &at)
 #endif
     return false;
 }
-
-template <typename T>
-constexpr bool is_length = std::is_integral_v<T> && !std::is_same_v<T, bool>;
 
 // A struct of a pointer to const bytes or characters and their number.
 template <typename T>
@@ -338,10 +332,21 @@ public:
     bool raised() const noexcept;
 };
 
-// The Python value of a C function's result, or nullptr with an exception set.
 template <typename R>
-PyObject *result_to_python(const R &result)
+bool is_error(const R &result)
 {
+    if constexpr (is_tagged<R>())
+        return static_cast<unsigned long long>(result.[:members_of<R>()[0]:]) == 0;
+    else
+        return false;
+}
+
+// The Python value of the result of the C function `name`, or nullptr with an exception set.
+template <typename R>
+PyObject *result_to_python(const R &result, const char *name)
+{
+    if (is_error(result))
+        return PyErr_Format(PyExc_RuntimeError, "%s() failed", name);
     if constexpr (is_bound<R>())
         return callable(result);
     else if constexpr (std::is_same_v<R, const char *>)
@@ -357,8 +362,7 @@ PyObject *result_to_python(const R &result)
         }
         catch (const std::exception &e)
         {
-            PyErr_SetString(PyExc_RuntimeError, e.what());
-            return nullptr;
+            return PyErr_Format(PyExc_RuntimeError, "the result of %s(): %s", name, e.what());
         }
 }
 
@@ -410,7 +414,11 @@ struct BoundCall<R (*)(void *, Args...)>
         else
         {
             const R result = fn(self, std::get<I>(values)...);
-            return scope.raised() ? nullptr : result_to_python(result);
+            if (scope.raised())
+                return nullptr;
+            PyObject *value = result_to_python(result, name);
+            free_given(result);
+            return value;
         }
     }
 

@@ -477,3 +477,18 @@ add_test(NAME python_callback_messages
 set_tests_properties(python_callback_messages PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/callback"
     ENVIRONMENT "${_callback_env}")
+
+# values: text, bytes, lists, dicts and tagged structs from C to Python, and
+# back from C functions. values_messages: where in an argument a value is.
+add_linkpy_test(values LANG python PRELINK)
+get_test_property(python_values ENVIRONMENT _values_env)
+add_test(NAME python_values_messages
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_tagged_messages.sh" $<TARGET_FILE:python_values_main>
+            "^linkpy: ERROR: values\\.show_text: argument 1: a NULL pointer with a length of 1$"
+            "^linkpy: ERROR: values\\.show_bytes: argument 1: a length of -1$"
+            "^linkpy: ERROR: values\\.show_odds: argument 1, item 0: TypeError: .*unhashable type: 'list'"
+            "^linkpy: ERROR: values\\.show_value: argument 1: its tag is 9, which no arm has$"
+            "^linkpy: ERROR: values\\.show_table: argument 1, item 3, member 'value': its tag is the error$")
+set_tests_properties(python_values_messages PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/values"
+    ENVIRONMENT "${_values_env}")

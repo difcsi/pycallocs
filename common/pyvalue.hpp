@@ -1,10 +1,251 @@
 #pragma once
-#include <cstddef>
+// Values from C that are more than a number, a string or a struct: text, bytes,
+// lists, dicts and tagged structs. The linker has checked their types (ToPython
+// in dwarfmap.cpp).
+#include <Python.h>
+#include <cstdlib>
+#include <stdexcept>
+#include <string>
+#include "pytagged.hpp"
 
 namespace linkpy::py {
+
+template <typename T>
+PyObject *T_to_PyObject(const T &value);
 
 // linkpy.h's typedefs, as types C++ tells from char and size_t.
 enum class latin1 : char {};
 enum class dict_len : std::size_t {};
+
+template <typename T>
+constexpr bool is_length = std::is_integral_v<T> && !std::is_same_v<T, bool>;
+
+// The types of the two members of a struct of two, else void.
+template <typename T, std::size_t I>
+consteval std::meta::info member_type()
+{
+    if constexpr (std::is_class_v<T> && std::is_aggregate_v<T>)
+        if (members_of<T>().size() == 2)
+            return std::meta::type_of(members_of<T>()[I]);
+    return ^^void;
+}
+
+template <typename T>
+consteval bool is_text()
+{
+    using Data = [:member_type<T, 0>():];
+    using Length = [:member_type<T, 1>():];
+    return std::is_pointer_v<Data> && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<Data>>, latin1> && is_length<Length>;
+}
+
+template <typename T>
+consteval bool is_bytes()
+{
+    using Data = [:member_type<T, 0>():];
+    using Length = [:member_type<T, 1>():];
+    return std::is_pointer_v<Data> && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<Data>>, unsigned char>
+        && is_length<Length>;
+}
+
+template <typename T>
+consteval bool points_to_structs()
+{
+    using Data = [:member_type<T, 0>():];
+    using Item = std::remove_cv_t<std::remove_pointer_t<Data>>;
+    return std::is_pointer_v<Data> && std::is_class_v<Item> && !std::is_same_v<Item, ::linkpy_object>;
+}
+
+template <typename T>
+consteval bool is_list()
+{
+    using Length = [:member_type<T, 1>():];
+    return points_to_structs<T>() && is_length<Length>;
+}
+
+template <typename T>
+consteval bool is_dict()
+{
+    using Length = [:member_type<T, 1>():];
+    return points_to_structs<T>() && std::is_same_v<Length, dict_len>;
+}
+
+// A value of C's that cannot be a Python value, and where in an argument it is.
+struct Unconvertible : std::runtime_error
+{
+    std::string place;
+    std::string reason;
+    Unconvertible(std::string at, std::string why)
+        : std::runtime_error(at.empty() ? why : at + ": " + why), place(std::move(at)), reason(std::move(why)) {}
+    explicit Unconvertible(std::string why) : Unconvertible("", std::move(why)) {}
+    Unconvertible in(const std::string &outer) const { return {place.empty() ? outer : outer + ", " + place, reason}; }
+};
+
+// Throws the current Python exception as an Unconvertible.
+[[noreturn]] void python_failed();
+
+inline PyObject *checked(PyObject *object)
+{
+    if (object == nullptr)
+        python_failed();
+    return object;
+}
+
+// The first of `counted`'s items and how many there are.
+template <typename T>
+auto items_of(const T &counted, Py_ssize_t &n)
+{
+    constexpr auto data = members_of<T>()[0];
+    constexpr auto len = members_of<T>()[1];
+    n = static_cast<Py_ssize_t>(counted.[:len:]);
+    if (n < 0)
+        throw Unconvertible("a length of " + std::to_string(n));
+    if (counted.[:data:] == nullptr && n > 0)
+        throw Unconvertible("a NULL pointer with a length of " + std::to_string(n));
+    return counted.[:data:];
+}
+
+template <typename T>
+PyObject *text_to_python(const T &text)
+{
+    Py_ssize_t n;
+    const auto *data = items_of(text, n);
+    return checked(PyUnicode_DecodeLatin1(n ? reinterpret_cast<const char *>(data) : "", n, "strict"));
+}
+
+template <typename T>
+PyObject *bytes_to_python(const T &bytes)
+{
+    Py_ssize_t n;
+    const auto *data = items_of(bytes, n);
+    return checked(PyBytes_FromStringAndSize(n ? reinterpret_cast<const char *>(data) : "", n));
+}
+
+// T_to_PyObject for a value in another: `where` it is, for messages.
+template <typename T>
+PyObject *part_to_python(const T &value, const char *where)
+{
+    try
+    {
+        return T_to_PyObject(value);
+    }
+    catch (const Unconvertible &e)
+    {
+        throw e.in(std::string("member '") + where + "'");
+    }
+}
+
+template <typename T>
+PyObject *list_to_python(const T &list)
+{
+    Py_ssize_t n;
+    const auto *items = items_of(list, n);
+    PyRef result(checked(PyList_New(n)));
+    for (Py_ssize_t i = 0; i < n; ++i)
+        try
+        {
+            PyList_SET_ITEM(result.get(), i, T_to_PyObject(items[i]));
+        }
+        catch (const Unconvertible &e)
+        {
+            throw e.in("item " + std::to_string(i));
+        }
+    return Py_NewRef(result.get());
+}
+
+template <typename T>
+PyObject *dict_to_python(const T &dict)
+{
+    Py_ssize_t n;
+    const auto *items = items_of(dict, n);
+    PyRef result(checked(PyDict_New()));
+    for (Py_ssize_t i = 0; i < n; ++i)
+        try
+        {
+            PyRef key(part_to_python(items[i].key, "key"));
+            PyRef value(part_to_python(items[i].value, "value"));
+            if (PyDict_SetItem(result.get(), key.get(), value.get()) < 0)
+                python_failed();
+        }
+        catch (const Unconvertible &e)
+        {
+            throw e.in("item " + std::to_string(i));
+        }
+    return Py_NewRef(result.get());
+}
+
+template <typename T>
+PyObject *tagged_to_python(const T &tagged)
+{
+    constexpr auto tag = members_of<T>()[0];
+    constexpr auto arms = members_of<T>()[1];
+    using Tag = [:std::meta::type_of(tag):];
+    using Arms = [:std::meta::type_of(arms):];
+    constexpr std::size_t count = members_of<Arms>().size();
+    constexpr bool has_none = std::meta::enumerators_of(^^Tag).size() == count + 2;
+    const auto which = static_cast<unsigned long long>(tagged.[:tag:]);
+    if (which == 0)
+        throw Unconvertible("its tag is the error");
+    if (has_none && which == count + 1)
+        return Py_NewRef(Py_None);
+    PyObject *result = nullptr;
+    std::size_t index = 0;
+    template for (constexpr auto arm : members_of<Arms>())
+        if (++index == which)
+            result = T_to_PyObject(tagged.[:arms:].[:arm:]);
+    if (result == nullptr)
+        throw Unconvertible("its tag is " + std::to_string(which) + ", which no arm has");
+    return result;
+}
+
+// Free what a C function called from Python gave with its result: the data of
+// text, bytes, lists and dicts that is not const, the items' before the array.
+template <typename T>
+void free_given(const T &value) noexcept;
+
+template <typename T>
+void free_data(const T &counted) noexcept
+{
+    constexpr auto data = members_of<T>()[0];
+    using Data = [:std::meta::type_of(data):];
+    if constexpr (!std::is_const_v<std::remove_pointer_t<Data>>)
+        std::free(counted.[:data:]);
+}
+
+template <typename T>
+void free_items(const T &counted) noexcept
+{
+    constexpr auto data = members_of<T>()[0];
+    constexpr auto len = members_of<T>()[1];
+    if (counted.[:data:] != nullptr)
+        for (long long i = 0; i < static_cast<long long>(counted.[:len:]); ++i)
+            free_given(counted.[:data:][i]);
+    free_data(counted);
+}
+
+template <typename T>
+void free_arm(const T &tagged) noexcept
+{
+    constexpr auto tag = members_of<T>()[0];
+    constexpr auto arms = members_of<T>()[1];
+    using Arms = [:std::meta::type_of(arms):];
+    std::size_t index = 0;
+    template for (constexpr auto arm : members_of<Arms>())
+        if (++index == static_cast<unsigned long long>(tagged.[:tag:]))
+            free_given(tagged.[:arms:].[:arm:]);
+}
+
+template <typename T>
+void free_given(const T &value) noexcept
+{
+    if constexpr (is_text<T>() || is_bytes<T>())
+        free_data(value);
+    else if constexpr (is_list<T>() || is_dict<T>())
+        free_items(value);
+    else if constexpr (is_tagged<T>())
+        free_arm(value);
+    else if constexpr (std::is_class_v<T>)
+        template for (constexpr auto member : members_of<T>())
+            free_given(value.[:member:]);
+}
 
 } // namespace linkpy::py

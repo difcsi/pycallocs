@@ -449,8 +449,8 @@ Other functions behave as before: an exception in a non-void one ends the
 process.
 
 **What is refused**, when the library is loaded or prelinked, with the reason:
-a union anywhere but in a returned tagged struct, a tag that does not match the
-arms, two arms for the same kind of value, a bit-field, a packed or
+a union outside a tagged struct, a tag that does not match the
+arms, two arms for the same kind of value in a returned one, a bit-field, a packed or
 over-aligned struct. The Lua side, VM hosts and the
 uniqtype mode do not support tagged structs.
 
@@ -458,6 +458,45 @@ Function pointers from Python need libffi: a `LINKSTUB_BUILD_CMD` written by han
 link `-lffi`, or the program stops with `undefined symbol: ffi_...`. A linkstub
 without them does not load libffi. See the
 `python_tagged_return`, `python_iter_return` and `python_wsgi_return` tests.
+
+## Passing text, lists, dicts and tagged structs to Python
+
+Besides numbers, strings and structs, C can pass these by value, as arguments of
+a Python function and as results of a C function called from Python:
+
+| C | Python |
+|---|---|
+| struct of a `linkpy_latin1 *` and an integer | `str`, from Latin-1 |
+| struct of an `unsigned char *` and an integer | `bytes` |
+| struct of a pointer to structs and an integer | `list` |
+| the same with a `linkpy_dict_len`, the structs being of exactly `key` and `value` | `dict` |
+| tagged struct (above) | the arm its tag names; `None` for no value |
+
+```c
+#include "linkpy.h"      /* linker/include */
+
+struct text  { const linkpy_latin1 *data; size_t len; };
+struct entry { struct text key; struct text value; };
+struct table { const struct entry *items; linkpy_dict_len len; };
+extern int configure(struct table options);      /* def configure(options): options["a"] */
+```
+
+They can be in each other and in other structs. Python gets copies. If a key comes
+twice, the last one counts. A NULL pointer is fine if the length is 0. In this
+direction the arms of a tagged struct may be of any type Python can take, also
+several of the same.
+
+A value that cannot be converted, such as a tag that is the error, is reported
+with its place (`argument 1, item 3, member 'value': its tag is the error`). A
+function that returns a tagged struct then gives the error tag; others end the
+process.
+
+**Memory** of an argument stays C's. In the *result* of a C function called from
+Python, `const` decides: data that is not `const` is given to LinkPy, which calls
+`free()` on it, on the items' data first and then on the array; `const` data is
+only copied. A `char *` is never freed.
+
+Programs compiled by Alaska cannot use these types yet.
 
 ## Passing C functions to Python
 
@@ -500,18 +539,20 @@ An argument of the wrong type is a `TypeError` that says where it is
 `OverflowError`, text that cannot be encoded a `UnicodeEncodeError`, and a `str`
 with a NUL character for a `const char *` a `ValueError`. C is not called then.
 
-**The result** becomes a Python value as an argument of a Python function does.
-It can also be another function with its `void *`.
+**The result** becomes a Python value as an argument of a Python function does,
+also a list, a dict or another function with its `void *`.
 
 **Errors.** C reports one with `linkpy_raise("message")` and returns anything.
-Python gets a `RuntimeError` instead of the result.
+Python gets a `RuntimeError` instead of the result, which is dropped unread: C
+frees what it allocated before raising. A tagged result with the error tag is a
+`RuntimeError` too.
 
 The GIL is held while the C function runs.
 
 **What is refused**, when the library is loaded or prelinked, with the reason: a
-function pointer without its `void *`, one inside a larger struct, one returned
-outside a tagged struct, a variadic one, and arguments and results of other
-types, among them tagged structs. The Lua side, VM hosts and the uniqtype mode do
+function pointer without its `void *`, one returned outside a tagged struct, a
+variadic one, and arguments and results of other types, among them dicts and
+tagged structs as arguments. The Lua side, VM hosts and the uniqtype mode do
 not support functions. See the `python_callback` and `python_wsgi_return` tests.
 
 ## Hosting in a long-running program
