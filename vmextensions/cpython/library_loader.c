@@ -203,6 +203,7 @@ static void add_base_types_to_module(struct add_sym_ctxt *ctxt)
 
 static PyObject *libloader_exec(LibraryLoaderObject *self, PyObject *module)
 {
+    ss_join();
     struct add_sym_ctxt ctxt;
     ctxt.module = module;
     ctxt.loader = self;

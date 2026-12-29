@@ -3,6 +3,7 @@
 
 #ifdef SS_HAVE_ALASKA
 int ss_raw_seen;
+__thread char ss_joined __attribute__((tls_model("initial-exec")));
 
 /* The deepest foreign call or proxy access the tests make uses under 7 KiB of
  * stack below its entry point, after the first call of a function proxy (which

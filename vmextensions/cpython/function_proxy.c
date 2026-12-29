@@ -322,6 +322,7 @@ typedef void (*ffi_closure_func)(ffi_cif *, void *, void **, void*);
 
 static void closureproxy_call(ffi_cif *cif, void *ret, void **args, ClosureProxyObject *closure)
 {
+    ss_join();
     // FIXME: Will break if subclassing (but what's the point in doing this anyway...)
     FunctionProxyTypeObject *fun_type =
         (FunctionProxyTypeObject *) Py_TYPE(closure)->tp_base;

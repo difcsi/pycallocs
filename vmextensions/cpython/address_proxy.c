@@ -627,6 +627,7 @@ static int addrproxy_traverse_items(AddressProxyObject *self, Py_ssize_t len,
 
 static int addrproxy_traverse(AddressProxyObject *self, visitproc visit, void *arg)
 {
+    ss_join();
     ForeignTypeObject *elem_type = ((AddressProxyTypeObject *) Py_TYPE(self))->pointee_type;
     // Check if the elem type must be traversed
     if (!elem_type->ft_traverse) return 0;

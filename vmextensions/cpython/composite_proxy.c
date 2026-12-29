@@ -323,11 +323,13 @@ static int compositeproxy_traverse_ft(void *data, visitproc visit, void *arg, st
 
 static int compositeproxy_traverse_py(ProxyObject *self, visitproc visit, void *arg)
 {
+    ss_join();
     return compositeproxy_traverse(self->p_ptr, Py_TYPE(self), visit, arg);
 }
 
 static int compositeproxy_clear_py(ProxyObject *self)
 {
+    ss_join();
     return compositeproxy_traverse(self->p_ptr, Py_TYPE(self), Proxy_ClearRef, NULL);
 }
 

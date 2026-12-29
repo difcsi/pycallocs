@@ -64,6 +64,7 @@ static void add_type_field(lua_State *L, const char *name, struct uniqtype *u)
 
 int luaopen_luaproxy(lua_State *L)
 {
+    ss_join(); /* the state's one thread */
     /* liballocs GC-policy callbacks carry no context: luaproxy serves exactly
      * one lua_State per process (its main thread). */
     lua_rawgeti(L, LUA_REGISTRYINDEX, LUA_RIDX_MAINTHREAD);

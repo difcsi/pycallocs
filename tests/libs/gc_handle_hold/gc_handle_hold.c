@@ -33,6 +33,29 @@ void set_slot(struct node *n)
     slot = n;
 }
 
+// Takes the object out of the slot, and works on: only this call refers to it, on
+// whatever thread it was made. Its memory, if it is freed, is used again.
+extern int usleep(unsigned usecs);
+extern void alaska_join_thread(void) __attribute__((weak));
+
+_Bool threads_can_join(void)
+{
+    return &alaska_join_thread != 0;
+}
+
+int take_slot(int ms)
+{
+    struct node *n = slot;
+    slot = 0;
+    usleep(ms * 1000);
+    for (int i = 0; i < 64; ++i)
+    {
+        struct node *other = malloc(sizeof *other);
+        other->value = -1;
+    }
+    return n->value;
+}
+
 void clear_slot(void)
 {
     slot = 0;
