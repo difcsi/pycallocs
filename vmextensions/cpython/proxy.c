@@ -1,5 +1,9 @@
 #include "foreign_library.h"
+#include <pointer_slots.h>
 #include <dlfcn.h>
+
+// Function prototype usually found in liballocs_private.h (see address_proxy.c).
+void __notify_ptr_write(const void **dest, const void *val);
 
 #if PY_VERSION_HEX < 0x030D0000
 #error "pycallocs needs Python >= 3.13 (PyDict_Pop)"
@@ -44,6 +48,7 @@ static ProxyObject *lookup_proxydict(const void *addrlike)
     return PyLong_AsVoidPtr(proxy_ptr);
 }
 
+// `from` is the proxy's own p_ptr, or an ss_slot_key().
 void Proxy_AddRefTo(ProxyObject *target_proxy, const void **from)
 {
     PyObject *from_key = PyLong_FromVoidPtr(from);
@@ -71,10 +76,11 @@ static void proxy_addref(const void *target, const void **from)
     assert(target_proxy);
     assert(target_proxy->p_ptr == target);
 
-    Proxy_AddRefTo(target_proxy, from);
+    Proxy_AddRefTo(target_proxy, ss_slot_key(from));
 }
 
-static void proxy_delref(const void *target, const void **from)
+// `from` as for Proxy_AddRefTo.
+static void drop_ref(const void *target, const void **from)
 {
     /* We can ignore the target and just delete the entry in
      * proxy_pointing_addr_dict. */
@@ -133,6 +139,11 @@ static void proxy_delref(const void *target, const void **from)
     Py_DECREF(from_key);
 }
 
+static void proxy_delref(const void *target, const void **from)
+{
+    drop_ref(target, ss_slot_key(from));
+}
+
 static int proxy_gc_policy_id = -1;
 
 int Proxy_InitGCPolicy(void)
@@ -163,6 +174,7 @@ static void register_base(ProxyObject *proxy)
     // Not a query-found base unless Proxy_GetOrCreateBase says so after this.
     proxy->p_query_base = 0;
     proxy->p_untyped = 0;
+    proxy->p_made = 0;
 
     // proxy_dict must only have a 'weak' reference
     // So use a PyLong for storing it instead of storing the object
@@ -199,6 +211,58 @@ void Proxy_Register_To_Dict(ProxyObject *proxy)
     if (at_base) register_base(proxy);
 }
 
+// The handles in the pointer slots of `region`, once per slot (members of a union
+// share theirs), in a PyMem array of *n; NULL if there are none.
+static void **handles_in(void *region, const struct uniqtype *t, size_t *n)
+{
+    *n = 0;
+    if (!ss_libalaska_is_present() || !ss_type_has_pointer(t)) return NULL;
+    size_t nwords = UNIQTYPE_SIZE_IN_BYTES(t) / sizeof (void *);
+    void **words = region, **handles = NULL;
+    for (size_t i = 0; i < nwords; ++i)
+    {
+        if (!ss_is_handle(words[i]) || !ss_type_pointer_at(t, i * sizeof (void *))) continue;
+        if (!handles && !(handles = PyMem_New(void *, nwords - i))) abort();
+        handles[(*n)++] = words[i];
+    }
+    return handles;
+}
+
+void Proxy_HoldCopied(void *region, const struct uniqtype *t)
+{
+    if (!ss_type_has_pointer(t)) return;
+    size_t nwords = UNIQTYPE_SIZE_IN_BYTES(t) / sizeof (void *);
+    const void **slots = region;
+    for (size_t i = 0; i < nwords; ++i)
+    {
+        if (!slots[i] || !ss_type_pointer_at(t, i * sizeof (void *))) continue;
+        // As addrproxy_storeinto: a handle by Alaska's count, another pointer by
+        // liballocs' policies.
+        ss_inc_refcount((void *) slots[i]);
+        __notify_ptr_write(&slots[i], slots[i]);
+    }
+}
+
+int Proxy_StoreNew(PyObject *value, void *dest, ForeignTypeObject *type)
+{
+    int r = type->ft_storeinto(value, dest, type);
+    if (r == 0 && UNIQTYPE_KIND(type->ft_type) == COMPOSITE) Proxy_HoldCopied(dest, type->ft_type);
+    return r;
+}
+
+// Lets go of memory from totally_malloc. If that frees it, the counts of the
+// handles in it go too, as Alaska drops those in an object of its own.
+static void release_made(void *mem)
+{
+    struct uniqtype *t = ss_alloc_get_type(mem);
+    size_t n = 0;
+    void **handles = t ? handles_in(mem, t, &n) : NULL;
+    __liballocs_detach_lifetime_policy(proxy_gc_policy_id, mem);
+    if (n && ss_alloc_get_base(mem) != mem)
+        for (size_t i = 0; i < n; ++i) ss_dec_refcount(handles[i]);
+    PyMem_Free(handles);
+}
+
 // Does nothing if obj has not been registered before
 // Call free on the underlying foreign object if we are the last lifetime policy
 void Proxy_Unregister_From_Dict(ProxyObject *proxy)
@@ -212,6 +276,8 @@ void Proxy_Unregister_From_Dict(ProxyObject *proxy)
         // Mirror of Proxy_Register_To_Dict.
         if (ss_is_handle(proxy->p_ptr))
             ss_release_handle(proxy->p_ptr, proxy_gc_policy_id);
+        else if (ss_libalaska_is_present() && proxy->p_made)
+            release_made(proxy->p_ptr);
         else
             __liballocs_detach_lifetime_policy(proxy_gc_policy_id, ss_translate(proxy->p_ptr));
         PyDict_DelItem(proxy_dict, proxy_key);
@@ -239,6 +305,7 @@ void Proxy_RetainStoredPtr(const void **dest, PyObject *valobj, const void *val)
     ProxyObject *proxy = (ProxyObject *) valobj;
     if (proxy->p_ptr != val) return;
 
+    dest = ss_slot_key(dest);
     PyObject *dest_key = PyLong_FromVoidPtr((void *) dest);
     int already_tracked = PyDict_Contains(proxy_pointing_addr_dict, dest_key);
     Py_DECREF(dest_key);
@@ -275,6 +342,7 @@ void Proxy_AdoptPtrFields(void *region, struct uniqtype *t)
         // Handle pointees are kept alive by Alaska's own refcount;
         // We only need to recover the edges liballocs' lifetime policy would have tracked for raw pointees.
         if (ss_is_handle(val)) return;
+        slot = ss_slot_key(slot);
         PyObject *k = PyLong_FromVoidPtr((void *) slot);
         int tracked = PyDict_Contains(proxy_pointing_addr_dict, k);
         Py_DECREF(k);
@@ -442,7 +510,7 @@ SS_SCRUBBED_VOID(proxy_dealloc, (ProxyObject *self), (self))
     Proxy_Unregister_From_Dict(self);
 
     // Notify deletion of the reference
-    proxy_delref(NULL, (const void **) &self->p_ptr);
+    drop_ref(NULL, (const void **) &self->p_ptr);
     Py_TYPE(self)->tp_free((PyObject *) self);
 }
 
@@ -509,6 +577,8 @@ PyObject *Proxy_CopyFrom(void *src, ForeignTypeObject *type)
         // instrumented); no-op when already raw / Alaska off.
         memcpy(obj->p_ptr, ss_translate(src), UNIQTYPE_SIZE_IN_BYTES(type->ft_type));
         Proxy_Register_To_Dict(obj);
+        obj->p_made = 1;
+        Proxy_HoldCopied(obj->p_ptr, type->ft_type);
         totally_free(obj->p_ptr);  // remains kept alive by proxy object
     }
     return (PyObject *) obj;
@@ -560,12 +630,14 @@ int Proxy_ClearRef(PyObject *object, void *arg)
     abort();
 }
 
+// `data` may be a handle (plus offset).
 int Proxy_TraverseRef(void *data, visitproc visit, void *arg, ForeignTypeObject* type)
 {
+    const void **slot = ss_slot_key(data);
     if (visit == Proxy_ClearRef)
     {
         // Drop the strong ref we hold for this pointer slot...
-        proxy_delref(NULL, (const void **) data);
+        drop_ref(NULL, slot);
         // ...and clear the C pointer field itself. Otherwise, when this (garbage)
         // object's chunk is later freed, liballocs' __notify_free would follow the
         // still-populated field to delref the pointee -- but during cyclic-GC
@@ -573,11 +645,13 @@ int Proxy_TraverseRef(void *data, visitproc visit, void *arg, ForeignTypeObject*
         // malloc_usable_size() on it segfaults (gc_struct_cycle). Nulling the slot
         // makes the later free a no-op for it; the delref above already accounts
         // for the dropped reference. Safe because the object is unreachable garbage.
-        *((void **) data) = NULL;
+        void **mem = ss_translate(data), *old = *mem;
+        *mem = NULL;
+        ss_dec_refcount(old);
         return 0;
     }
     // Find the base proxy referenced by the data pointer, if any
-    PyObject *key = PyLong_FromVoidPtr(data);
+    PyObject *key = PyLong_FromVoidPtr(slot);
     PyObject *target_base_proxy = PyDict_GetItem(proxy_pointing_addr_dict, key);
     Py_DECREF(key);
     Py_VISIT(target_base_proxy);

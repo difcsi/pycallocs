@@ -60,6 +60,9 @@ typedef struct {
     // that liballocs has no type with a proxy for: a byte array, never handed
     // to user code. Only read on proxies found in proxy_dict, as p_query_base.
     unsigned char p_untyped;
+    // 1 iff this proxy's memory is from totally_malloc. Only read on proxies
+    // found in proxy_dict, as p_query_base.
+    unsigned char p_made;
 } ProxyObject;
 extern PyTypeObject Proxy_Type;
 
@@ -149,6 +152,12 @@ void Proxy_RetainStoredPtr(const void **dest, PyObject *valobj, const void *val)
 // Re-establish lifetime references for the pointer fields a just-adopted foreign
 // object already holds, walking uniqtype `t` over the raw region. See proxy.c.
 void Proxy_AdoptPtrFields(void *region, struct uniqtype *t);
+// After a struct was copied to `region` (raw, not the stack): what its pointers
+// refer to is held by the copy too.
+void Proxy_HoldCopied(void *region, const struct uniqtype *t);
+// ft_storeinto to memory just made. (Elsewhere no whole struct is stored but on
+// the stack.)
+int Proxy_StoreNew(PyObject *value, void *dest, ForeignTypeObject *type);
 
 // Bracket a foreign (C) call: while the defer count is non-zero, a GC delref that
 // would drop a proxy's last reference instead parks that proxy until the outermost
