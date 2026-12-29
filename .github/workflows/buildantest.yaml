@@ -49,6 +49,12 @@ jobs:
       - name: Submodules
         run: |
           git submodule sync --recursive
+          # A build may have changed tracked files, which would keep git from moving to a new pin.
+          for m in contrib/cpython contrib/liballocs contrib/alaska; do
+            [ -e "$m/.git" ] && [ "$(git -C "$m" rev-parse HEAD)" != "$(git rev-parse "HEAD:$m")" ] || continue
+            git -C "$m" submodule foreach --recursive -q 'git reset -q --hard'
+            git -C "$m" reset -q --hard
+          done
           git submodule update --init --recursive --depth 1 contrib/cpython contrib/liballocs
           git submodule update --init --depth 1 contrib/alaska
           cache=$(dirname "$GITHUB_WORKSPACE")/ci-cache; mkdir -p "$cache/keys"; rm -f "$cache"/keys/*.want
