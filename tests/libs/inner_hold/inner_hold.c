@@ -146,3 +146,10 @@ unsigned long addr_of(void *v)
 {
     return (unsigned long) v;
 }
+
+// A void * to the start of that block.
+void *untyped_void_base(void)
+{
+    if (!loose) loose = strdup("0123456789abcde");
+    return loose;
+}

@@ -10,9 +10,11 @@
  * traverse/clear protocol for foreign memory); see the plan for the accepted
  * v1 policy and the release() escape hatch. */
 
+#define _GNU_SOURCE /* RTLD_DEFAULT */
 #include "luaproxy.h"
 
 #include <assert.h>
+#include <dlfcn.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -169,10 +171,8 @@ int LuaProxy_GC(lua_State *L)
 
     if (p->pr_registered)
     {
-        if (ss_is_handle(p->p_ptr) && p->pr_by_policy)
+        if (ss_is_handle(p->p_ptr))
             ss_release_handle(p->p_ptr, cache_has_other(L, p) ? -1 : lp_policy_id);
-        else if (ss_is_handle(p->p_ptr))
-            ss_dec_refcount(p->p_ptr);
         else if (!cache_has_other(L, p))
             __liballocs_detach_lifetime_policy(lp_policy_id, ss_translate(p->p_ptr));
         /* The weak cache entry is usually cleared already; remove it only when
@@ -234,11 +234,13 @@ LuaProxy *LuaProxy_PushNew(lua_State *L, void *addr, LuaForeignType *ft)
     p->ap_length = 0;
     p->ap_follows_alloc = false;
     p->pr_registered = false;
+    p->pr_untyped = false;
     luaL_setmetatable(L, ft->ft_mtname);
     return p;
 }
 
-void LuaProxy_Register(lua_State *L, int proxy_idx)
+/* Registers the proxy at proxy_idx, at its allocation's base. */
+static void register_base(lua_State *L, int proxy_idx)
 {
     proxy_idx = lua_absindex(L, proxy_idx);
     LuaProxy *p = (LuaProxy *)lua_touserdata(L, proxy_idx);
@@ -249,53 +251,117 @@ void LuaProxy_Register(lua_State *L, int proxy_idx)
     lua_rawseti(L, -2, addr_key(p->p_ptr));
     lua_pop(L, 1);
     p->pr_registered = true;
+    p->pr_untyped = false;
 
     /* Lua's interest in the pointee: the liballocs lifetime policy (whose
      * callbacks maintain SLOT_REFS on tracked pointer writes), with what more
-     * an Alaska handle needs (ss_hold_handle); a handle at a key that is not
-     * its allocation's base, by a count instead (ss_is_base_handle). */
+     * an Alaska handle needs (ss_hold_handle). */
     if (ss_is_handle(p->p_ptr))
-    {
-        p->pr_by_policy = ss_is_base_handle(p->p_ptr);
-        if (p->pr_by_policy) ss_hold_handle(p->p_ptr, lp_policy_id);
-        else ss_inc_refcount(p->p_ptr);
-    }
+        ss_hold_handle(p->p_ptr, lp_policy_id);
     else
         __liballocs_attach_lifetime_policy(lp_policy_id, ss_translate(p->p_ptr));
 }
 
-bool LuaProxy_GetOrCreateBase(lua_State *L, void *addr)
+void LuaProxy_Register(lua_State *L, int proxy_idx)
+{
+    /* Only an allocation's base proxy holds it: one per allocation, at its
+     * base. Memory without lifetime inserts (a closure's trampoline) is not
+     * checked. */
+    LuaProxy *p = (LuaProxy *)lua_touserdata(L, proxy_idx);
+    assert(p && p->p_ptr);
+    void *raw = ss_translate(p->p_ptr);
+    struct allocator *allocator = NULL;
+    const void *alloc_start = NULL;
+    struct liballocs_err *err = __liballocs_get_alloc_info(raw, &allocator,
+            &alloc_start, NULL, NULL, NULL);
+    bool at_base = (err && err != &__liballocs_err_unrecognised_alloc_site)
+            || !SS_ALLOCATOR_HAS_LIFETIMES(allocator) || alloc_start == raw;
+    assert(at_base);
+    if (at_base) register_base(L, proxy_idx);
+}
+
+static bool get_or_create_base(lua_State *L, void *addr, bool typed_only)
 {
     /* ft_getfrom of the base type re-enters us; break the recursion so it
-     * builds a plain unregistered proxy that we then register. */
+     * builds a plain unregistered proxy that we then register.
+     * FIXME: a Lua memory error raised while it is set leaves it set. */
     static bool creating_base = false;
     if (creating_base) return false;
 
+    /* An allocation liballocs has no type for has a base all the same. */
     struct allocator *allocator = NULL;
     const void *alloc_start = NULL;
     struct uniqtype *alloc_type = NULL;
     void *raw = ss_translate(addr);
     struct liballocs_err *err = __liballocs_get_alloc_info(raw, &allocator,
             &alloc_start, NULL, &alloc_type, NULL);
-    if (err || !SS_ALLOCATOR_HAS_LIFETIMES(allocator) || !alloc_type)
+    if ((err && err != &__liballocs_err_unrecognised_alloc_site)
+            || !SS_ALLOCATOR_HAS_LIFETIMES(allocator))
         return false;
+    if (err) alloc_type = NULL;
 
     /* liballocs answers in raw address space; recover the base addresslike. */
     void *base = (char *)addr - ((char *)raw - (char *)alloc_start);
 
     if (cache_get(L, base)) return true;
 
-    LuaForeignType *ft = LuaForeignType_GetOrCreate(L, alloc_type);
-    if (!ft) { lua_pop(L, 1); return false; } /* pop error message */
-    if (!ft->ft_mtname) return false;         /* no proxy kind for this type */
+    /* The base proxy is a proxy at the base: the type's own; an array of the
+     * type when its reader gives none there (a pointer's follows the pointer,
+     * so it is not called); a byte array that only holds when there is no
+     * type with a proxy. */
+    static struct uniqtype *byte_type;
+    static bool byte_type_looked_up;
+    if (!byte_type_looked_up)
+    {
+        byte_type_looked_up = true;
+        byte_type = dlsym(RTLD_DEFAULT, "__uniqtype____uninterpreted_byte");
+        if (!byte_type)
+            fprintf(stderr, "luaproxy: liballocs has no __uniqtype____uninterpreted_byte: "
+                "memory it has no type for is not kept alive by its proxies. "
+                "Fix: run under a liballocs that defines it\n");
+    }
+    LuaForeignType *ft = NULL;
+    if (alloc_type && !(ft = LuaForeignType_GetOrCreate(L, alloc_type)))
+        lua_pop(L, 1); /* error message */
+    bool untyped = !ft || !ft->ft_mtname;
+    if (untyped && (typed_only || !byte_type)) return false;
 
+    int top = lua_gettop(L);
     creating_base = true;
-    int r = ft->ft_getfrom(L, base, ft);
+    if (!untyped && !UNIQTYPE_IS_POINTER_TYPE(alloc_type))
+    {
+        LuaProxy *p;
+        if (ft->ft_getfrom(L, base, ft)
+                || !(p = LuaProxy_Untyped(L, -1)) || p->p_ptr != base)
+            lua_settop(L, top);
+    }
+    if (lua_gettop(L) == top)
+    {
+        LuaForeignType *arr = LuaForeignType_GetOrCreate(L,
+                __liballocs_get_or_create_flexible_array_type(
+                    untyped ? byte_type : alloc_type));
+        if (!arr || arr->ft_getfrom(L, base, arr))
+        {
+            creating_base = false;
+            lua_settop(L, top);
+            return false;
+        }
+    }
     creating_base = false;
-    if (r) { lua_pop(L, 1); return false; }
 
-    LuaProxy_Register(L, -1);
+    register_base(L, -1);
+    ((LuaProxy *)lua_touserdata(L, -1))->pr_untyped = untyped;
     return true;
+}
+
+bool LuaProxy_GetOrCreateBase(lua_State *L, void *addr)
+{
+    return get_or_create_base(L, addr, false);
+}
+
+bool LuaProxy_GetOrCreateTypedBase(lua_State *L, void *addr)
+{
+    return get_or_create_base(L, addr, true);
 }
 
 /* ---- generic vtable for proxy-kinded types ------------------------------ */
@@ -439,10 +505,8 @@ int LuaProxy_Release(lua_State *L)
 
     if (p->pr_registered)
     {
-        if (ss_is_handle(p->p_ptr) && p->pr_by_policy)
+        if (ss_is_handle(p->p_ptr))
             ss_release_handle(p->p_ptr, cache_has_other(L, p) ? -1 : lp_policy_id);
-        else if (ss_is_handle(p->p_ptr))
-            ss_dec_refcount(p->p_ptr);
         else if (!cache_has_other(L, p))
             __liballocs_detach_lifetime_policy(lp_policy_id, ss_translate(p->p_ptr));
         push_cache(L);

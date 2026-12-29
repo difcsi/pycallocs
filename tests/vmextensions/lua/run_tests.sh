@@ -48,7 +48,7 @@ export META_BASE
 export PYCALLOCS_TEST_LIBS
 
 mkdir -p "$HERE/build/out"
-pass=0; fail=0
+pass=0; fail=0; skip=0
 
 # C-driver tests (native mode only): <name>/<name>.c is compiled
 # against the fork's liblua.a and run instead of a Lua script.
@@ -120,6 +120,9 @@ for script in "$LUA_TESTS_DIR"/*/*.lua; do
         echo "FAIL $name (exit $status; stderr: $errf)"
         sed -n 1,5p "$errf" | sed 's/^/    /'
         fail=$((fail+1))
+    elif grep -q '^skipped: ' "$out"; then
+        echo "SKIP $name ($(sed -n 's/^skipped: //p' "$out"))"
+        skip=$((skip+1))
     elif [ -e "$expected" ] && ! cmp -s "$out" "$expected"; then
         echo "FAIL $name (output mismatch)"
         diff "$expected" "$out" | sed -n 1,10p | sed 's/^/    /'
@@ -131,5 +134,5 @@ for script in "$LUA_TESTS_DIR"/*/*.lua; do
 done
 
 echo "----"
-echo "$pass passed, $fail failed"
+echo "$pass passed, $fail failed$([ $skip -gt 0 ] && echo ", $skip skipped")"
 [ $fail -eq 0 ]
