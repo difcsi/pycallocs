@@ -81,6 +81,9 @@ int main(void)
     CHECK(ends(next));
     linkpy_release(next);
 
+    for (int which = 13; which <= 14; which++)
+        CHECK(open_stream(which).kind == STREAM_ERROR && closed(which) == 1);
+
     struct stream s = open_stream(9);
     CHECK(s.kind == STREAM_BYTES && s.u.body.len == 5 && memcmp(s.u.body.data, "plain", 5) == 0);
     free(s.u.body.data);

@@ -1,13 +1,15 @@
 #!/bin/sh
 # $1 = pystubgen, $2 = linkpygen, $3 = the Python template, $4 = the C compiler,
-# $5 = a Lua host template. Which tagged structs and unions a stub header may
-# use: the refused ones exit 1 with a reason, before anything is compiled.
+# $5 = a Lua host template, $6 = linkpy.h's directory. Which tagged structs,
+# unions and functions a stub header may use: the refused ones exit 1 with a
+# reason, before anything is compiled.
 set -e
 stubgen=$1
 gen=$2
 template=$3
 cc=$4
 host_template=$5
+include=$6
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -18,7 +20,7 @@ run() { # header, extra linkpygen arguments
     mkdir "$tmp/inc" "$tmp/gen" "$tmp/out"
     printf '%s\n' "$header" > "$tmp/inc/m.py.h"
     "$stubgen" "$tmp/inc/" "$tmp/gen/"
-    "$cc" -g -O0 -fPIC -shared -I "$tmp/inc" -o "$tmp/init.so" "$tmp/gen/m.py.c"
+    "$cc" -g -O0 -fPIC -shared -I "$tmp/inc" -I "$include" -o "$tmp/init.so" "$tmp/gen/m.py.c"
     status=0
     "$gen" --callee python --init "$tmp/init.so" --template "$template" --no-check \
         --build-cmd "touch liblinkstub.so #" -o "$tmp/out/libinit.so" "$@" 2> "$tmp/err" || status=$?
@@ -104,4 +106,92 @@ has 'struct s { enum : unsigned int { e0 = 0, e1 = 1, e2 = 2, e3 = 3 } kind; uni
 has 'struct c { enum : unsigned int { e0 = 0, e1 = 1, e2 = 2 } kind; union { struct { unsigned char *data; long unsigned int len; } data; } u; };'
 has 'struct anon { enum : unsigned int { e0 = 0, e1 = 1 } kind; union { bool b; } u; };'
 has 'extern "C" anon g(int a)'
+bound() { # a function pointer named fn
+    printf 'struct cb { %s; void *self; }; extern int f(int a, struct cb c);' "$1"
+}
+refused bare_function "typedef void (*fn)(int x); extern int f(int a, fn c);" \
+    "parameter 'c': is a function pointer; pass a struct of it and its void \*self"
+refused no_self "$(bound 'void (*fn)(int x)')" \
+    "parameter 'c': its function does not take void \*self first"
+refused extra_member "struct cb { void (*fn)(void *s); void *self; int x; }; extern int f(int a, struct cb c);" \
+    "parameter 'c': has a function pointer but is not just a function and its void \*self"
+refused nested_bound "struct cb { void (*fn)(void *s); void *self; }; struct o { int x; struct cb c; }; extern int f(int a, struct o c);" \
+    "parameter 'c': has a function pointer but is not just a function and its void \*self"
+refused unnamed_bound "typedef struct { void (*fn)(void *s); void *self; } cb; extern int f(int a, cb c);" \
+    "parameter 'c': is an unnamed struct; give it a name"
+refused variadic "$(bound 'void (*fn)(void *s, ...)')" \
+    "parameter 'c': its function is variadic or has no prototype"
+refused pointer_argument "$(bound 'void (*fn)(void *s, int *p)')" \
+    "parameter 'c': argument 1 of its function, 'int \*', takes no Python value"
+refused writable_text "$(bound 'void (*fn)(void *s, char *p)')" \
+    "parameter 'c': argument 1 of its function, 'char \*', takes no Python value"
+refused member_argument "struct in { int *p; }; $(bound 'void (*fn)(void *s, struct in i)')" \
+    "parameter 'c': argument 1 of its function, 'struct in', takes no Python value (member 'p')"
+refused item_argument "struct in { int i; void *p; }; struct ins { const struct in *items; long len; }; $(bound 'void (*fn)(void *s, int n, struct ins i)')" \
+    "parameter 'c': argument 2 of its function, 'struct ins', takes no Python value (member 'items.p')"
+refused packed_argument "struct __attribute__((packed)) in { char c; long l; }; $(bound 'void (*fn)(void *s, struct in i)')" \
+    "parameter 'c': argument 1 of its function, 'struct in': its layout is not C's default one (is it packed or aligned?)"
+refused bit_argument "struct in { int b : 3; }; $(bound 'void (*fn)(void *s, struct in i)')" \
+    "parameter 'c': argument 1 of its function, 'struct in': 'b' is a bit-field"
+refused pointer_result "$(bound 'int *(*fn)(void *s)')" \
+    "parameter 'c': its function returns 'int \*', which cannot be passed to Python"
+refused member_result "struct r { int i; void *p; }; $(bound 'struct r (*fn)(void *s)')" \
+    "parameter 'c': its function returns 'struct r', which cannot be passed to Python (member 'p')"
+refused tagged_result "$(tagged 'E, A' 'int i;') $(bound 'struct s (*fn)(void *s)')" \
+    "parameter 'c': its function returns 'struct s', which cannot be passed to Python (member 'u')"
+refused nested_result "struct w { void (*fn)(void *s, int *p); void *self; }; $(bound 'struct w (*fn)(void *s)')" \
+    "parameter 'c': its function returns 'struct w': argument 1 of its function, 'int \*', takes no Python value"
+refused bound_return "struct cb { void (*fn)(void *s); void *self; }; extern struct cb f(int a);" \
+    "return type 'struct cb': a function can only be returned in a tagged struct"
+refused bound_arm_parameter "struct cb { void (*fn)(void *s); void *self; }; $(tagged 'E, A' 'int (*g)(struct cb x);') $f" \
+    "return type 'struct s': parameter 1 of arm 'g' has a function pointer in it"
+refused bound_host "$(bound 'void (*fn)(void *s)')" \
+    "parameter 'c': functions are only passed from C to Python" \
+    --host lua --host-template "$host_template"
+
+only_c="linkpy_latin1 and linkpy_object are only for C functions passed to Python"
+refused latin1_parameter '#include "linkpy.h"
+struct text { const linkpy_latin1 *data; long len; }; extern int f(int a, struct text c);' "parameter 'c': $only_c"
+refused latin1_pointer '#include "linkpy.h"
+extern int f(int a, const linkpy_latin1 *c);' "parameter 'c': $only_c"
+refused object_parameter '#include "linkpy.h"
+extern int f(int a, linkpy_object c);' "parameter 'c': $only_c"
+refused object_return '#include "linkpy.h"
+struct o { int x; linkpy_object c; }; extern struct o f(int a);' "return type 'struct o': $only_c"
+
+accepted bound_itself "struct cb { struct cb (*fn)(void *s); void *self; }; extern int f(int a, struct cb c);"
+accepted bound_spelling '#include <stddef.h>
+#include "linkpy.h"
+enum color { RED, BLUE };
+struct wsgi_str     { const linkpy_latin1 *data; size_t len; };
+struct wsgi_header  { struct wsgi_str name; struct wsgi_str value; };
+struct wsgi_headers { const struct wsgi_header *items; size_t len; };
+typedef unsigned char byte;
+struct wsgi_bytes   { const byte *const data; const size_t len; };
+struct node;
+struct nodes { const struct node *items; size_t len; };
+struct node { enum color c; const struct nodes children; };
+struct wsgi_write { void (*fn)(void *self, struct wsgi_bytes data); void *self; };
+struct wsgi_start_response {
+    struct wsgi_write (*fn)(void *self, struct wsgi_str status, struct wsgi_headers headers, linkpy_object exc_info);
+    void *self;
+};
+struct every {
+    const char *(*fn)(void *self, int i, unsigned char u, double d, float g, _Bool b, enum color c, const char *s,
+                      struct wsgi_bytes bytes, struct node n, linkpy_object last);
+    void *self;
+};
+extern int f(int req, struct wsgi_start_response start_response, struct every every);' \
+    --keep-source "$tmp/stub.cpp"
+source=$(tr -s ' \n' '  ' < "$tmp/stub.cpp" | sed 's/\* /*/g')
+has '#include <pycallback.hpp>'
+has 'struct wsgi_str { const linkpy::py::latin1 *data; long unsigned int len; };'
+has 'struct wsgi_header { struct wsgi_str name; struct wsgi_str value; };'
+has 'struct wsgi_headers { const struct wsgi_header *items; long unsigned int len; };'
+has 'struct wsgi_bytes { const unsigned char *data; long unsigned int len; };'
+has 'struct wsgi_write { void (*fn)(void *, struct wsgi_bytes); void *self; };'
+has 'struct wsgi_start_response { struct wsgi_write (*fn)(void *, struct wsgi_str, struct wsgi_headers, struct linkpy_object *); void *self; };'
+has 'struct node { enum : unsigned int { e0 = 0, e1 = 1 } c; struct nodes children; };'
+has 'struct every { const char *(*fn)(void *, int, unsigned char, double, float, bool, unsigned int, const char *, struct wsgi_bytes, struct node, struct linkpy_object *); void *self; };'
+case $source in *linkpy_raise*) echo "linkpy_raise taken for a Python function"; exit 1 ;; esac
 echo "refused_types: ok"

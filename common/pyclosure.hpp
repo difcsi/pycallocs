@@ -247,10 +247,6 @@ extern "C" void linkpy_release(void (*fn)(void))
         return unknown();
     Closure *c = it->second;
     closures().erase(it);
-    PyRef close(PyObject_GetAttrString(c->object, "close"));
-    if (close.get() == nullptr && PyErr_ExceptionMatches(PyExc_AttributeError))
-        PyErr_Clear();
-    else if (PyRef done(close.get() == nullptr ? nullptr : PyObject_CallNoArgs(close.get())); done.get() == nullptr)
-        print_exception();
+    close_object(c->object);
     destroy(c);
 }

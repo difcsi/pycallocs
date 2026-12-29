@@ -1,0 +1,460 @@
+#pragma once
+// C functions passed to Python: a struct of a function and the void *self it
+// takes first becomes a callable. Included by a linkstub only if one of its
+// functions takes such a struct. The linker has checked the types
+// (check_signature in dwarfmap.cpp).
+#include <tuple>
+#include <vector>
+#include "pycpputils.hpp"
+
+// linkpy.h's types: any Python object, and the characters of Latin-1 text.
+struct linkpy_object;
+
+namespace linkpy::py {
+
+enum class latin1 : char {};
+
+// What the arguments of one call borrow, until C has returned.
+class Arguments
+{
+    std::vector<PyObject *> objects;
+    std::vector<void *> arrays;
+
+public:
+    Arguments() = default;
+    Arguments(const Arguments &) = delete;
+    Arguments &operator=(const Arguments &) = delete;
+    ~Arguments()
+    {
+        for (void *a : arrays)
+            PyMem_Free(a);
+        for (PyObject *o : objects)
+            Py_DECREF(o);
+    }
+    PyObject *own(PyObject *object)
+    {
+        if (object != nullptr)
+            objects.push_back(object);
+        return object;
+    }
+    void *zeroed(std::size_t count, std::size_t size)
+    {
+        void *array = PyMem_Calloc(count, size);
+        if (array == nullptr)
+            PyErr_NoMemory();
+        else
+            arrays.push_back(array);
+        return array;
+    }
+};
+
+// Where in a call's arguments a value is, for messages.
+struct Place
+{
+    const Place *outer;
+    const char *what;        // a format with one %s or %zd
+    const char *name;
+    Py_ssize_t index;
+
+    std::string text() const
+    {
+        char part[256];
+        if (name != nullptr)
+            std::snprintf(part, sizeof part, what, name);
+        else
+            std::snprintf(part, sizeof part, what, index);
+        return outer == nullptr ? part : outer->text() + part;
+    }
+};
+
+inline bool wrong_type(const Place &at, const char *expected, PyObject *value)
+{
+    PyErr_Format(PyExc_TypeError, "%s: expected %s, not %s", at.text().c_str(), expected, Py_TYPE(value)->tp_name);
+    return false;
+}
+
+// Say where in the arguments the current exception, one of Python's own, comes from.
+inline bool failed_at(const Place &at)
+{
+#if PY_VERSION_HEX >= 0x030C0000
+    PyObject *exc = PyErr_GetRaisedException();
+    PyRef done(PyObject_CallMethod(exc, "add_note", "s", ("in " + at.text()).c_str()));
+    PyErr_Clear();
+    PyErr_SetRaisedException(exc);
+#else
+    (void) at;
+#endif
+    return false;
+}
+
+template <typename T>
+constexpr bool is_length = std::is_integral_v<T> && !std::is_same_v<T, bool>;
+
+// A struct of a pointer to const bytes or characters and their number.
+template <typename T>
+consteval bool is_buffer()
+{
+    constexpr auto m = members_of<T>();
+    if constexpr (m.size() == 2)
+    {
+        using Data = [:std::meta::type_of(m[0]):];
+        using Length = [:std::meta::type_of(m[1]):];
+        using Element = std::remove_pointer_t<Data>;
+        if constexpr (std::is_pointer_v<Data> && (std::is_integral_v<Element> || std::is_enum_v<Element>))
+            return std::is_const_v<Element> && sizeof(Element) == 1 && is_length<Length>;
+        else
+            return false;
+    }
+    else
+        return false;
+}
+
+// A struct of a pointer to structs and their number.
+template <typename T>
+consteval bool is_array()
+{
+    constexpr auto m = members_of<T>();
+    if constexpr (m.size() == 2)
+    {
+        using Data = [:std::meta::type_of(m[0]):];
+        using Length = [:std::meta::type_of(m[1]):];
+        return std::is_pointer_v<Data> && !std::is_same_v<Data, ::linkpy_object *>
+            && std::is_class_v<std::remove_pointer_t<Data>> && is_length<Length>;
+    }
+    else
+        return false;
+}
+
+template <typename T>
+bool from_python(PyObject *value, T &out, Arguments &held, const Place &at);
+
+template <typename Length>
+bool set_length(Py_ssize_t n, Length &out, const Place &at)
+{
+    if (static_cast<unsigned long long>(n) > static_cast<unsigned long long>(std::numeric_limits<Length>::max()))
+    {
+        PyErr_Format(PyExc_OverflowError, "the length %zd does not fit a C integer of %zu bytes", n, sizeof(Length));
+        return failed_at(at);
+    }
+    out = static_cast<Length>(n);
+    return true;
+}
+
+template <typename T>
+bool buffer_from_python(PyObject *value, T &out, Arguments &held, const Place &at)
+{
+    constexpr auto data = members_of<T>()[0];
+    constexpr auto len = members_of<T>()[1];
+    using Data = [:std::meta::type_of(data):];
+    const void *bytes;
+    Py_ssize_t n;
+    if (PyBytes_Check(value))
+    {
+        bytes = PyBytes_AS_STRING(value);
+        n = PyBytes_GET_SIZE(value);
+    }
+    else if constexpr (std::is_same_v<Data, const latin1 *>)
+    {
+        if (!PyUnicode_Check(value))
+            return wrong_type(at, "str or bytes", value);
+#if PY_VERSION_HEX < 0x030C0000
+        if (PyUnicode_READY(value) < 0)
+            return false;
+#endif
+        if (PyUnicode_KIND(value) == PyUnicode_1BYTE_KIND)
+        {
+            bytes = PyUnicode_1BYTE_DATA(value);
+            n = PyUnicode_GET_LENGTH(value);
+        }
+        else
+        {
+            PyObject *encoded = held.own(PyUnicode_AsLatin1String(value));
+            if (encoded == nullptr)
+                return failed_at(at);
+            bytes = PyBytes_AS_STRING(encoded);
+            n = PyBytes_GET_SIZE(encoded);
+        }
+    }
+    else
+        return wrong_type(at, "bytes", value);
+    out.[:data:] = static_cast<Data>(bytes);
+    return set_length(n, out.[:len:], at);
+}
+
+template <typename T>
+bool array_from_python(PyObject *value, T &out, Arguments &held, const Place &at)
+{
+    constexpr auto data = members_of<T>()[0];
+    constexpr auto len = members_of<T>()[1];
+    using Data = [:std::meta::type_of(data):];
+    using Item = std::remove_const_t<std::remove_pointer_t<Data>>;
+    if (!PyList_Check(value) && !PyTuple_Check(value))
+        return wrong_type(at, "a list or tuple", value);
+    // The list may change before C returns.
+    PyObject *values = PyTuple_Check(value) ? value : held.own(PyList_AsTuple(value));
+    if (values == nullptr)
+        return false;
+    const Py_ssize_t n = PyTuple_GET_SIZE(values);
+    auto *items = static_cast<Item *>(held.zeroed(static_cast<std::size_t>(n), sizeof(Item)));
+    if (items == nullptr)
+        return false;
+    for (Py_ssize_t i = 0; i < n; ++i)
+        if (!from_python(PyTuple_GET_ITEM(values, i), items[i], held, Place{&at, ", item %zd", nullptr, i}))
+            return false;
+    out.[:data:] = items;
+    return set_length(n, out.[:len:], at);
+}
+
+template <typename T>
+bool struct_from_python(PyObject *value, T &out, Arguments &held, const Place &at)
+{
+    constexpr Py_ssize_t count = static_cast<Py_ssize_t>(members_of<T>().size());
+    const auto expected = [&](const char *attribute) {
+        const std::string what = "a tuple of " + std::to_string(count) + " items or an object with attribute '" + attribute + "'";
+        if (!PyTuple_Check(value))
+            return wrong_type(at, what.c_str(), value);
+        PyErr_Format(PyExc_TypeError, "%s: expected %s, not a tuple of %zd", at.text().c_str(), what.c_str(),
+                     PyTuple_GET_SIZE(value));
+        return false;
+    };
+    const bool tuple = PyTuple_Check(value);
+    Py_ssize_t i = 0;
+    template for (constexpr auto member : members_of<T>())
+    {
+        constexpr const char *name = std::define_static_string(std::meta::identifier_of(member));
+        PyObject *item;
+        if (tuple)
+        {
+            if (PyTuple_GET_SIZE(value) != count)
+                return expected(name);
+            item = PyTuple_GET_ITEM(value, i++);
+        }
+        else
+        {
+            item = held.own(PyObject_GetAttr(value, field_name<member>()));
+            if (item == nullptr)
+            {
+                if (!PyErr_ExceptionMatches(PyExc_AttributeError))
+                    return failed_at(Place{&at, ", member '%s'", name, 0});
+                PyErr_Clear();
+                return expected(name);
+            }
+        }
+        if (!from_python(item, out.[:member:], held, Place{&at, ", member '%s'", name, 0}))
+            return false;
+    }
+    return true;
+}
+
+// `value` as the C argument `out`, which is zero; false with an exception set.
+template <typename T>
+bool from_python(PyObject *value, T &out, Arguments &held, const Place &at)
+{
+    if constexpr (std::is_same_v<T, ::linkpy_object *>)
+    {
+        out = value == Py_None ? nullptr : reinterpret_cast<::linkpy_object *>(value);
+        return true;
+    }
+    else if constexpr (std::is_same_v<T, bool>)
+    {
+        if (!PyBool_Check(value))
+            return wrong_type(at, "bool", value);
+        out = value == Py_True;
+        return true;
+    }
+    else if constexpr (std::is_enum_v<T>)
+    {
+        std::underlying_type_t<T> v{};
+        const bool ok = from_python(value, v, held, at);
+        out = static_cast<T>(v);
+        return ok;
+    }
+    else if constexpr (std::is_integral_v<T>)
+    {
+        if (!PyLong_Check(value) || PyBool_Check(value))
+            return wrong_type(at, "int", value);
+        return fits_integer(value, out) || failed_at(at);
+    }
+    else if constexpr (std::is_floating_point_v<T>)
+    {
+        if (!PyFloat_Check(value) && (!PyLong_Check(value) || PyBool_Check(value)))
+            return wrong_type(at, "float", value);
+        const double v = PyFloat_AsDouble(value);
+        if (v == -1.0 && PyErr_Occurred())
+            return failed_at(at);
+        out = static_cast<T>(v);
+        if (std::isinf(out) && !std::isinf(v))
+        {
+            PyErr_Format(PyExc_OverflowError, "Python float %R does not fit a C float", value);
+            return failed_at(at);
+        }
+        return true;
+    }
+    else if constexpr (std::is_same_v<T, const char *>)
+    {
+        if (value == Py_None)
+            return true;
+        if (!PyUnicode_Check(value))
+            return wrong_type(at, "str or None", value);
+        Py_ssize_t n;
+        out = PyUnicode_AsUTF8AndSize(value, &n);
+        if (out == nullptr)
+            return failed_at(at);
+        if (std::strlen(out) != static_cast<std::size_t>(n))
+        {
+            PyErr_SetString(PyExc_ValueError, "embedded null character");
+            return failed_at(at);
+        }
+        return true;
+    }
+    else if constexpr (is_buffer<T>())
+        return buffer_from_python(value, out, held, at);
+    else
+    {
+        // A list can be in itself.
+        if (Py_EnterRecursiveCall(" while converting an argument for C"))
+            return false;
+        bool ok;
+        if constexpr (is_array<T>())
+            ok = array_from_python(value, out, held, at);
+        else
+            ok = struct_from_python(value, out, held, at);
+        Py_LeaveRecursiveCall();
+        return ok;
+    }
+}
+
+// One call of a C function from Python, while linkpy_raise can be used.
+class RaiseScope
+{
+    RaiseScope *outer;
+    char *message = nullptr;
+
+public:
+    RaiseScope() noexcept;
+    ~RaiseScope();
+    RaiseScope(const RaiseScope &) = delete;
+    RaiseScope &operator=(const RaiseScope &) = delete;
+    static bool set(const char *message) noexcept;
+    // Raise what C asked for, if it did.
+    bool raised() const noexcept;
+};
+
+// The Python value of a C function's result, or nullptr with an exception set.
+template <typename R>
+PyObject *result_to_python(const R &result)
+{
+    if constexpr (is_bound<R>())
+        return callable(result);
+    else if constexpr (std::is_same_v<R, const char *>)
+    {
+        if (result == nullptr)
+            Py_RETURN_NONE;
+        return PyUnicode_FromString(c_address(result));
+    }
+    else
+        try
+        {
+            return T_to_PyObject(result);
+        }
+        catch (const std::exception &e)
+        {
+            PyErr_SetString(PyExc_RuntimeError, e.what());
+            return nullptr;
+        }
+}
+
+template <typename F>
+struct BoundCall;
+
+template <typename R, typename... Args>
+struct BoundCall<R (*)(void *, Args...)>
+{
+    static constexpr Py_ssize_t most = sizeof...(Args);
+    // All but the linkpy_object arguments at the end.
+    static constexpr Py_ssize_t least = [] {
+        Py_ssize_t i = 0, last = 0;
+        ((++i, last = std::is_same_v<Args, ::linkpy_object *> ? last : i), ...);
+        return last;
+    }();
+
+    static bool count_fits(const char *name, Py_ssize_t given)
+    {
+        if (given >= least && given <= most)
+            return true;
+        if (least == most)
+            PyErr_Format(PyExc_TypeError, "%s() takes %zd argument%s (%zd given)", name, most, most == 1 ? "" : "s", given);
+        else
+            PyErr_Format(PyExc_TypeError, "%s() takes from %zd to %zd arguments (%zd given)", name, least, most, given);
+        return false;
+    }
+
+    template <std::size_t... I>
+    static PyObject *call(R (*fn)(void *, Args...), void *self, const char *name, PyObject *const *args,
+                          Py_ssize_t given, std::index_sequence<I...>)
+    {
+        if (!count_fits(name, given))
+            return nullptr;
+        Arguments held;
+        std::tuple<Args...> values{};
+        const Place function{nullptr, "%s() ", name, 0};
+        if (!((static_cast<Py_ssize_t>(I) >= given
+               || from_python(args[I], std::get<I>(values), held, Place{&function, "argument %zd", nullptr, I + 1})) && ...))
+            return nullptr;
+        RaiseScope scope;
+        if constexpr (std::is_void_v<R>)
+        {
+            fn(self, std::get<I>(values)...);
+            if (scope.raised())
+                return nullptr;
+            Py_RETURN_NONE;
+        }
+        else
+        {
+            const R result = fn(self, std::get<I>(values)...);
+            return scope.raised() ? nullptr : result_to_python(result);
+        }
+    }
+
+    static PyObject *call(R (*fn)(void *, Args...), void *self, const char *name, PyObject *const *args, Py_ssize_t given)
+    {
+        return call(fn, self, name, args, given, std::index_sequence_for<Args...>());
+    }
+};
+
+template <typename T>
+struct Callable
+{
+    static constexpr const char *name = std::define_static_string(std::meta::identifier_of(^^T));
+
+    static PyObject *call(PyObject *self, PyObject *const *args, Py_ssize_t given) noexcept
+    {
+        const T &bound = *static_cast<T *>(PyCapsule_GetPointer(self, nullptr));
+        using F = [:std::meta::type_of(members_of<T>()[0]):];
+        return BoundCall<F>::call(bound.[:members_of<T>()[0]:], bound.[:members_of<T>()[1]:], name, args, given);
+    }
+
+    static void destroy(PyObject *capsule) { delete static_cast<T *>(PyCapsule_GetPointer(capsule, nullptr)); }
+
+    static inline PyMethodDef method{name, reinterpret_cast<PyCFunction>(reinterpret_cast<void (*)()>(call)),
+                                     METH_FASTCALL, nullptr};
+};
+
+// `bound` as a Python callable, a new reference: None without a function, or
+// nullptr with an exception set.
+template <typename T>
+PyObject *callable(const T &bound)
+{
+    if (bound.[:members_of<T>()[0]:] == nullptr)
+        Py_RETURN_NONE;
+    T *copy = new T(bound);
+    PyRef capsule(PyCapsule_New(copy, nullptr, Callable<T>::destroy));
+    if (capsule.get() == nullptr)
+    {
+        delete copy;
+        return nullptr;
+    }
+    return PyCFunction_New(&Callable<T>::method, capsule.get());
+}
+
+} // namespace linkpy::py

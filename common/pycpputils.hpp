@@ -147,7 +147,9 @@ consteval bool has_padding()
 template <typename T>
 T PyObject_to_T(PyObject *pValue)
 {
-    if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>)
+    if constexpr (std::is_enum_v<T>)
+        return static_cast<T>(PyObject_to_T<std::underlying_type_t<T>>(pValue));
+    else if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>)
     {
         if (PyLong_Check(pValue))
         {
@@ -239,6 +241,25 @@ T PyObject_to_T(PyObject *pValue)
     }
 }
 
+// A C function and the void *self it takes first.
+template <typename T>
+consteval bool is_bound()
+{
+    if constexpr (std::is_class_v<T> && std::is_aggregate_v<T>)
+    {
+        const auto m = std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::current());
+        return m.size() == 2 && std::meta::is_pointer_type(std::meta::type_of(m[0]))
+            && std::meta::is_function_type(std::meta::remove_pointer(std::meta::type_of(m[0])))
+            && std::meta::type_of(m[1]) == ^^void *;
+    }
+    else
+        return false;
+}
+
+// It as a Python callable (pycallback.hpp).
+template <typename T>
+PyObject *callable(const T &bound);
+
 // Inverse of PyObject_to_T: convert a C/C++ value into a freshly-owned Python
 // object (a new reference the caller must Py_DECREF). Aggregates are turned into
 // a types.SimpleNamespace whose attributes mirror the struct's fields, so a
@@ -246,7 +267,9 @@ T PyObject_to_T(PyObject *pValue)
 template <typename T>
 PyObject *T_to_PyObject(const T &value)
 {
-    if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>)
+    if constexpr (std::is_enum_v<T>)
+        return T_to_PyObject(static_cast<std::underlying_type_t<T>>(value));
+    else if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>)
     {
         if constexpr (std::is_unsigned_v<T>)
             return PyLong_FromUnsignedLongLong(static_cast<unsigned long long>(value));
@@ -292,6 +315,16 @@ PyObject *T_to_PyObject(const T &value)
                           || std::is_same_v<Elem, signed char>,
                       "only char arrays cross as bytes");
         return PyBytes_FromStringAndSize(reinterpret_cast<const char *>(value), std::extent_v<T>);
+    }
+    else if constexpr (is_bound<T>())
+    {
+        PyObject *function = callable(value);
+        if (function == nullptr)
+        {
+            PyErr_Print();
+            throw std::runtime_error("T_to_PyObject: cannot create a callable");
+        }
+        return function;
     }
     else if constexpr (std::is_aggregate_v<T>)
     {
@@ -478,7 +511,13 @@ T call_tagged(PyObject *function, Origin from, const Args &... args) noexcept
     {
         PyRef value(function == nullptr ? nullptr : call(function, args...));
         if (value.get() != nullptr)
-            return to_tagged<T>(value.get(), from);
+        {
+            const T result = to_tagged<T>(value.get(), from);
+            // C has nothing to release.
+            if (static_cast<int>(result.[:members_of<T>()[0]:]) == 0)
+                close_object(value.get());
+            return result;
+        }
         print_exception();
     }
     catch (const std::exception &e)

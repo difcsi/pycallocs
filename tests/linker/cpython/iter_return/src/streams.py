@@ -36,6 +36,16 @@ class BadClose(list):
     def close(self):
         raise RuntimeError("close failed")
 
+class Unusable:
+    def __init__(self, which):
+        self.which = which
+    def close(self):
+        count_close(self.which)
+
+class NoIterator(Unusable):
+    def __iter__(self):
+        raise ValueError("not today")
+
 KEPT = [b"a"]
 
 STREAMS = {
@@ -52,6 +62,8 @@ STREAMS = {
     10: lambda: [bytes(1 << 20)],
     11: lambda: BadClose([b"a"]),
     12: lambda: KEPT,
+    13: lambda: NoIterator(13),
+    14: lambda: Unusable(14),
 }
 
 def open_stream(which):

@@ -1,6 +1,13 @@
 #ifndef LINKPY_H
 #define LINKPY_H
 
+/* Text in Latin-1. Python passes a struct of a const linkpy_latin1 * and a length
+ * as a str or bytes; const char * is UTF-8. */
+typedef char linkpy_latin1;
+
+/* Any Python object, which C can only compare with NULL: None, or left out. */
+typedef struct linkpy_object *linkpy_object;
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -9,6 +16,10 @@ extern "C" {
  * it once, when done with the pointer; NULL is ignored. */
 void linkpy_release(void (*fn)(void));
 #define linkpy_release(fn) linkpy_release((void (*)(void)) (fn))
+
+/* In a function called from Python: once it returns, raise RuntimeError(message)
+ * there instead of using its result. */
+void linkpy_raise(const char *message);
 
 #ifdef __cplusplus
 }

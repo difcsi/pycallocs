@@ -110,6 +110,12 @@ __attribute__((weak, noinline)) void linkpy_release(void (*fn)(void))
     fprintf(stderr, "OOPS: forgot to load auditor!\n");
     abort();
 }
+__attribute__((weak, noinline)) void linkpy_raise(const char *message)
+{
+    (void) message;
+    fprintf(stderr, "OOPS: forgot to load auditor!\n");
+    abort();
+}
 )";
 }
 
