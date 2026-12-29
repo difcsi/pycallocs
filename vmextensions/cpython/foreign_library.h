@@ -12,19 +12,9 @@
 // on non-handles, so wrapping every pointer is always safe.
 #include <handle_query.h>
 
-#ifdef ALLOCS_HAVE_ALASKA
-// HACK: This might be buggy. In that case, replace macro with an always-inline halloc wrapper and inc ref in it
-#ifdef ALASKA_PREFIXED_NAMES
-#define totally_malloc(x) alaska_halloc(x)
-#define totally_free(ptr) alaska_hfree(ptr)
-#else
-#define totally_malloc(x) halloc(x)
-#define totally_free(ptr) hfree(ptr)
-#endif
-#else
+// Not Alaska's halloc: a library Alaska did not compile could not be passed a handle.
 #define totally_malloc(x) malloc(x)
 #define totally_free(ptr) __liballocs_detach_manual_dealloc_policy((ptr))
-#endif
 
 // Workaround for CIL compatibility issues
 #ifndef nullptr
