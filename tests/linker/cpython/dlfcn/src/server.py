@@ -11,3 +11,7 @@ def refs():
 
 def replace_f(with_other):
     app.f = app.other if with_other else _f
+
+
+def closed():
+    return app.Body.closed

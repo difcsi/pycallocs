@@ -80,11 +80,11 @@ struct Symbol
     }
 };
 
-// Why an address in C's hands is valid: a module until its last dlclose. It
-// also keeps all that was looked up through it.
+// Why an address in C's hands is valid: a module until its last dlclose, a
+// function's result until its last linkpy_release. It also keeps all that was
+// looked up through it.
 struct Owner
 {
-    void *root;
     std::size_t uses = 0;
     std::vector<void *> keeps{};
 };
@@ -112,6 +112,7 @@ struct Registry
     std::unordered_map<void *, Handle> handles;
     std::unordered_map<PyObject *, void *> symbols;    // of callables
     std::unordered_map<void *, Owner *> modules;
+    std::unordered_map<void *, Owner *> results;
     static inline std::atomic<bool> used = false;
 
     static Registry &get()
@@ -156,6 +157,33 @@ struct Registry
                 handle.owners.push_back(owner);
                 owner->keeps.push_back(address);
             }
+    }
+
+    // One more use of `object` in `all`, the modules or the results.
+    void *use(std::unordered_map<void *, Owner *> &all, PyObject *object, Origin from)
+    {
+        Owner *&owner = all[object];
+        if (owner == nullptr)
+        {
+            owner = new Owner;
+            add(object, from, {owner}, false);
+        }
+        ++owner->uses;
+        return object;
+    }
+
+    // One less; false if there is none.
+    bool unuse(std::unordered_map<void *, Owner *> &all, void *address)
+    {
+        const auto it = all.find(address);
+        if (it == all.end())
+            return false;
+        if (Owner *owner = it->second; --owner->uses == 0)
+        {
+            all.erase(it);
+            drop(owner);
+        }
+        return true;
     }
 
     // Drop `owner` and what only it kept.
@@ -209,20 +237,13 @@ inline void *open_module(const char *file)
         return dl_failed(std::string(file) + ": a Python module is opened by its name, not by a path");
     ensure_vm();
     if (!Py_IsInitialized())
-        return dl_failed(std::string(file) + ": Python has ended");
+        return dl_failed(std::string(file) + ": Python is not running");
     GilGuard gil;
     PyRef module(import_module(name.c_str()));
     if (module.get() == nullptr)
         return dl_failed(take_exception(true));
     Registry &registry = Registry::get();
-    Owner *&owner = registry.modules[module.get()];
-    if (owner == nullptr)
-    {
-        owner = new Owner{module.get()};
-        registry.add(module.get(), {"", kept_name(name)}, {owner}, false);
-    }
-    ++owner->uses;
-    return module.get();
+    return registry.use(registry.modules, module.get(), {"", kept_name(name)});
 }
 
 inline int close_module(void *address)
@@ -233,19 +254,11 @@ inline int close_module(void *address)
     if (!Py_IsInitialized())
         return 0;
     GilGuard gil;
-    const auto it = registry.modules.find(address);
-    if (it == registry.modules.end())
-    {
-        const Handle *handle = registry.find(address);
-        dl_failed((handle == nullptr ? "the handle" : handle->name()) + " was not opened with dlopen");
-        return -1;
-    }
-    if (Owner *owner = it->second; --owner->uses == 0)
-    {
-        registry.modules.erase(it);
-        registry.drop(owner);
-    }
-    return 0;
+    if (registry.unuse(registry.modules, address))
+        return 0;
+    const Handle *handle = registry.find(address);
+    dl_failed((handle == nullptr ? "the handle" : handle->name()) + " was not opened with dlopen");
+    return -1;
 }
 
 inline void *find_symbol(void *address, const char *name)
@@ -254,7 +267,7 @@ inline void *find_symbol(void *address, const char *name)
         return nullptr;
     name = c_address(name);
     if (!Py_IsInitialized())
-        return dl_failed(std::string(name) + ": Python has ended");
+        return dl_failed(std::string(name) + ": Python is not running");
     GilGuard gil;
     Registry &registry = Registry::get();
     const Handle *handle = registry.find(address);
@@ -276,11 +289,56 @@ inline void *find_symbol(void *address, const char *name)
     return last != nullptr ? last : dl_failed(std::string(name) + ": libffi cannot make a function");
 }
 
+template <typename F>
+void *cast_to(PyObject *callable, Origin from)
+{
+    return ClosureMaker<F>::make(callable, from, false);
+}
+
+inline void *cast_symbol(void *address, const char *type)
+{
+    if (address == nullptr)
+        return dl_error.unread ? nullptr : dl_failed("linkpy_cast: NULL is no symbol");
+    const Cast *cast = casts();
+    while (cast->name != nullptr && std::strcmp(cast->name, type) != 0)
+        ++cast;
+    if (cast->name == nullptr)
+        return dl_failed(std::string(type) + " is not a function typedef of a stub header");
+    if (!Py_IsInitialized())
+        return dl_failed("linkpy_cast: Python is not running");
+    GilGuard gil;
+    const Handle *handle = Registry::get().find(address);
+    if (handle == nullptr)
+        return dl_failed("linkpy_cast: not a symbol or object of LinkPy's");
+    if (!PyCallable_Check(handle->object))
+        return dl_failed(std::string("TypeError: '") + Py_TYPE(handle->object)->tp_name + "' object is not callable");
+    void *function = cast->make(handle->object, handle->from);
+    return function != nullptr ? function : dl_failed(take_exception(false));
+}
+
+inline bool release_result(void *address)
+{
+    Registry &registry = Registry::get();
+    return Py_IsInitialized() ? registry.unuse(registry.results, address) : registry.results.contains(address);
+}
+
+template <typename R>
+R give_object(PyObject *value, Origin from)
+{
+    if (value == nullptr)
+        return dl_failed(take_exception(true));
+    release_object = release_result;
+    Registry &registry = Registry::get();
+    return static_cast<R>(registry.use(registry.results, value, {from.module, kept_name(std::string(from.function) + "()")}));
+}
+
 } // namespace linkpy::py
 
 extern "C" void *linkpy_module_open(const char *name) { return linkpy::py::open_module(name); }
 extern "C" int linkpy_module_close(void *handle) { return linkpy::py::close_module(handle); }
 extern "C" void *linkpy_symbol(void *handle, const char *name) { return linkpy::py::find_symbol(handle, name); }
+
+extern "C" void *linkpy_cast_symbol(void *symbol, const char *type) { return linkpy::py::cast_symbol(symbol, type); }
 
 extern "C" int linkpy_is_handle(void *handle)
 {

@@ -479,10 +479,12 @@ if(LINKPY_FFI_LIB)
     get_test_property(python_dlfcn ENVIRONMENT _dlfcn_env)
     add_test(NAME python_dlfcn_messages
         COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_tagged_messages.sh" $<TARGET_FILE:python_dlfcn_main>
-                "^ModuleNotFoundError: No module named 'missing'$" "^ValueError: not today$")
+                "^ModuleNotFoundError: No module named 'missing'$" "^ValueError: not today$" "^ValueError: boom$")
     set_tests_properties(python_dlfcn_messages PROPERTIES
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/dlfcn"
         ENVIRONMENT "${_dlfcn_env}")
+    # dlfcn_types: a stub library with types and no functions.
+    add_linkpy_test(dlfcn_types LANG python PRELINK)
 endif()
 
 # callback: C functions passed to Python as callables, their arguments, results

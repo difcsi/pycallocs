@@ -164,14 +164,171 @@ static int references(void)
     return 0;
 }
 
+static int casts(void)
+{
+    typedef int only_here(int a, int b);
+    void *app = dlopen("app.py", RTLD_NOW), *sys = dlopen("sys.py", RTLD_NOW), *f = dlsym(app, "f");
+    of_two *subtract = linkpy_cast(f, of_two), *subtract_too = linkpy_cast(f, of_two);
+    try_two *try_subtract = linkpy_cast(f, try_two), *try_boom = linkpy_cast(dlsym(app, "boom"), try_two);
+    CHECK(subtract != NULL && subtract_too != NULL && try_subtract != NULL && try_boom != NULL);
+    CHECK(subtract(7, 5) == 2 && subtract_too(5, 7) == -2);
+    CHECK(try_subtract(7, 5).kind == NUMBER && try_subtract(7, 5).u.number == 2 && try_boom(7, 5).kind == NO_ANSWER);
+    linkpy_release(subtract_too);
+    linkpy_release(try_boom);
+
+    void *path = dlsym(sys, "path");
+    insert *insert_path = linkpy_cast(dlsym(path, "insert"), insert);
+    count *length = linkpy_cast(dlsym(path, "__len__"), count);
+    CHECK(insert_path != NULL && length != NULL);
+    const int before = length();
+    insert_path(0, "/somewhere");
+    CHECK(length() == before + 1);
+    linkpy_release(insert_path);
+    linkpy_release(length);
+
+    CHECK(linkpy_cast(dlsym(app, "items"), count) == NULL && error_is("TypeError: 'list' object is not callable"));
+    CHECK(linkpy_cast(dlsym(app, "nothing"), count) == NULL && error_is("TypeError: 'NoneType' object is not callable"));
+    CHECK(linkpy_cast(f, only_here) == NULL && error_is("only_here is not a function typedef of a stub header"));
+    CHECK(linkpy_cast(dlsym(dlsym(app, "x"), "y"), count) == NULL);
+    CHECK(error_is("AttributeError: module 'app' has no attribute 'x'"));
+    CHECK(linkpy_cast(NULL, count) == NULL && error_is("linkpy_cast: NULL is no symbol"));
+    CHECK(linkpy_cast(path + 1, count) == NULL && error_is("linkpy_cast: not a symbol or object of LinkPy's"));
+
+    CHECK(dlclose(sys) == 0 && dlclose(app) == 0);
+    CHECK(subtract(9, 1) == 8 && try_subtract(9, 1).u.number == 8);
+    linkpy_release(subtract);
+    linkpy_release(try_subtract);
+    return 0;
+}
+
+static void note_status(void *status, struct text text) { snprintf(status, 32, "%.*s", (int) text.len, text.data); }
+
+static int wsgi(void)
+{
+    char status[32] = "";
+    void *app = dlopen("app.py", RTLD_NOW);
+    handler *web = linkpy_cast(dlsym(app, "web"), handler);
+    CHECK(web != NULL && dlclose(app) == 0);
+    const struct item items[] = {{{"PATH", 4}, {"/x", 2}}};
+    struct reply reply = web((struct environ) {items, 1}, (struct start) {note_status, status});
+    CHECK(strcmp(status, "200 /x") == 0 && reply.kind == REPLY_BODY);
+    linkpy_release(web);
+    CHECK(closed() == 0);
+    struct chunk one = reply.u.next(), two = reply.u.next();
+    CHECK(one.kind == CHUNK_DATA && two.kind == CHUNK_DATA && memcmp(two.u.data.data, "two", 3) == 0);
+    CHECK(reply.u.next().kind == CHUNK_END);
+    free(one.u.data.data);
+    free(two.u.data.data);
+    linkpy_release(reply.u.next);
+    CHECK(closed() == 1);
+    return 0;
+}
+
+static int objects(void)
+{
+    void *app = dlopen("app.py", RTLD_NOW);
+    make *new_thing = linkpy_cast(dlsym(app, "Thing"), make), *nothing = linkpy_cast(dlsym(app, "make_nothing"), make);
+    make *boom = linkpy_cast(dlsym(app, "boom"), make), *make_f = linkpy_cast(dlsym(app, "make_f"), make);
+    linkpy_object thing = new_thing(), other = new_thing();
+    CHECK(thing != NULL && other != NULL && thing != other);
+    make *method = linkpy_cast(dlsym(thing, "method"), make);
+    CHECK(method != NULL && dlclose(thing) != 0 && error_is("app.Thing() was not opened with dlopen"));
+    linkpy_release(thing);
+    CHECK(dlsym(other, "gone") == NULL && error_is("AttributeError: 'Thing' object has no attribute 'gone'"));
+    linkpy_release(other);
+    linkpy_object text = method();
+    CHECK(text != NULL && dlsym(text, "upper") != NULL);
+    linkpy_release(text);
+    linkpy_release(method);
+
+    linkpy_object none = nothing();
+    CHECK(none != NULL && linkpy_cast(none, make) == NULL && error_is("TypeError: 'NoneType' object is not callable"));
+    linkpy_release(none);
+    CHECK(boom() == NULL && linkpy_cast(NULL, make) == NULL && error_is("ValueError: boom"));
+
+    /* The same object twice, which the module has too. */
+    linkpy_object f = make_f(), again = make_f();
+    of_two *subtract = linkpy_cast(f, of_two);
+    linkpy_release(f);
+    of_two *subtract_too = linkpy_cast(again, of_two);
+    linkpy_release(again);
+    CHECK(f == again && subtract != NULL && subtract_too != NULL && subtract(3, 1) == 2 && subtract_too(3, 1) == 2);
+    CHECK(linkpy_cast(again, of_two) == NULL && dlerror() != NULL);
+    linkpy_release(subtract);
+    linkpy_release(subtract_too);
+
+    linkpy_release(new_thing);
+    linkpy_release(nothing);
+    linkpy_release(boom);
+    linkpy_release(make_f);
+    CHECK(dlclose(app) == 0);
+    return 0;
+}
+
+static int cast_references(void)
+{
+    const int before = refs();
+    for (int i = 0; i < 1000; i++)
+    {
+        void *app = dlopen("app.py", RTLD_NOW);
+        make *make_f = linkpy_cast(dlsym(app, "make_f"), make);
+        linkpy_object f = make_f();
+        of_two *subtract = linkpy_cast(f, of_two);
+        dlclose(app);
+        CHECK(subtract(i, 1) == i - 1);
+        linkpy_release(f);
+        linkpy_release(subtract);
+        linkpy_release(make_f);
+    }
+    CHECK(refs() == before);
+    return 0;
+}
+
+static void *left_open;
+static of_two *left_cast[2];
+static linkpy_object left_object[2];
+static void close_left(void)
+{
+    linkpy_release(left_cast[0]);
+    linkpy_release(left_object[0]);
+    if (dlclose(left_open) != 0 || dlsym(left_open, "f") == NULL)
+        _exit(1);
+}
+static void after_python(void)
+{
+    linkpy_release(left_cast[1]);
+    linkpy_release(left_object[1]);
+    if (dlsym(left_open, "f") != NULL || !error_is("f: Python is not running") || dlclose(left_open) != 0
+        || linkpy_cast(left_open, make) != NULL || !error_is("linkpy_cast: Python is not running")
+        || dlopen("app.py", RTLD_NOW) != NULL || !error_is("app.py: Python is not running"))
+        _exit(1);
+}
+
 int main(void)
 {
     TRY(libraries);
     TRY(modules);
     TRY(again);
     TRY(without_cast);
+    TRY(casts);
+    TRY(wsgi);
+    TRY(objects);
     TRY(libraries);
     TRY(references);
+    TRY(cast_references);
+
+    left_open = dlopen("app.py", RTLD_NOW);
+    make *make_f = linkpy_cast(dlsym(left_open, "make_f"), make);
+    for (int i = 0; i < 2; i++)
+    {
+        left_cast[i] = linkpy_cast(dlsym(left_open, "f"), of_two);
+        left_object[i] = make_f();
+        CHECK(left_cast[i] != NULL && left_object[i] != NULL);
+    }
+    CHECK(dlopen("app.py", RTLD_NOW) == left_open);
+    atexit(close_left);
+    void *helper = dlopen("libdlfcn_helper.so", RTLD_NOW);
+    ((void (*)(void (*)(void))) dlsym(helper, "dlfcn_at_end"))(after_python);
     printf("dlfcn: ok\n");
     return 0;
 }
