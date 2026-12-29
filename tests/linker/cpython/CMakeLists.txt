@@ -498,8 +498,10 @@ if(LINKPY_FFI_LIB)
         add_linkpy_test(by_reference LANG python PRELINK)
         foreach(_test python_by_reference python_by_reference_prelinked)
             target_compile_options(${_test}_main PRIVATE -g)
+            target_link_libraries(${_test}_main PRIVATE pthread)
             linkpy_run_with_allocs(${_test})
         endforeach()
+        add_linkpy_alaska_twin(by_reference ALLOCS)
         get_test_property(python_by_reference ENVIRONMENT _ref_env)
         set(_ref_env "${_ref_env};BY_REFERENCE_FAILS=1")
         set(_no_allocs "by reference needs the allocs module of pycallocs, run under liballocs$")
@@ -547,9 +549,11 @@ set_tests_properties(python_values_messages PROPERTIES
 # str_len: linkpy_str, and a pointer and its linkpy_len as one value among members
 # and parameters.
 add_linkpy_test(str_len LANG python PRELINK)
+add_linkpy_alaska_twin(str_len)
 
 # lent_bytes: const data in a result is that of Python's bytes object itself.
 add_linkpy_test(lent_bytes LANG python PRELINK)
+add_linkpy_alaska_twin(lent_bytes)
 get_test_property(python_lent_bytes ENVIRONMENT _lent_env)
 add_test(NAME python_lent_bytes_messages
     COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_tagged_messages.sh" $<TARGET_FILE:python_lent_bytes_main>

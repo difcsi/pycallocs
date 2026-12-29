@@ -75,3 +75,13 @@ typedef struct reply writes(const struct reader *r, const struct writer *w, cons
 typedef struct answer echo(const struct reader *r);
 typedef struct copied echo_copy(const struct reader *r);
 typedef struct status status_of(const struct environ *environ, int which);
+
+/* By value, in the same program. */
+struct texts { const linkpy_str *items; size_t len; };
+struct sized { unsigned char *data; size_t len; };
+struct sizeds { struct sized *items; size_t len; };
+struct giver { struct sized (*read)(void *self, long size); struct sizeds (*lines)(void *self, long n, long size); void *self; };
+typedef struct reply by_value(struct giver g, struct texts t, long size);
+
+typedef struct reply steady(const struct environ *environ, struct point *p, struct texts t, const unsigned char *data, linkpy_len len, const char *name, int n);
+typedef struct reply in_thread(const struct reader *r, const struct writer *w, int n);

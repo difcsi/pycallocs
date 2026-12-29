@@ -1,4 +1,4 @@
-#include <malloc.h>
+#include "../../memory.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,13 +55,13 @@ int main(void)
     CHECK(b.u.bytes.data[255] == 255 && b.u.bytes.data[2047] == 255);
     linkpy_release(b.u.bytes.data);
 
-    for (int i = 0; i < 100; i++)
+    for (int i = 0; i < WARM_UP; i++)
         linkpy_release(body(2).u.bytes.data);
-    struct mallinfo2 start = mallinfo2();
+    round_of(0);
+    const size_t start = memory_in_use();
     for (int i = 0; i < 1000; i++)
         linkpy_release(body(2).u.bytes.data);
-    struct mallinfo2 stop = mallinfo2();
-    CHECK(stop.uordblks + stop.hblkhd < start.uordblks + start.hblkhd + 100000);
+    CHECK(memory_in_use() < start + GROWTH);
 
     /* Not from LinkPy, or no longer: a message, and nothing else. */
     linkpy_release(b.u.bytes.data);

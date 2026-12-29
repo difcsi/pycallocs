@@ -1,5 +1,7 @@
 import gc
 import sys
+import threading
+import time
 import types
 
 
@@ -183,3 +185,74 @@ def drop():
 
 def status_of(environ, which):
     return (environ["text"], environ["empty"], "caf\xe9", b"404", "ő", 5)[which]
+
+
+def by_value(g, texts, size):
+    assert texts == ["one", "caf\xe9", ""] and type(texts[0]) is str
+    data = g.read(size)
+    assert type(data) is bytes and data == b"a" * size
+    assert g.lines(3, size) == [data] * 3
+    return size
+
+
+def steady(environ, p, texts, data, name, n):
+    text = f"text {n}"
+    for i in range(3):
+        if i == 1 and n % 50 == 0:
+            time.sleep(0.06)
+        assert environ["text"] == text and str(environ["text"]) == text, (environ["text"], text)
+        assert p.x == n and environ["point"].x == n
+        assert texts == [text] * 3, (texts, text)
+        assert bytes(data) == text.encode() and name == text, (data, name, text)
+        p.y = n
+    environ["mine"] = environ
+    if n % 100 == 0:
+        kept.append((environ, text, p, n))
+    return n
+
+
+def still_steady(r):
+    assert len(kept) == 80
+    time.sleep(0.2)
+    for environ, text, p, n in kept:
+        assert environ["text"] == text and environ["number"] == -5 and p.x == n == p.y, (text, p.x, p.y)
+    kept.clear()
+    return 1
+
+
+def in_threads(work):
+    failed = []
+
+    def run():
+        try:
+            work()
+        except BaseException as e:
+            failed.append(e)
+
+    threads = [threading.Thread(target=run) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not failed, failed[0]
+    return 1
+
+
+def in_thread(r, write, n):
+    def work():
+        for i in range(n):
+            size = 1000 + i % 7
+            body = r.read(size)
+            assert bytes(body) == b"a" * size, bytes(body)[:20]
+            assert write("t", body, None) == 1 + 97 * size
+    return in_threads(work)
+
+
+def by_value_in_thread(g, texts, n):
+    want = b"a" * 60000
+
+    def work():
+        for _ in range(n):
+            assert g.read(60000) == want
+            assert g.lines(2, 60000) == [want] * 2
+    return in_threads(work)

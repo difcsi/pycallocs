@@ -60,20 +60,50 @@ struct Origin
 
 // The address of what C passed: a program alaska compiled may pass a handle.
 extern "C" void *alaska_translate(void *ptr) __attribute__((weak));
-inline const char *c_address(const char *s)
+template <typename T>
+T *c_address(T *pointer)
 {
-    if (reinterpret_cast<std::intptr_t>(s) >= 0 || !alaska_translate) return s;
-    return static_cast<const char *>(alaska_translate(const_cast<char *>(s)));
+    if (reinterpret_cast<std::intptr_t>(pointer) >= 0 || !alaska_translate) return pointer;
+    return static_cast<T *>(alaska_translate(const_cast<void *>(static_cast<const void *>(pointer))));
 }
 
-// memcpy from C's memory. Alaska leaves an object where it is while a handle to it is on
-// the stack, which `slot` sees to.
+// C's memory while it is used where it is. Alaska leaves an object in its place only while
+// a handle to it is on the stack, which `pointer` is, whatever the optimiser thinks of it.
+template <typename T>
+class InPlace
+{
+    T *pointer;
+    T *address;
+    void keep() { asm volatile("" : : "r"(&pointer) : "memory"); }
+
+public:
+    explicit InPlace(T *from) : pointer(from)
+    {
+        keep();
+        address = c_address(from);
+    }
+    ~InPlace()
+    {
+        keep();
+        pointer = nullptr;
+        keep();
+    }
+    InPlace(const InPlace &) = delete;
+    InPlace &operator=(const InPlace &) = delete;
+    T *get() const { return address; }
+    T &operator[](std::size_t i) const { return address[i]; }
+};
+
 inline void copy_from_c(void *to, const void *from, std::size_t n)
 {
-    const void *slot = from;
-    asm volatile("" : : "r"(&slot) : "memory");
-    std::memcpy(to, c_address(static_cast<const char *>(from)), n);
-    asm volatile("" : : "r"(&slot) : "memory");
+    std::memcpy(to, InPlace(static_cast<const char *>(from)).get(), n);
+}
+
+// free() as C has it: in a program alaska compiled it is hfree, which takes libc's memory too.
+extern "C" void hfree(void *ptr) __attribute__((weak));
+inline void free_from_c(void *memory)
+{
+    hfree != nullptr ? hfree(memory) : std::free(memory);
 }
 
 // What pydlfcn.hpp adds in a linkstub that includes it: the handles C has of

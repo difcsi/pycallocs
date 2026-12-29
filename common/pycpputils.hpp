@@ -309,7 +309,7 @@ PyObject *T_to_PyObject(const T &value)
         // A char* FIELD of a by-value struct: the same string mapping a top-level
         // char* argument gets (arg_to_PyObject), NULL included.
         if (value == nullptr) Py_RETURN_NONE;
-        PyObject *str = PyUnicode_FromString(c_address(value));
+        PyObject *str = PyUnicode_FromString(InPlace(value).get());
         if (str == nullptr)
         {
             PyErr_Print();
@@ -431,7 +431,7 @@ PyObject *arg_to_PyObject(const T &value)
     if constexpr (std::is_same_v<T, const char *> || std::is_same_v<T, char *>)
     {
         if (value == nullptr) Py_RETURN_NONE;
-        PyObject *str = PyUnicode_FromString(c_address(value));
+        PyObject *str = PyUnicode_FromString(InPlace(value).get());
         if (str == nullptr)
         {
             PyErr_Print();

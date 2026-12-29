@@ -184,7 +184,7 @@ PyObject *text_to_python(const T &text)
 {
     Py_ssize_t n;
     const auto *data = items_of(text, n);
-    return checked(PyUnicode_DecodeLatin1(n ? reinterpret_cast<const char *>(data) : "", n, "strict"));
+    return checked(PyUnicode_DecodeLatin1(n ? reinterpret_cast<const char *>(InPlace(data).get()) : "", n, "strict"));
 }
 
 template <typename T>
@@ -192,7 +192,7 @@ PyObject *bytes_to_python(const T &bytes)
 {
     Py_ssize_t n;
     const auto *data = items_of(bytes, n);
-    return checked(PyBytes_FromStringAndSize(n ? reinterpret_cast<const char *>(data) : "", n));
+    return checked(PyBytes_FromStringAndSize(n ? reinterpret_cast<const char *>(InPlace(data).get()) : "", n));
 }
 
 // T_to_PyObject for a value in another: `where` it is, for messages.
@@ -233,7 +233,7 @@ template <typename T>
 PyObject *list_to_python(const T &list)
 {
     Py_ssize_t n;
-    const auto *items = items_of(list, n);
+    const InPlace items(items_of(list, n));
     PyRef result(checked(PyList_New(n)));
     for (Py_ssize_t i = 0; i < n; ++i)
         try
@@ -251,7 +251,7 @@ template <typename T>
 PyObject *dict_to_python(const T &dict)
 {
     Py_ssize_t n;
-    const auto *items = items_of(dict, n);
+    const InPlace items(items_of(dict, n));
     PyRef result(checked(PyDict_New()));
     for (Py_ssize_t i = 0; i < n; ++i)
         try
@@ -312,7 +312,7 @@ void free_data(const T &counted) noexcept
     constexpr auto data = members_of<T>()[0];
     using Data = [:std::meta::type_of(data):];
     if constexpr (!std::is_const_v<std::remove_pointer_t<Data>>)
-        std::free(counted.[:data:]);
+        free_from_c(counted.[:data:]);
 }
 
 template <typename T>
@@ -321,8 +321,11 @@ void free_items(const T &counted) noexcept
     constexpr auto data = members_of<T>()[0];
     constexpr auto len = members_of<T>()[1];
     if (counted.[:data:] != nullptr)
+    {
+        const InPlace items(counted.[:data:]);
         for (long long i = 0; i < static_cast<long long>(counted.[:len:]); ++i)
-            free_given(counted.[:data:][i]);
+            free_given(items[static_cast<std::size_t>(i)]);
+    }
     free_data(counted);
 }
 

@@ -21,6 +21,11 @@ typedef size_t linkpy_dict_len;
 /* Any Python object, which C can only compare with NULL: None, or left out. */
 typedef struct linkpy_any *linkpy_object;
 
+/* As Alaska's ALASKA_TAKES_HANDLES: C that it compiled passes its handles as they are. */
+#ifndef LINKPY_TAKES_HANDLES
+#define LINKPY_TAKES_HANDLES __attribute__((section(".text.alaska.takes_handles")))
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -28,7 +33,7 @@ extern "C" {
 /* Give back a function pointer, linkpy_object or const data that a function written in
  * Python returned, or what linkpy_cast made. Call it once for each, when done with it;
  * NULL is ignored. (Data that is not const is a copy, for free().) */
-void linkpy_release(void (*fn)(void));
+void linkpy_release(void (*fn)(void)) LINKPY_TAKES_HANDLES;
 #define linkpy_release(fn) linkpy_release((void (*)(void)) (fn))
 
 /* In a function called from Python: once it returns, raise RuntimeError(message)

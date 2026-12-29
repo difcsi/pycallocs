@@ -508,6 +508,65 @@ function(linkpy_run_with_allocs test)
 endfunction()
 
 # ---------------------------------------------------------------------------
+# add_linkpy_alaska_twin(<name> [ALLOCS])
+#
+# python_<name>_alaska: the program of add_linkpy_test's python_<name>, compiled by
+# Alaska with WITH_ALASKA defined, so that all pointers to its heap are handles. With
+# ALLOCS it runs as linkpy_run_with_allocs has it, with an extension that was built for
+# Alaska. Needs LINKPY_ALASKA_TESTS and the paths below.
+# ---------------------------------------------------------------------------
+option(LINKPY_ALASKA_TESTS "Register linkpy tests of C that Alaska compiled" OFF)
+set(LINKPY_ALASKA_DIR "${PYCALLOCS_ROOT}/contrib/alaska" CACHE PATH "a built Alaska, with its LLVM")
+set(LINKPY_ALASKA_CONFIG alaska-refcount-gc-anchorage CACHE STRING "which of its runtimes")
+set(LINKPY_ALASKA_ALLOCS_PYTHONPATH "${PYCALLOCS_ROOT}"
+    CACHE PATH "directory containing an `allocs` extension that was built for Alaska")
+
+function(add_linkpy_alaska_twin name)
+    cmake_parse_arguments(ARG "ALLOCS" "" "" ${ARGN})
+    if(NOT LINKPY_ALASKA_TESTS)
+        return()
+    endif()
+    set(test python_${name}_alaska)
+    set(dir "${CMAKE_CURRENT_SOURCE_DIR}/${name}")
+    set(work "${CMAKE_CURRENT_BINARY_DIR}/${name}")
+    set(alaska "${LINKPY_ALASKA_DIR}/opt/${LINKPY_ALASKA_CONFIG}")
+    set(llvm "${LINKPY_ALASKA_DIR}/opt/llvm")
+    set(main "${work}/${test}_main")
+    set(meta "${work}/alaska_meta")
+    set(types "")
+    if(ARG_ALLOCS)
+        set(types COMMAND make -s -f "${LINKPY_LIBALLOCS_DIR}/tools/Makefile.meta" "META_BASE=${meta}"
+                "${meta}${main}-meta.so" > "${work}/alaska_meta.log" 2>&1)
+    endif()
+    file(GLOB headers CONFIGURE_DEPENDS "${dir}/include/*.h")
+    add_custom_command(OUTPUT "${main}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${meta}"
+        COMMAND ${CMAKE_COMMAND} -E env "PATH=${llvm}/bin:${LINKPY_ALASKA_DIR}/opt/gllvm/bin:$ENV{PATH}"
+                "LD_LIBRARY_PATH=${alaska}/lib:${llvm}/lib"
+                "${alaska}/bin/alaska" -DWITH_ALASKA -std=gnu11 -O2 -g "-I${dir}/include" "-I${LINKPY_ROOT}/include"
+                "${dir}/src/main.c" -o "${main}" "-L${work}" -linit "-Wl,-rpath,${work}" -lpthread
+                > "${work}/alaska.log" 2>&1
+        ${types}
+        DEPENDS "${dir}/src/main.c" ${headers} "${LINKPY_ROOT}/include/linkpy.h" "${LINKPY_TESTS_DIR}/cpython/memory.h"
+                python_${name}_init "${alaska}/bin/alaska" "${alaska}/lib/libalaska.so"
+        # The driver leaves its intermediates, named for main.c, in the working directory.
+        WORKING_DIRECTORY "${work}"
+        COMMENT "linkpy ${test}: building main with alaska"
+        VERBATIM)
+    add_custom_target(${test}_main ALL DEPENDS "${main}")
+    get_test_property(python_${name} ENVIRONMENT env)
+    set(libs "${alaska}/lib")
+    if(ARG_ALLOCS)
+        list(FILTER env EXCLUDE REGEX "^(PYTHONPATH|META_BASE|LD_LIBRARY_PATH)=")
+        list(APPEND env "PYTHONPATH=${LINKPY_ALASKA_ALLOCS_PYTHONPATH}" "META_BASE=${meta}")
+        string(APPEND libs ":${LINKPY_LIBALLOCS_DIR}/lib")
+    endif()
+    add_test(NAME ${test} COMMAND "${main}")
+    set_tests_properties(${test} PROPERTIES WORKING_DIRECTORY "${work}"
+        ENVIRONMENT "${env};LD_LIBRARY_PATH=${libs}" TIMEOUT 300)
+endfunction()
+
+# ---------------------------------------------------------------------------
 # add_linkpy_cross_test(<name> HOST <python|lua> CALLEE <python|lua>
 #                       [PASS_REGEX <re>] [PRELINK])
 #

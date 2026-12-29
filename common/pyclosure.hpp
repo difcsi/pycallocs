@@ -112,6 +112,11 @@ struct OwnOrigin
     Origin get() const { return {module.c_str(), function.c_str()}; }
 };
 
+// Alaska passes a function pointer it does not know addresses, from which the memory may
+// move away. One of functions that lend gets handles.
+extern "C" void alaska_add_handle_callee(void *fn) __attribute__((weak));
+extern "C" void alaska_remove_handle_callee(void *fn) __attribute__((weak));
+
 struct Closure
 {
     ffi_closure *closure = nullptr;
@@ -120,6 +125,7 @@ struct Closure
     PyObject *target = nullptr;   // the callable, or the iterator over object
     bool iterates = false;
     bool ended = false;
+    bool takes_handles = false;
     std::shared_ptr<const OwnOrigin> from;
 };
 
@@ -222,6 +228,8 @@ inline void destroy(Closure *c)
 {
     Py_XDECREF(c->target);
     Py_XDECREF(c->object);
+    if (c->takes_handles)
+        alaska_remove_handle_callee(c->code);
     if (c->closure != nullptr)
         ffi_closure_free(c->closure);
     delete c;
@@ -259,6 +267,12 @@ struct ClosureMaker<R (*)(Args...)>
             PyErr_SetString(PyExc_MemoryError, "libffi cannot make a closure");
             return nullptr;
         }
+        if constexpr ((is_struct_pointer<Args> || ...) || (std::is_same_v<Args, data_len> || ...))
+            if (alaska_add_handle_callee != nullptr)
+            {
+                alaska_add_handle_callee(c->code);
+                c->takes_handles = true;
+            }
         closures().emplace(c->code, c);
         return c->code;
     }

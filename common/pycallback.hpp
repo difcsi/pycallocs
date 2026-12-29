@@ -336,6 +336,15 @@ bool from_python(PyObject *value, T &out, Arguments &held, const Place &at)
     }
 }
 
+// Lets Alaska know of a Python thread that calls C: it has not seen it start.
+extern "C" void alaska_join_thread() __attribute__((weak));
+inline void join_alaska()
+{
+    static thread_local bool joined = false;
+    if (alaska_join_thread != nullptr && !std::exchange(joined, true))
+        alaska_join_thread();
+}
+
 // One call of a C function from Python, while linkpy_raise can be used.
 class RaiseScope
 {
@@ -373,7 +382,7 @@ PyObject *result_to_python(const R &result, const char *name)
     {
         if (result == nullptr)
             Py_RETURN_NONE;
-        return PyUnicode_FromString(c_address(result));
+        return PyUnicode_FromString(InPlace(result).get());
     }
     else
         try
@@ -456,6 +465,7 @@ struct BoundCall<R (*)(void *, Args...)>
     {
         if (!count_fits(name, given))
             return nullptr;
+        join_alaska();
         Arguments held;
         std::tuple<Args...> values{};
         const Place function{nullptr, "%s() ", name, 0};
@@ -484,6 +494,7 @@ struct BoundCall<R (*)(void *, Args...)>
     // exception when it has no value.
     static PyObject *next(R (*fn)(void *, Args...), void *self, const char *name)
     {
+        join_alaska();
         RaiseScope scope;
         const R result = fn(self);
         if (scope.raised() || is_no_value(result))

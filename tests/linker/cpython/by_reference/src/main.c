@@ -1,4 +1,6 @@
-#include <malloc.h>
+#include "../../memory.h"
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -201,16 +203,17 @@ static int gives(void)
     writes *w = linkpy_cast(dlsym(app, "writes"), writes);
     struct environ *e = make_environ(make_point(1), NULL);
     size_t before = 0;
-    for (int i = 0; i < 1100; i++) {
-        if (i == 100)
-            before = mallinfo2().uordblks;
+    for (int i = 0; i < WARM_UP + 1000; i++) {
+        round_of(i);
+        if (i == WARM_UP)
+            before = memory_in_use();
         block_size = i % 2 ? 60000 : 70000;
         left = 0;
         struct reply r = f(&reader);
         CHECK(r.kind == NUMBER && r.u.number == (long) block_size);
         CHECK(w(&reader, &writer, e).kind == NUMBER);
     }
-    CHECK(mallinfo2().uordblks < before + (1 << 20));
+    CHECK(memory_in_use() < before + GROWTH);
     return 0;
 }
 
@@ -222,9 +225,10 @@ static int given_back(void)
     echo_copy *copy = linkpy_cast(dlsym(app, "echo"), echo_copy);
     after *drop = linkpy_cast(dlsym(app, "drop"), after);
     size_t before = 0;
-    for (int i = 0; i < 1100; i++) {
-        if (i == 100)
-            before = mallinfo2().uordblks;
+    for (int i = 0; i < WARM_UP + 1000; i++) {
+        round_of(i);
+        if (i == WARM_UP)
+            before = memory_in_use();
         block_size = i % 2 ? 60000 : 70000;
         struct answer a = f(&reader);
         CHECK(a.kind == BODY && a.u.body.data == last_block && a.u.body.len == block_size);
@@ -257,7 +261,7 @@ static int given_back(void)
         CHECK(piece.kind == LAST_PIECE && all == 2 * block_size + 1);
         linkpy_release(p.u.next);
     }
-    CHECK(mallinfo2().uordblks < before + (1 << 20));
+    CHECK(memory_in_use() < before + GROWTH);
     CHECK(linkpy_cast(dlsym(app, "echo_wrong"), echo)(&reader).kind != BODY);
     return 0;
 }
@@ -297,6 +301,106 @@ static int texts(void)
     return 0;
 }
 
+static struct sized give_sized(void *self, long size) { (void) self; return (struct sized) {filled(size), size}; }
+static struct sizeds give_sizeds(void *self, long n, long size)
+{
+    struct sizeds all = {malloc(n * sizeof(struct sized)), n};
+    for (long i = 0; i < n; i++)
+        all.items[i] = give_sized(self, size);
+    return all;
+}
+
+static char *copy_of(const char *text) { return strcpy(malloc(strlen(text) + 1), text); }
+
+static struct texts make_texts(const char *a, const char *b, const char *c)
+{
+    const char *all[] = {a, b, c};
+    linkpy_str *items = malloc(3 * sizeof *items);
+    for (int i = 0; i < 3; i++)
+        items[i] = (linkpy_str) {copy_of(all[i]), strlen(all[i])};
+    return (struct texts) {items, 3};
+}
+
+static int values(void)
+{
+    by_value *f = linkpy_cast(dlsym(app, "by_value"), by_value);
+    const struct texts texts = make_texts("one", "caf\xe9", "");
+    size_t before = 0;
+    for (int i = 0; i < WARM_UP + 1000; i++) {
+        round_of(i);
+        if (i == WARM_UP)
+            before = memory_in_use();
+        const long size = i % 2 ? 60000 : 70000;
+        struct reply r = f((struct giver) {give_sized, give_sizeds, NULL}, texts, size);
+        CHECK(r.kind == NUMBER && r.u.number == size);
+    }
+    CHECK(memory_in_use() < before + GROWTH);
+    return 0;
+}
+
+#ifdef WITH_ALASKA
+extern void *alaska_translate(void *handle);
+extern void alaska_join_thread(void);
+#else
+#define alaska_translate(p) (p)
+#endif
+static __attribute__((noinline)) unsigned long address_of_text(const struct environ *e)
+{
+    return (unsigned long) alaska_translate((void *) e->items[0].value.u.text.data);
+}
+
+/* Objects among many that are freed: Alaska then moves those that are left. */
+enum { NEIGHBOURS = 400 };
+static atomic_int wrong, moved;
+
+static void *steady_calls(void *arg)
+{
+    steady *f = arg;
+#ifdef WITH_ALASKA
+    alaska_join_thread();
+#endif
+    for (int i = 1; i <= 2000 && !wrong; i++) {
+        char text[20];
+        const int len = sprintf(text, "text %d", i);
+        void **neighbours = malloc(NEIGHBOURS * sizeof *neighbours);
+        for (int j = 0; j < NEIGHBOURS; j++)
+            neighbours[j] = copy_of(text);
+        struct point *p = make_point(i);
+        struct environ *e = make_environ(p, NULL);
+        ((struct item *) e->items)[0].value.u.text = (linkpy_str) {copy_of(text), len};
+        const struct texts texts = make_texts(text, text, text);
+        char *name = copy_of(text), *data = copy_of(text);
+        const unsigned long at = address_of_text(e);
+        for (int j = 0; j < NEIGHBOURS; j++)
+            free(neighbours[j]);
+        free(neighbours);
+        const struct reply r = f(e, p, texts, (unsigned char *) data, len, name, i);
+        if (r.kind != NUMBER || r.u.number != i || p->y != i)
+            wrong = 1;
+        moved += address_of_text(e) != at;
+    }
+    return NULL;
+}
+
+static int threads(void)
+{
+    static const struct writer writer = {write_all, NULL};
+    steady *f = linkpy_cast(dlsym(app, "steady"), steady);
+    pthread_t all[4];
+    for (int i = 0; i < 4; i++)
+        pthread_create(&all[i], NULL, steady_calls, f);
+    CHECK(linkpy_cast(dlsym(app, "in_thread"), in_thread)(&reader, &writer, 2000).kind == NUMBER);
+    CHECK(linkpy_cast(dlsym(app, "by_value_in_thread"), by_value)((struct giver) {give_sized, give_sizeds, NULL}, make_texts("", "", ""), 5000).kind == NUMBER);
+    for (int i = 0; i < 4; i++)
+        pthread_join(all[i], NULL);
+    CHECK(!wrong && linkpy_cast(dlsym(app, "still_steady"), read_point)(NULL).kind == NUMBER);
+#ifdef WITH_ALASKA
+    printf("moved during a call: %d\n", moved);
+    CHECK(moved > 0);
+#endif
+    return 0;
+}
+
 int main(void)
 {
     app = dlopen("app.py", RTLD_NOW);
@@ -305,7 +409,7 @@ int main(void)
         CHECK(linkpy_cast(dlsym(app, "read_point"), read_point)(make_point(1)).kind == FAILED);
         return 0;
     }
-    if (structs() || members() || arguments() || calls() || gives() || given_back() || texts())
+    if (structs() || members() || arguments() || calls() || gives() || given_back() || texts() || values() || threads())
         return 1;
     printf("by_reference: ok\n");
     return 0;
