@@ -225,7 +225,7 @@ has 'struct wsgi_headers { const struct wsgi_header *items; long unsigned int le
 has 'struct wsgi_bytes { const unsigned char *data; long unsigned int len; };'
 has 'struct wsgi_write { void (*fn)(void *, struct wsgi_bytes); void *self; };'
 has 'struct wsgi_start_response { struct wsgi_write (*fn)(void *, struct wsgi_str, struct wsgi_headers, struct linkpy_object *); void *self; };'
-has 'struct node { enum : unsigned int { e0 = 0, e1 = 1 } c; struct nodes children; };'
+has 'struct node { enum : unsigned int { } c; struct nodes children; };'
 has 'struct every { const char *(*fn)(void *, int, unsigned char, double, float, bool, unsigned int, const char *, struct wsgi_bytes, struct node, struct linkpy_object *); void *self; };'
 case $source in *linkpy_raise*) echo "linkpy_raise taken for a Python function"; exit 1 ;; esac
 accepted environ_spelling '#include <stddef.h>

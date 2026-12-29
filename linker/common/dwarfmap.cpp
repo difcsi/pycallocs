@@ -25,6 +25,8 @@ namespace {
 // "float", "struct HelloWorld", "const char *"). Qualifiers and pointers are
 // peeled recursively via the DIE's own DW_AT_type.
 std::string type_name(Dwarf_Die *die);
+bool peeled_type(Dwarf_Die *owner, Dwarf_Die *out);
+bool points_to_const(Dwarf_Die *pointer);
 
 // The typedef naming an unnamed type directly, for a chain of typedefs starting at `die`.
 std::string typedef_of_unnamed(Dwarf_Die *die)
@@ -105,7 +107,13 @@ std::string type_name(Dwarf_Die *die)
         return n ? std::string("enum ") + n : "void";
     }
     case DW_TAG_pointer_type:
-        return referenced_type(die) + " *";
+    {
+        // A struct's const may be in a typedef, which its name leaves out.
+        const std::string to = referenced_type(die);
+        Dwarf_Die t;
+        const bool lost = to.starts_with("struct ") && peeled_type(die, &t) && points_to_const(die);
+        return (lost ? "const " : "") + to + " *";
+    }
     case DW_TAG_const_type:
         return "const " + referenced_type(die);
     case DW_TAG_volatile_type:
@@ -352,7 +360,9 @@ bool points_to_const(Dwarf_Die *pointer)
 
 // The declaration of `name` with `owner`'s type, as (all before the name, the
 // name and all after it). Enums, unions and structs are written out in place.
-std::pair<std::string, std::string> declaration(Dwarf_Die *owner, const std::string &name);
+// `tag`: an enum with its values, which only a tagged struct's needs.
+std::pair<std::string, std::string> declaration(Dwarf_Die *owner, const std::string &name, bool tag = false);
+bool tagged_parts(Dwarf_Die *type, Dwarf_Die *tag, Dwarf_Die *arms);
 
 // The declaration of `name` with the type `owner` has in a plain struct or in a
 // C function passed to Python: unqualified, and without typedefs, except for
@@ -387,6 +397,12 @@ std::pair<std::string, std::string> plain_declaration(Dwarf_Die *owner, const st
             return {plain_declaration(&fn, "").first + " (*", name + ")(" + params + ")"};
         }
         return {type_name(&t), name};
+    case DW_TAG_array_type:
+    {
+        std::string type, dims;
+        member_type_and_dims(owner, type, dims);
+        return {type, name + dims};
+    }
     case DW_TAG_structure_type:
         // An unnamed one is written out where it is, if it is a member.
         if (die_name(&t).empty())
@@ -397,7 +413,7 @@ std::pair<std::string, std::string> plain_declaration(Dwarf_Die *owner, const st
     }
 }
 
-std::pair<std::string, std::string> declaration(Dwarf_Die *owner, const std::string &name)
+std::pair<std::string, std::string> declaration(Dwarf_Die *owner, const std::string &name, bool tag)
 {
     Dwarf_Die t, fn;
     if (!peeled_type(owner, &t))
@@ -408,7 +424,7 @@ std::pair<std::string, std::string> declaration(Dwarf_Die *owner, const std::str
     {
     case DW_TAG_enumeration_type:
         // Not under their own names, which C++ or Python.h may use.
-        for (Dwarf_Die &e : children(&t, DW_TAG_enumerator))
+        for (Dwarf_Die &e : tag ? children(&t, DW_TAG_enumerator) : std::vector<Dwarf_Die>())
             text += (text.empty() ? "" : ", ") + ("e" + std::to_string(count++)) + " = " + enumerator_value(&e);
         return {"enum : " + cxx_type(owner) + " { " + text + " }", name};
     case DW_TAG_structure_type:
@@ -418,7 +434,8 @@ std::pair<std::string, std::string> declaration(Dwarf_Die *owner, const std::str
     case DW_TAG_union_type:
         for (Dwarf_Die &m : children(&t, DW_TAG_member))
         {
-            const auto [before, after] = declaration(&m, die_name(&m));
+            Dwarf_Die e, arms;
+            const auto [before, after] = declaration(&m, die_name(&m), count++ == 0 && tagged_parts(&t, &e, &arms));
             text += before + (before.ends_with("(*") ? "" : " ") + after + "; ";
         }
         return {(dwarf_tag(&t) == DW_TAG_union_type ? "union { " : "struct { ") + text + "}", name};
@@ -429,7 +446,7 @@ std::pair<std::string, std::string> declaration(Dwarf_Die *owner, const std::str
             text += (text.empty() ? "" : ", ") + cxx_type(&p);
         return {cxx_type(&fn) + " (*", name + ")(" + (text.empty() ? "void" : text) + ")"};
     default:
-        return {cxx_type(owner), name};
+        return plain_declaration(owner, name);
     }
 }
 
@@ -993,7 +1010,10 @@ void collect_struct(Dwarf_Die *struct_die, const std::string &spelled, std::vect
 {
     Dwarf_Die tag, arms;
     const bool tagged = tagged_parts(struct_die, &tag, &arms);
-    const std::string n = tagged && dwarf_diename(struct_die) == nullptr ? spelled : die_name(struct_die);
+    std::string n = tagged && dwarf_diename(struct_die) == nullptr ? spelled : die_name(struct_die);
+    for (const std::string qualifier : {"const ", "volatile "})
+        if (n.starts_with(qualifier))
+            n.erase(0, qualifier.size());
     if (n.empty() || seen.count(n))
         return;
     seen.insert(n);
@@ -1004,7 +1024,7 @@ void collect_struct(Dwarf_Die *struct_die, const std::string &spelled, std::vect
     if (tagged)
     {
         for (Dwarf_Die &m : children(struct_die, DW_TAG_member))
-            def.fields.push_back(declaration(&m, die_name(&m)));
+            def.fields.push_back(declaration(&m, die_name(&m), def.fields.empty()));
         collect_members(struct_die, out, seen);
         out.push_back(std::move(def));
         for (Dwarf_Die &arm : children(&arms, DW_TAG_member))
@@ -1029,12 +1049,7 @@ void collect_struct(Dwarf_Die *struct_die, const std::string &spelled, std::vect
             if (dwarf_tag(&member) != DW_TAG_member)
                 continue;
             const char *mname = dwarf_diename(&member);
-            std::string mtype, mdims;
-            member_type_and_dims(&member, mtype, mdims);
-            if (mdims.empty())
-                def.fields.push_back(plain_declaration(&member, mname ? mname : ""));
-            else
-                def.fields.emplace_back(mtype, std::string(mname ? mname : "") + mdims);
+            def.fields.push_back(plain_declaration(&member, mname ? mname : ""));
         } while (dwarf_siblingof(&member, &member) == 0);
     }
 
@@ -1069,11 +1084,19 @@ void collect_reachable(Dwarf_Die *owner, std::vector<StructDef> &out, std::set<s
         collect_reachable(&m, out, seen, walked);
 }
 
+// A parameter's or result's type as the trampolines name it: an enum by its
+// integer type, as they have no definition of it.
+std::string signature_type(Dwarf_Die *owner)
+{
+    Dwarf_Die t;
+    return peeled_type(owner, &t) && dwarf_tag(&t) == DW_TAG_enumeration_type ? cxx_type(owner) : referenced_type(owner);
+}
+
 FunLinkEntry entry_from_subprogram(Dwarf_Die *die, const char *decl_file)
 {
     const char *fname = dwarf_diename(die);
     std::string module = module_from_decl_file(decl_file);
-    std::string return_type = referenced_type(die);
+    std::string return_type = signature_type(die);
 
     std::vector<std::pair<std::string, std::string>> params;
     Dwarf_Die child;
@@ -1083,7 +1106,7 @@ FunLinkEntry entry_from_subprogram(Dwarf_Die *die, const char *decl_file)
         {
             if (dwarf_tag(&child) != DW_TAG_formal_parameter)
                 continue;
-            std::string type = referenced_type(&child);
+            std::string type = signature_type(&child);
             // GCC keeps parameter names with -g, but they're only used to name
             // locals inside the generated trampoline, so synthesise a unique
             // identifier when one is missing rather than failing.

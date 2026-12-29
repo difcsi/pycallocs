@@ -5,6 +5,19 @@ def show(x, *more):
 
 show_text = show_bytes = show_shapes = show_scores = show_odds = show_value = show
 
+show_inner = show
+
+def use_any(a):
+    return show(a(20) if callable(a) else a)
+
+def use_methods(m):
+    return show(m.moves.up(), m.moves.down(), m.x)
+
+def lent(lender):
+    for i in range(3):
+        assert [p.x for p in lender(2)] == [1, 3]
+    return 1
+
 def show_table(t):
     assert type(t) is dict
     return show(t)

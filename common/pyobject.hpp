@@ -50,7 +50,7 @@ consteval bool is_iteration()
 template <typename T, std::meta::info M>
 consteval const char *method_name()
 {
-    return std::define_static_string(std::string(std::meta::identifier_of(^^T)) + "." + std::string(std::meta::identifier_of(M)));
+    return std::define_static_string(std::string(struct_name<T>()) + "." + std::string(std::meta::identifier_of(M)));
 }
 
 template <typename T, std::meta::info M>
@@ -97,7 +97,7 @@ PyObject *make_type()
     }
     slots.push_back({0, nullptr});
     static constexpr const char *name =
-        std::define_static_string("linkpy." + std::string(std::meta::identifier_of(^^T)));
+        std::define_static_string("linkpy." + std::string(struct_name<T>()));
     PyType_Spec spec{name, sizeof(Object<T>), 0, Py_TPFLAGS_DEFAULT | Py_TPFLAGS_DISALLOW_INSTANTIATION, slots.data()};
     return PyType_FromSpec(&spec);
 }

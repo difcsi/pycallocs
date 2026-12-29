@@ -20,6 +20,13 @@ enum class dict_len : std::size_t {};
 template <typename T>
 constexpr bool is_length = std::is_integral_v<T> && !std::is_same_v<T, bool>;
 
+// The name of a struct, for Python.
+template <typename T>
+consteval const char *struct_name()
+{
+    return std::define_static_string(std::meta::has_identifier(^^T) ? std::string(std::meta::identifier_of(^^T)) : "unnamed");
+}
+
 // The types of the two members of a struct of two, else void.
 template <typename T, std::size_t I>
 consteval std::meta::info member_type()

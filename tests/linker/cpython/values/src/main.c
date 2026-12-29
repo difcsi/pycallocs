@@ -77,6 +77,17 @@ static struct given_points point(void *self, int which)
     return p;
 }
 
+static int twice(void *self, int x) { return *(int *) self * x; }
+static int up(void *self) { return ++*(int *) self; }
+static int down(void *self) { return --*(int *) self; }
+
+static struct lent_points lend(void *self, int which)
+{
+    static fixed_point points[] = {{1, 2}, {3, 4}};
+    (void) self;
+    return (struct lent_points) {points, which};
+}
+
 int main(void)
 {
     CHECK(says(show_text(TEXT("\xe9t\0x")), "'\303\251t\\x00x'"));
@@ -109,6 +120,16 @@ int main(void)
     CHECK(says(show_table((struct table) {t, 4}), NULL));
     CHECK(says(change_table((struct table) {t, 2}), "{'b': None, 'new': 1}"));
     CHECK(says(show_table((struct table) {t, 2}), "{'a': 1, 'b': None}"));
+
+    int two = 2;
+    struct inner in = {{scores, 1}, BLUE, LARGE, {"abc", {(const unsigned char *) "x", 1}}};
+    CHECK(says(show_inner(in, SMALL),
+               "(namespace(scores={3: 0.5}, color=1, size=2, rest=namespace(name=b'abc\\x00', data=b'x')), 1)"));
+    CHECK(says(use_any((any) {ANY_NAME, {.name = "abc"}}), "b'abc\\x00'"));
+    CHECK(says(use_any((any) {ANY_SIZE, {.size = LARGE}}), "2"));
+    CHECK(says(use_any((any) {ANY_CALL, {.call = {twice, &two}}}), "40"));
+    CHECK(says(use_methods((struct methods) {{up, down, &two}, 5}), "(3, 2, 5)"));
+    CHECK(lent((struct lender) {lend, NULL}));
 
     struct shower shower = get_shower();
     CHECK(shower.kind == SHOWER_FN);

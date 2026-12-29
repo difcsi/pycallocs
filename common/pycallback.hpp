@@ -466,7 +466,7 @@ struct BoundCall<R (*)(void *, Args...)>
 template <typename T>
 struct Callable
 {
-    static constexpr const char *name = std::define_static_string(std::meta::identifier_of(^^T));
+    static constexpr const char *name = struct_name<T>();
 
     static PyObject *call(PyObject *self, PyObject *const *args, Py_ssize_t given) noexcept
     {
