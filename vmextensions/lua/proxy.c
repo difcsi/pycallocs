@@ -6,6 +6,8 @@
  *                 pointer field keeps the proxy (and thus its chunk) alive;
  *                 maintained by the liballocs GC-policy callbacks
  *   DEFER_LIST  - strong array parking proxies doomed inside a foreign call
+ *   OWNERS      - strong: integer(address) -> lightuserdata of the proxy that
+ *                 holds the allocation; an id, which keeps nothing alive
  * Host-C reference cycles are uncollectable in this model (Lua has no
  * traverse/clear protocol for foreign memory); see the plan for the accepted
  * v1 policy and the release() escape hatch. */
@@ -23,6 +25,7 @@ lua_State *lp_globalL = NULL;
 static int lp_cache_ref = LUA_NOREF;      /* PROXY_CACHE */
 static int lp_slot_refs_ref = LUA_NOREF;  /* SLOT_REFS */
 static int lp_defer_list_ref = LUA_NOREF; /* DEFER_LIST */
+static int lp_owner_ref = LUA_NOREF;      /* OWNERS */
 static int lp_policy_id = -1;
 static int lp_defer_depth = 0;
 
@@ -130,6 +133,9 @@ void LuaProxy_InitGCPolicy(lua_State *L)
 
     lua_newtable(L);
     lp_defer_list_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+
+    lua_newtable(L);
+    lp_owner_ref = luaL_ref(L, LUA_REGISTRYINDEX);
 }
 
 /* ---- proxy userdata ----------------------------------------------------- */
@@ -145,23 +151,44 @@ LuaProxy *LuaProxy_Untyped(lua_State *L, int idx)
     return is_proxy ? (LuaProxy *)lua_touserdata(L, idx) : NULL;
 }
 
-/* True iff the cache maps p's address to another proxy: one made while p
- * awaited finalization, whose attach found p's policy bit already set. The
- * bit is then that proxy's to clear. */
-static bool cache_has_other(lua_State *L, LuaProxy *p)
+/* The hold on an allocation belongs to its key's owner: the proxy registered
+ * last, which may replace one awaiting finalization (whose cache entry Lua has
+ * cleared) and takes over its hold. The record is cleared only by its owner's
+ * release or __gc; a proxy's memory goes only after its __gc has run, so the
+ * record never names a dead proxy and a stale id never matches. */
+
+/* Makes p its key's owner; true iff the key had none (p then takes the hold). */
+static bool owner_take(lua_State *L, LuaProxy *p)
 {
-    push_cache(L);
-    bool other = lua_rawgeti(L, -1, addr_key(p->p_ptr)) == LUA_TUSERDATA
-            && lua_touserdata(L, -1) != (void *)p;
-    lua_pop(L, 2);
-    return other;
+    lua_rawgeti(L, LUA_REGISTRYINDEX, lp_owner_ref);
+    bool first = lua_rawgeti(L, -1, addr_key(p->p_ptr)) == LUA_TNIL;
+    lua_pop(L, 1);
+    lua_pushlightuserdata(L, p);
+    lua_rawseti(L, -2, addr_key(p->p_ptr));
+    lua_pop(L, 1);
+    return first;
+}
+
+/* True iff p owned its key; the record is then cleared (p releases the hold). */
+static bool owner_drop(lua_State *L, LuaProxy *p)
+{
+    lua_rawgeti(L, LUA_REGISTRYINDEX, lp_owner_ref);
+    bool owner = lua_rawgeti(L, -1, addr_key(p->p_ptr)) == LUA_TLIGHTUSERDATA
+            && lua_touserdata(L, -1) == (void *)p;
+    lua_pop(L, 1);
+    if (owner)
+    {
+        lua_pushnil(L);
+        lua_rawseti(L, -2, addr_key(p->p_ptr));
+    }
+    lua_pop(L, 1);
+    return owner;
 }
 
 /* __gc: mirror of registration. A registered base proxy releases the lifetime
- * policy it owns (freeing the chunk when ours was the last policy), but leaves
- * the policy to a successor (cache_has_other); derived
- * proxies have nothing to do (their base is kept alive via
- * uservalue 1). The pr_registered flag decides -- the weak cache cannot, since
+ * policy only if it is its key's owner (freeing the chunk when ours was the
+ * last policy); derived proxies have nothing to do (their base is kept alive
+ * via uservalue 1). The pr_registered flag decides -- the weak cache cannot, since
  * its value for a finalizable object is cleared before __gc runs. Idempotent;
  * must never raise. */
 int LuaProxy_GC(lua_State *L)
@@ -171,10 +198,13 @@ int LuaProxy_GC(lua_State *L)
 
     if (p->pr_registered)
     {
-        if (ss_is_handle(p->p_ptr))
-            ss_release_handle(p->p_ptr, cache_has_other(L, p) ? -1 : lp_policy_id);
-        else if (!cache_has_other(L, p))
-            __liballocs_detach_lifetime_policy(lp_policy_id, ss_translate(p->p_ptr));
+        if (owner_drop(L, p))
+        {
+            if (ss_is_handle(p->p_ptr))
+                ss_release_handle(p->p_ptr, lp_policy_id);
+            else
+                __liballocs_detach_lifetime_policy(lp_policy_id, ss_translate(p->p_ptr));
+        }
         /* The weak cache entry is usually cleared already; remove it only when
          * it still maps to this very proxy (mirrors Proxy_Unregister's guard). */
         push_cache(L);
@@ -246,20 +276,25 @@ static void register_base(lua_State *L, int proxy_idx)
     LuaProxy *p = (LuaProxy *)lua_touserdata(L, proxy_idx);
     assert(p && p->p_ptr);
 
-    push_cache(L);
-    lua_pushvalue(L, proxy_idx);
-    lua_rawseti(L, -2, addr_key(p->p_ptr));
-    lua_pop(L, 1);
+    bool first = owner_take(L, p);
     p->pr_registered = true;
     p->pr_untyped = false;
 
     /* Lua's interest in the pointee: the liballocs lifetime policy (whose
      * callbacks maintain SLOT_REFS on tracked pointer writes), with what more
      * an Alaska handle needs (ss_hold_handle). */
-    if (ss_is_handle(p->p_ptr))
-        ss_hold_handle(p->p_ptr, lp_policy_id);
-    else
-        __liballocs_attach_lifetime_policy(lp_policy_id, ss_translate(p->p_ptr));
+    if (first)
+    {
+        if (ss_is_handle(p->p_ptr))
+            ss_hold_handle(p->p_ptr, lp_policy_id);
+        else
+            __liballocs_attach_lifetime_policy(lp_policy_id, ss_translate(p->p_ptr));
+    }
+
+    push_cache(L);
+    lua_pushvalue(L, proxy_idx);
+    lua_rawseti(L, -2, addr_key(p->p_ptr));
+    lua_pop(L, 1);
 }
 
 void LuaProxy_Register(lua_State *L, int proxy_idx)
@@ -516,10 +551,13 @@ int LuaProxy_Release(lua_State *L)
 
     if (p->pr_registered)
     {
-        if (ss_is_handle(p->p_ptr))
-            ss_release_handle(p->p_ptr, cache_has_other(L, p) ? -1 : lp_policy_id);
-        else if (!cache_has_other(L, p))
-            __liballocs_detach_lifetime_policy(lp_policy_id, ss_translate(p->p_ptr));
+        if (owner_drop(L, p))
+        {
+            if (ss_is_handle(p->p_ptr))
+                ss_release_handle(p->p_ptr, lp_policy_id);
+            else
+                __liballocs_detach_lifetime_policy(lp_policy_id, ss_translate(p->p_ptr));
+        }
         push_cache(L);
         lua_rawgeti(L, -1, addr_key(p->p_ptr));
         if (lua_rawequal(L, -1, 1))
