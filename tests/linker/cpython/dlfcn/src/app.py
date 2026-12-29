@@ -1,3 +1,6 @@
+import sys
+
+
 def f(a, b):
     return a - b
 
@@ -53,3 +56,22 @@ def make_f():
 
 def boom():
     raise ValueError('boom')
+
+
+def make_items():
+    return items
+
+
+def is_items(o):
+    return o is items
+
+
+def check_all(d):
+    return (d['err'] is sys.stderr and d['f'] is f and d['Thing'] is Thing and d['nothing'] is None
+            and d['null'] is None and d['text'] == 'text' and d['items'] is items)
+
+
+def visit(visitor):
+    o = Thing()
+    before = sys.getrefcount(o)
+    return (visitor(o) is o) + 2 * (sys.getrefcount(o) == before)

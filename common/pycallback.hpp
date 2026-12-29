@@ -14,6 +14,7 @@ class Arguments
 {
     std::vector<PyObject *> objects;
     std::vector<void *> arrays;
+    void *lent = nullptr;   // the objects C has for the call, in `handles`
 
 public:
     Arguments() = default;
@@ -21,6 +22,8 @@ public:
     Arguments &operator=(const Arguments &) = delete;
     ~Arguments()
     {
+        if (lent != nullptr)
+            handles->end(lent);
         for (void *a : arrays)
             PyMem_Free(a);
         for (PyObject *o : objects)
@@ -31,6 +34,11 @@ public:
         if (object != nullptr)
             objects.push_back(object);
         return object;
+    }
+    void lend(PyObject *object)
+    {
+        if (handles != nullptr)
+            handles->lend(lent, object);
     }
     void *zeroed(std::size_t count, std::size_t size)
     {
@@ -249,7 +257,10 @@ bool from_python(PyObject *value, T &out, Arguments &held, const Place &at)
 {
     if constexpr (std::is_same_v<T, ::linkpy_object *>)
     {
-        out = value == Py_None ? nullptr : reinterpret_cast<::linkpy_object *>(value);
+        if (value == Py_None)
+            return true;
+        out = reinterpret_cast<::linkpy_object *>(value);
+        held.lend(value);
         return true;
     }
     else if constexpr (std::is_same_v<T, bool>)

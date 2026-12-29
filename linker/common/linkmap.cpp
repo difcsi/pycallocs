@@ -123,7 +123,7 @@ bool param_escapes(const std::pair<std::string, std::string> &p)
     }
 
     bool is_string_ptr = (stars == 1 && normalized == "char");
-    return !is_string_ptr;
+    return !is_string_ptr && normalized != "struct linkpy_object";
 }
 
 bool FunLinkEntry::has_escaping_pointer() const

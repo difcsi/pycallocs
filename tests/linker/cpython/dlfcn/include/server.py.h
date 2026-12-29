@@ -19,6 +19,14 @@ struct chunk   { enum { CHUNK_ERROR, CHUNK_DATA, CHUNK_END } kind; union { struc
 struct reply   { enum { REPLY_ERROR, REPLY_BODY } kind; union { struct chunk (*next)(void); } u; };
 typedef struct reply handler(struct environ environ, struct start start);
 
+struct any         { enum { ANY_ERROR, ANY_TEXT, ANY_OBJECT } kind; union { struct text text; linkpy_object object; } u; };
+struct any_item    { struct text key; struct any value; };
+struct any_items   { const struct any_item *items; linkpy_dict_len len; };
+typedef int check_all(struct any_items all);
+typedef int is_items(linkpy_object object);
+struct visitor     { linkpy_object (*fn)(void *self, linkpy_object object); void *self; };
+typedef int visit(struct visitor visitor);
+
 /* server.py, for what the test looks at from outside. */
 extern int refs(void);
 extern void replace_f(int with_other);

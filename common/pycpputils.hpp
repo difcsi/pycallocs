@@ -215,6 +215,23 @@ T PyObject_to_T(PyObject *pValue)
         T result;
         if constexpr (has_padding<T>())
             std::memset(&result, 0, sizeof result);
+        if constexpr (is_tuple<T>())
+        {
+            constexpr Py_ssize_t count = members_of<T>().size();
+            if (!PyTuple_Check(pValue) || PyTuple_GET_SIZE(pValue) != count)
+                throw std::runtime_error("Invalid return type: not a tuple of " + std::to_string(count));
+            Py_ssize_t i = 0;
+            template for (constexpr auto member : members_of<T>())
+            {
+                using FieldT = [:std::meta::type_of(member):];
+                PyObject *item = PyTuple_GET_ITEM(pValue, i++);
+                if constexpr (std::is_array_v<FieldT>)
+                    PyObject_into_array(item, result.[:member:], std::define_static_string(std::meta::identifier_of(member)));
+                else
+                    result.[:member:] = PyObject_to_T<FieldT>(item);
+            }
+            return result;
+        }
         constexpr auto ctx = std::meta::access_context::current();
         template for (constexpr auto member : std::define_static_array(
                           std::meta::nonstatic_data_members_of(^^T, ctx)))
@@ -317,6 +334,10 @@ PyObject *T_to_PyObject(const T &value)
                       "only char arrays cross as bytes");
         return PyBytes_FromStringAndSize(reinterpret_cast<const char *>(value), std::extent_v<T>);
     }
+    else if constexpr (std::is_same_v<T, ::linkpy_object *>)
+        return object_from_c(value);
+    else if constexpr (is_tuple<T>())
+        return tuple_to_python(value);
     else if constexpr (is_bound<T>())
     {
         PyObject *function = callable(value);
@@ -411,7 +432,7 @@ PyObject *arg_to_PyObject(const T &value)
         }
         return str;
     }
-    else if constexpr (std::is_pointer_v<T>)
+    else if constexpr (std::is_pointer_v<T> && !std::is_same_v<T, ::linkpy_object *>)
     {
         if (value == nullptr) Py_RETURN_NONE;
         PyObject *proxy = proxy_from_c_ptr(value);

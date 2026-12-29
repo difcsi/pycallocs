@@ -81,7 +81,8 @@ struct Symbol
 };
 
 // Why an address in C's hands is valid: a module until its last dlclose, a
-// function's result until its last linkpy_release. It also keeps all that was
+// function's result until its last linkpy_release, a call of a C function for
+// its arguments. It also keeps all that was
 // looked up through it.
 struct Owner
 {
@@ -209,13 +210,6 @@ struct Registry
     }
 };
 
-// The object behind an address C got from LinkPy (borrowed), or nullptr.
-inline PyObject *object_of(void *address)
-{
-    const Handle *handle = Registry::get().find(address);
-    return handle == nullptr ? nullptr : handle->object;
-}
-
 // Whether two lookups gave the same: a method is a new object each time.
 inline bool same_object(PyObject *a, PyObject *b)
 {
@@ -316,18 +310,30 @@ inline void *cast_symbol(void *address, const char *type)
     return function != nullptr ? function : dl_failed(take_exception(false));
 }
 
-inline bool release_result(void *address)
-{
-    Registry &registry = Registry::get();
-    return Py_IsInitialized() ? registry.unuse(registry.results, address) : registry.results.contains(address);
-}
+inline const HandleTable handle_table{
+    .behind = [](void *address) -> PyObject * {
+        const Handle *handle = Registry::get().find(address);
+        return handle == nullptr ? nullptr : handle->object;
+    },
+    .lend = [](void *&call, PyObject *object) {
+        if (call == nullptr)
+            call = new Owner;
+        Registry::get().add(object, {"", "an argument"}, {static_cast<Owner *>(call)}, false);
+    },
+    .end = [](void *call) { Registry::get().drop(static_cast<Owner *>(call)); },
+    .release = [](void *address) {
+        Registry &registry = Registry::get();
+        return Py_IsInitialized() ? registry.unuse(registry.results, address) : registry.results.contains(address);
+    },
+};
+// When the linkstub is loaded, before Python can call C.
+static const bool handles_set = (handles = &handle_table) != nullptr;
 
 template <typename R>
 R give_object(PyObject *value, Origin from)
 {
     if (value == nullptr)
         return dl_failed(take_exception(true));
-    release_object = release_result;
     Registry &registry = Registry::get();
     return static_cast<R>(registry.use(registry.results, value, {from.module, kept_name(std::string(from.function) + "()")}));
 }

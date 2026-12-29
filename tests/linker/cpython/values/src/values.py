@@ -63,3 +63,19 @@ def many(giver, lister):
 
 def blocks():
     return sys.getallocatedblocks()
+
+show_tuples = show_namespaces = show
+
+def swap(s):
+    assert type(s) is tuple
+    return s[1], s[0]
+
+noted = []
+
+def note(o, same):
+    noted.append(o)
+    return o is same
+
+def keeps(keeper):
+    o = object()
+    return keeper(o) is o and noted[-1] is o and keeper(None) is None and noted[-1] is None

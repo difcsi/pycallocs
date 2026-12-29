@@ -146,8 +146,14 @@ refused bound_host "$(bound 'void (*fn)(void *s)')" \
 
 refused latin1_pointer '#include "linkpy.h"
 extern int f(int a, const linkpy_latin1 *c);' "parameter 'c': 'const linkpy_latin1 \*' cannot be passed to Python"
-refused object_parameter '#include "linkpy.h"
-extern int f(int a, linkpy_object c);' "parameter 'c': linkpy_object is only for arguments from Python"
+accepted object_parameter '#include "linkpy.h"
+extern int f(int a, linkpy_object c);'
+accepted object_given_back "#include \"linkpy.h\"
+$(bound 'linkpy_object (*fn)(void *s, linkpy_object o)')"
+refused tuple_pointer "struct t { void *_0; int _1; }; extern int f(int a, struct t c);" \
+    "parameter 'c': 'void \*' cannot be passed to Python (member '_0')"
+refused tuple_function "struct t { void (*_0)(void *s); void *_1; }; extern int f(int a, struct t c);" \
+    "parameter 'c': is a function pointer; pass a struct of it and its void \*self (member '_0')"
 refused object_return '#include "linkpy.h"
 struct o { int x; linkpy_object c; }; extern struct o f(int a);' "return type 'struct o': the types of linkpy.h cannot be returned to C"
 
@@ -178,9 +184,8 @@ refused object_no_self "struct o { int (*e)(void *s); int (*g)(int x); void *sel
     "parameter 'c': function 'g' does not take void \*self first"
 refused object_loose "struct o { int (*e)(void *s); int n; int (*g)(void *s); void *self; }; extern int f(int a, struct o c);" \
     "parameter 'c': has a function pointer but is not just functions and their void \*self"
-refused python_object '#include "linkpy.h"
-struct in { linkpy_object o; }; struct ins { const struct in *items; long len; }; extern int f(int a, struct ins c);' \
-    "parameter 'c': linkpy_object is only for arguments from Python (member 'items.o')"
+accepted python_object '#include "linkpy.h"
+struct in { linkpy_object o; }; struct ins { const struct in *items; long len; }; extern int f(int a, struct ins c);'
 refused packed_item "struct __attribute__((packed)) in { char c; long l; }; struct ins { const struct in *items; long len; }; extern int f(int a, struct ins c);" \
     "parameter 'c': its layout is not C's default one (is it packed or aligned?) (member 'items')"
 refused values_host "$text extern int f(int a, struct text c);" \
@@ -274,6 +279,7 @@ second=
 refused cast_host "${casts}typedef int h(int);" "linkpy_cast is only supported from C to Python" \
     --host lua --host-template "$host_template"
 accepted cast_object "${casts}typedef linkpy_object f(void);"
+accepted cast_object_parameter "${casts}typedef void f(linkpy_object o);"
 accepted cast_no_types "$casts"
 accepted cast_unmarked "typedef int h(int *p); extern int f(int a);"
 accepted cast_spelling "${casts}#include <stddef.h>

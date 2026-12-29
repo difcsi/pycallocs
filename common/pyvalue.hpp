@@ -3,9 +3,11 @@
 // lists, dicts and tagged structs. The linker has checked their types (ToPython
 // in dwarfmap.cpp).
 #include <Python.h>
+#include <charconv>
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include "pytagged.hpp"
 
 namespace linkpy::py {
@@ -74,6 +76,26 @@ consteval bool is_dict()
 {
     using Length = [:member_type<T, 1>():];
     return points_to_structs<T>() && std::is_same_v<Length, dict_len>;
+}
+
+// A struct whose members are _0, _1, ... in order.
+template <typename T>
+consteval bool is_tuple()
+{
+    if constexpr (std::is_class_v<T> && std::is_aggregate_v<T>)
+    {
+        std::size_t i = 0;
+        for (std::meta::info m : members_of<T>())
+        {
+            char name[24] = "_";
+            char *end = std::to_chars(name + 1, name + sizeof name, i++).ptr;
+            if (!std::meta::has_identifier(m) || std::meta::identifier_of(m) != std::string_view(name, end))
+                return false;
+        }
+        return i > 0;
+    }
+    else
+        return false;
 }
 
 // A struct of two or more functions and the void *self they take, which is last.
@@ -162,6 +184,26 @@ PyObject *part_to_python(const T &value, const char *where)
     {
         throw e.in(std::string("member '") + where + "'");
     }
+}
+
+// An object C has, which may be a symbol from dlsym.
+inline PyObject *object_from_c(::linkpy_object *address)
+{
+    if (address == nullptr)
+        Py_RETURN_NONE;
+    PyObject *symbol = handles == nullptr ? nullptr : handles->behind(address);
+    return Py_NewRef(symbol != nullptr ? symbol : reinterpret_cast<PyObject *>(address));
+}
+
+template <typename T>
+PyObject *tuple_to_python(const T &values)
+{
+    PyRef result(checked(PyTuple_New(members_of<T>().size())));
+    Py_ssize_t i = 0;
+    template for (constexpr auto member : members_of<T>())
+        PyTuple_SET_ITEM(result.get(), i++,
+                         part_to_python(values.[:member:], std::define_static_string(std::meta::identifier_of(member))));
+    return Py_NewRef(result.get());
 }
 
 template <typename T>

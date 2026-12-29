@@ -265,6 +265,60 @@ static int objects(void)
     return 0;
 }
 
+#define OBJECT(name, address) {{name, sizeof name - 1}, {ANY_OBJECT, {.object = address}}}
+
+static int passed_on(void)
+{
+    void *app = dlopen("app.py", RTLD_NOW), *sys = dlopen("sys.py", RTLD_NOW);
+    check_all *check = linkpy_cast(dlsym(app, "check_all"), check_all);
+    make *make_items = linkpy_cast(dlsym(app, "make_items"), make);
+    is_items *are_items = linkpy_cast(dlsym(app, "is_items"), is_items);
+    const linkpy_object items = make_items();
+    const struct any_item all[] = {
+        OBJECT("err", dlsym(sys, "stderr")), OBJECT("f", dlsym(app, "f")), OBJECT("Thing", dlsym(app, "Thing")),
+        OBJECT("nothing", dlsym(app, "nothing")), OBJECT("null", NULL), OBJECT("items", items),
+        {{"text", 4}, {ANY_TEXT, {.text = {"text", 4}}}},
+    };
+    CHECK(check((struct any_items) {all, sizeof all / sizeof *all}));
+
+    /* The module had them too, and is closed. */
+    CHECK(dlsym(app, "items") == (void *) items && are_items(items) && dlclose(app) == 0 && are_items(items));
+    CHECK(dlsym(items, "append") != NULL && !are_items(NULL));
+    linkpy_release(items);
+    linkpy_release(check);
+    linkpy_release(make_items);
+    linkpy_release(are_items);
+    CHECK(dlclose(sys) == 0);
+    return 0;
+}
+
+static linkpy_object visited(void *method, linkpy_object object)
+{
+    void *symbol = dlsym(object, "method");
+    if (method != NULL)
+        *(make **) method = linkpy_cast(symbol, make);
+    return object;
+}
+
+static int argument(void)
+{
+    void *app = dlopen("app.py", RTLD_NOW);
+    visit *visit_thing = linkpy_cast(dlsym(app, "visit"), visit);
+    for (int i = 0; i < 3; i++)
+    {
+        make *method = NULL;
+        CHECK(visit_thing((struct visitor) {visited, NULL}) == 3);
+        CHECK(visit_thing((struct visitor) {visited, &method}) == 1 && method != NULL);
+        linkpy_object text = method();
+        CHECK(text != NULL);
+        linkpy_release(text);
+        linkpy_release(method);
+    }
+    linkpy_release(visit_thing);
+    CHECK(dlclose(app) == 0);
+    return 0;
+}
+
 static int cast_references(void)
 {
     const int before = refs();
@@ -313,6 +367,8 @@ int main(void)
     TRY(casts);
     TRY(wsgi);
     TRY(objects);
+    TRY(passed_on);
+    TRY(argument);
     TRY(libraries);
     TRY(references);
     TRY(cast_references);

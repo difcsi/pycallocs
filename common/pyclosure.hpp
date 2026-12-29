@@ -252,15 +252,12 @@ F make_closure(PyObject *value, Origin from)
     return reinterpret_cast<F>(ClosureMaker<F>::make(value, from, true));
 }
 
-// linkpy_release for an address that is no closure's; false if it is not an
-// object C holds. Set once C has been given one (pydlfcn.hpp).
-inline bool (*release_object)(void *address) = nullptr;
-
+// linkpy_release; false for an address C did not get to release.
 inline bool release(void *address)
 {
     const auto it = closures().find(address);
     if (it == closures().end())
-        return release_object != nullptr && release_object(address);
+        return handles != nullptr && handles->release(address);
     if (!Py_IsInitialized())
         return true;
     Closure *c = it->second;

@@ -25,6 +25,7 @@ namespace {
 // "float", "struct HelloWorld", "const char *"). Qualifiers and pointers are
 // peeled recursively via the DIE's own DW_AT_type.
 std::string type_name(Dwarf_Die *die);
+bool named_type(Dwarf_Die *owner, const std::string &name);
 bool peeled_type(Dwarf_Die *owner, Dwarf_Die *out);
 bool points_to_const(Dwarf_Die *pointer);
 
@@ -304,6 +305,8 @@ std::string enumerator_value(Dwarf_Die *enumerator)
 std::string cxx_type(Dwarf_Die *owner)
 {
     Dwarf_Die t, pointee;
+    if (named_type(owner, "linkpy_object"))
+        return "struct linkpy_object *";
     if (!peeled_type(owner, &t))
         return "void";
     switch (dwarf_tag(&t))
@@ -547,6 +550,15 @@ bool counted_bytes(Dwarf_Die *type)
         && (named_type(&data, "linkpy_latin1") || die_name(&pointee) == "unsigned char");
 }
 
+// Whether a struct is a tuple: its members are _0, _1, ... in order.
+bool is_tuple(Dwarf_Die *type)
+{
+    std::vector<Dwarf_Die> members = children(type, DW_TAG_member);
+    std::size_t i = 0;
+    return dwarf_tag(type) == DW_TAG_structure_type && !members.empty()
+        && std::ranges::all_of(members, [&](Dwarf_Die m) { return die_name(&m) == "_" + std::to_string(i++); });
+}
+
 // Whether a parameter needs more than struct and string conversion, and so to_python's check.
 bool new_value(Dwarf_Die *owner)
 {
@@ -555,7 +567,7 @@ bool new_value(Dwarf_Die *owner)
         return true;
     if (!peeled_type(owner, &t) || dwarf_tag(&t) != DW_TAG_structure_type)
         return false;
-    return counted_bytes(&t) || array_item(&t, &item)
+    return is_tuple(&t) || counted_bytes(&t) || array_item(&t, &item)
         || std::ranges::any_of(children(&t, DW_TAG_member), [](Dwarf_Die m) { return new_value(&m); });
 }
 
@@ -850,7 +862,7 @@ Problem ToPython::value(Dwarf_Die *owner)
     const Problem none{"'" + referenced_type(owner) + "' cannot be passed to Python", ""};
     Dwarf_Die t, pointee;
     if (named_type(owner, "linkpy_object"))
-        return {"linkpy_object is only for arguments from Python", ""};
+        return {};
     if (named_type(owner, "linkpy_dict_len"))
         return {"linkpy_dict_len is only for the length of a dict", ""};
     if (!peeled_type(owner, &t))
@@ -886,6 +898,14 @@ Problem ToPython::structure(Dwarf_Die *type)
     if (const Problem p = layout_problem(type))
         return p;
     std::vector<Dwarf_Die> members = children(type, DW_TAG_member);
+    const auto each_member = [&]() -> Problem {
+        for (Dwarf_Die &m : members)
+            if (const Problem p = value(&m))
+                return p.in(&m);
+        return {};
+    };
+    if (is_tuple(type))
+        return each_member();
     if (counted_bytes(type))
         return {};
 
@@ -923,10 +943,7 @@ Problem ToPython::structure(Dwarf_Die *type)
         return {};
     }
 
-    for (Dwarf_Die &m : members)
-        if (const Problem p = value(&m))
-            return p.in(&m);
-    return {};
+    return each_member();
 }
 
 Problem ToPython::function(Dwarf_Die *member, const std::string &which)
@@ -1103,11 +1120,12 @@ void collect_reachable(Dwarf_Die *owner, std::vector<StructDef> &out, std::set<s
 }
 
 // A parameter's or result's type as the trampolines name it: an enum by its
-// integer type, as they have no definition of it.
+// integer type and linkpy_object without its typedef, which they do not have.
 std::string signature_type(Dwarf_Die *owner)
 {
     Dwarf_Die t;
-    return peeled_type(owner, &t) && dwarf_tag(&t) == DW_TAG_enumeration_type ? cxx_type(owner) : referenced_type(owner);
+    return named_type(owner, "linkpy_object")
+        || (peeled_type(owner, &t) && dwarf_tag(&t) == DW_TAG_enumeration_type) ? cxx_type(owner) : referenced_type(owner);
 }
 
 FunLinkEntry entry_from_subprogram(Dwarf_Die *die, const char *decl_file)
