@@ -501,7 +501,7 @@ static int array_fill(lua_State *L, LuaProxy *p, int tbl_idx)
     for (lua_Integer i = 1; i <= arglen; ++i)
     {
         lua_geti(L, tbl_idx, i);
-        int r = at->pointee_type->ft_storeinto(L, -1, (char *)raw + (i - 1) * esz,
+        int r = LuaProxy_StoreNew(L, -1, (char *)raw + (i - 1) * esz,
                 at->pointee_type);
         if (r) { lua_remove(L, -2); return -1; }
         lua_pop(L, 1);

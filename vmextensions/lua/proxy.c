@@ -14,6 +14,7 @@
 
 #define _GNU_SOURCE /* RTLD_DEFAULT */
 #include "luaproxy.h"
+#include <pointer_slots.h>
 
 #include <assert.h>
 #include <dlfcn.h>
@@ -21,6 +22,9 @@
 #include <string.h>
 
 lua_State *lp_globalL = NULL;
+
+/* As address_proxy.c. */
+void __notify_ptr_write(const void **dest, const void *val);
 
 static int lp_cache_ref = LUA_NOREF;      /* PROXY_CACHE */
 static int lp_slot_refs_ref = LUA_NOREF;  /* SLOT_REFS */
@@ -66,7 +70,7 @@ static void lp_addref(const void *target, const void **from)
     if (!cache_get(L, target)) return;
     push_slot_refs(L);
     lua_insert(L, -2);
-    lua_rawseti(L, -2, addr_key(from));
+    lua_rawseti(L, -2, addr_key(ss_slot_key(from)));
     lua_pop(L, 1);
 }
 
@@ -75,6 +79,7 @@ static void lp_delref(const void *target, const void **from)
     (void)target; /* spurious calls from inexistent locations are expected */
     lua_State *L = lp_globalL;
     if (!L || !lua_checkstack(L, 4)) return;
+    from = ss_slot_key(from);
     push_slot_refs(L);
     /* Inside a foreign-call defer window, park the proxy this slot points at
      * so dropping the slot ref cannot free it mid-call: the callee may be
@@ -419,6 +424,33 @@ int LuaProxy_GetFrom(lua_State *L, void *data, LuaForeignType *ft)
     return 0;
 }
 
+/* After a struct was copied to `region` (raw, not the stack): what its pointers
+ * refer to is held by the copy too. */
+void LuaProxy_HoldCopied(void *region, const struct uniqtype *t)
+{
+    if ((uintptr_t)region % sizeof (void *) != 0) return; /* no pointers in it */
+    size_t nwords = UNIQTYPE_SIZE_IN_BYTES(t) / sizeof (void *);
+    const void **words = region;
+    bool pointers = ss_type_has_pointer(t);
+    for (size_t i = 0; i < nwords; ++i)
+    {
+        /* Any handle, as Alaska drops the count of any in an object it frees;
+         * other pointers by liballocs' policies. */
+        if (ss_is_handle(words[i])) ss_inc_refcount((void *)words[i]);
+        else if (pointers && words[i] && ss_type_pointer_at(t, i * sizeof (void *)))
+            __notify_ptr_write(&words[i], words[i]);
+    }
+}
+
+/* ft_storeinto to memory just made. (Elsewhere no whole struct is stored but on
+ * the stack.) */
+int LuaProxy_StoreNew(lua_State *L, int idx, void *dest, LuaForeignType *ft)
+{
+    int r = ft->ft_storeinto(L, idx, dest, ft);
+    if (r == 0 && UNIQTYPE_KIND(ft->ft_type) == COMPOSITE) LuaProxy_HoldCopied(dest, ft->ft_type);
+    return r;
+}
+
 int LuaProxy_CopyFrom(lua_State *L, void *data, LuaForeignType *ft)
 {
     size_t size = UNIQTYPE_SIZE_IN_BYTES(ft->ft_type);
@@ -432,6 +464,7 @@ int LuaProxy_CopyFrom(lua_State *L, void *data, LuaForeignType *ft)
     memcpy(ss_translate(chunk), ss_translate(data), size);
     LuaProxy_PushNew(L, chunk, ft);
     LuaProxy_Register(L, -1);
+    LuaProxy_HoldCopied(ss_translate(chunk), ft->ft_type);
     totally_free(chunk); /* the proxy's policy reference keeps the chunk alive */
     return 0;
 }
@@ -508,8 +541,10 @@ static void clear_tracked_slots(void *region, struct uniqtype *t, unsigned long 
         const void **slot = (const void **)region;
         if (*slot)
         {
+            void *old = (void *)*slot;
             lp_delref(NULL, slot);
             *slot = NULL;
+            ss_dec_refcount(old);
         }
     }
     else if (UNIQTYPE_IS_ARRAY_TYPE(t))
@@ -587,6 +622,7 @@ void LuaProxy_RetainStoredPtr(lua_State *L, int val_idx, const void **dest, cons
     LuaProxy *p = LuaProxy_Untyped(L, val_idx);
     if (!p || p->p_ptr != (void *)val) return;
 
+    dest = ss_slot_key(dest);
     push_slot_refs(L);
     if (lua_rawgeti(L, -1, addr_key(dest)) != LUA_TNIL)
     {

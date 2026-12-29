@@ -194,6 +194,7 @@ static int compositeproxy_ctor(lua_State *L, int first_arg, LuaForeignType *ft)
                 return -1;
             }
             memcpy(raw, ss_translate(other->p_ptr), size);
+            LuaProxy_HoldCopied(raw, ft->ft_type);
             return 0;
         }
 
@@ -207,7 +208,7 @@ static int compositeproxy_ctor(lua_State *L, int first_arg, LuaForeignType *ft)
                 lua_getfield(L, first_arg, f->name);
                 if (!lua_isnil(L, -1))
                 {
-                    if (f->type->ft_storeinto(L, -1, (char *)raw + f->offset, f->type))
+                    if (LuaProxy_StoreNew(L, -1, (char *)raw + f->offset, f->type))
                     {
                         lua_remove(L, -2);        /* the fetched value */
                         lua_remove(L, proxy_idx); /* the half-built proxy */
@@ -247,7 +248,7 @@ static int compositeproxy_ctor(lua_State *L, int first_arg, LuaForeignType *ft)
         }
         if ((int)i < nargs)
         {
-            if (f->type->ft_storeinto(L, first_arg + i, (char *)raw + f->offset, f->type))
+            if (LuaProxy_StoreNew(L, first_arg + i, (char *)raw + f->offset, f->type))
             {
                 lua_remove(L, proxy_idx);
                 return -1;
