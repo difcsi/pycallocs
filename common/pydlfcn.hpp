@@ -1,0 +1,305 @@
+#pragma once
+// Python modules through dlopen, dlsym and linkpy_cast (linkpy_dlfcn.h).
+// Included by a linkstub only if a stub header includes that.
+#include <algorithm>
+#include <atomic>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+#include "pyclosure.hpp"
+#include "pyobject.hpp"
+
+namespace linkpy::py {
+
+// A type for linkpy_cast, and what makes a function pointer of it.
+struct Cast
+{
+    const char *name;
+    void *(*make)(PyObject *callable, Origin from);
+};
+
+// The types in the stub headers, up to one without a name (defined by the linkstub).
+const Cast *casts();
+
+// This thread's error, until dlerror() gives it. Plain memory, as atexit
+// handlers run after the thread's destructors.
+struct DlError
+{
+    bool unread;
+    char text[1024];
+};
+inline thread_local DlError dl_error;
+
+inline std::nullptr_t dl_failed(const std::string &text)
+{
+    dl_error.unread = true;
+    std::snprintf(dl_error.text, sizeof dl_error.text, "%s", text.c_str());
+    return nullptr;
+}
+
+// A copy of a name that stays: closures may outlive what they were made from.
+inline const char *kept_name(const std::string &name)
+{
+    static auto *names = new std::unordered_set<std::string>;
+    return names->insert(name).first->c_str();
+}
+
+// What dlsym returns for something callable: a function to be cast, which
+// aborts when it is called.
+struct Symbol
+{
+    ffi_closure *closure = nullptr;
+    void *code = nullptr;
+    std::string name;
+
+    static void called(ffi_cif *, void *, void **, void *symbol)
+    {
+        std::fprintf(stderr, "linkpy: ERROR: %s was called without linkpy_cast\n", static_cast<Symbol *>(symbol)->name.c_str());
+        std::abort();
+    }
+
+    static Symbol *make(std::string name)
+    {
+        static ffi_cif cif;
+        static const bool ok = ffi_prep_cif(&cif, FFI_DEFAULT_ABI, 0, &ffi_type_void, nullptr) == FFI_OK;
+        auto *symbol = new Symbol{.name = std::move(name)};
+        symbol->closure = static_cast<ffi_closure *>(ffi_closure_alloc(sizeof(ffi_closure), &symbol->code));
+        if (ok && symbol->closure != nullptr
+            && ffi_prep_closure_loc(symbol->closure, &cif, called, symbol, symbol->code) == FFI_OK)
+            return symbol;
+        destroy(symbol);
+        return nullptr;
+    }
+
+    static void destroy(Symbol *symbol)
+    {
+        if (symbol != nullptr && symbol->closure != nullptr)
+            ffi_closure_free(symbol->closure);
+        delete symbol;
+    }
+};
+
+// Why an address in C's hands is valid: a module until its last dlclose. It
+// also keeps all that was looked up through it.
+struct Owner
+{
+    void *root;
+    std::size_t uses = 0;
+    std::vector<void *> keeps{};
+};
+
+// An address that C has: a function to cast if the object is callable, else
+// the object's own.
+struct Handle
+{
+    PyObject *object;
+    Symbol *symbol;
+    Origin from;
+    std::vector<Owner *> owners{};
+    std::unordered_map<std::string, void *> found{};   // the last symbol of each name
+
+    std::string name() const
+    {
+        return *from.module == '\0' ? from.function : std::string(from.module) + "." + from.function;
+    }
+};
+
+// All handles, by address. The GIL guards it; never destroyed, as C may use
+// it while the process exits.
+struct Registry
+{
+    std::unordered_map<void *, Handle> handles;
+    std::unordered_map<PyObject *, void *> symbols;    // of callables
+    std::unordered_map<void *, Owner *> modules;
+    static inline std::atomic<bool> used = false;
+
+    static Registry &get()
+    {
+        static auto *registry = new Registry;
+        return *registry;
+    }
+
+    Handle *find(void *address)
+    {
+        const auto it = handles.find(address);
+        return it == handles.end() ? nullptr : &it->second;
+    }
+
+    // `object` as an address, kept by `owners`; nullptr if there is no memory for a function.
+    void *add(PyObject *object, Origin from, const std::vector<Owner *> &owners, bool as_symbol)
+    {
+        void *address = object;
+        Symbol *symbol = nullptr;
+        if (as_symbol)
+        {
+            if (const auto it = symbols.find(object); it != symbols.end())
+                address = it->second;
+            else if ((symbol = Symbol::make(Handle{object, nullptr, from}.name())) == nullptr)
+                return nullptr;
+            else
+                symbols.emplace(object, address = symbol->code);
+        }
+        if (handles.try_emplace(address, Handle{object, symbol, from}).second)
+            Py_INCREF(object);
+        used = true;
+        keep(address, owners);
+        return address;
+    }
+
+    void keep(void *address, const std::vector<Owner *> &owners)
+    {
+        Handle &handle = handles.at(address);
+        for (Owner *owner : owners)
+            if (std::ranges::find(handle.owners, owner) == handle.owners.end())
+            {
+                handle.owners.push_back(owner);
+                owner->keeps.push_back(address);
+            }
+    }
+
+    // Drop `owner` and what only it kept.
+    void drop(Owner *owner)
+    {
+        std::vector<PyObject *> objects;
+        for (void *address : owner->keeps)
+        {
+            const auto it = handles.find(address);
+            std::erase(it->second.owners, owner);
+            if (!it->second.owners.empty())
+                continue;
+            if (it->second.symbol != nullptr)
+                symbols.erase(it->second.object);
+            Symbol::destroy(it->second.symbol);
+            objects.push_back(it->second.object);
+            handles.erase(it);
+        }
+        delete owner;
+        // Last, as this may run Python code that comes back here.
+        for (PyObject *object : objects)
+            Py_DECREF(object);
+    }
+};
+
+// The object behind an address C got from LinkPy (borrowed), or nullptr.
+inline PyObject *object_of(void *address)
+{
+    const Handle *handle = Registry::get().find(address);
+    return handle == nullptr ? nullptr : handle->object;
+}
+
+// Whether two lookups gave the same: a method is a new object each time.
+inline bool same_object(PyObject *a, PyObject *b)
+{
+    if (a == b)
+        return true;
+    static PyTypeObject *const wrapper = Py_TYPE(PyObject_GetAttrString(Py_None, "__str__"));
+    if (Py_TYPE(a) != Py_TYPE(b) || (!PyMethod_Check(a) && !PyCFunction_CheckExact(a) && Py_TYPE(a) != wrapper))
+        return false;
+    const int equal = PyObject_RichCompareBool(a, b, Py_EQ);
+    PyErr_Clear();
+    return equal == 1;
+}
+
+inline void *open_module(const char *file)
+{
+    file = c_address(file);
+    const std::string name(file, std::strlen(file) - std::strlen(".py"));
+    if (name.contains('/'))
+        return dl_failed(std::string(file) + ": a Python module is opened by its name, not by a path");
+    ensure_vm();
+    if (!Py_IsInitialized())
+        return dl_failed(std::string(file) + ": Python has ended");
+    GilGuard gil;
+    PyRef module(import_module(name.c_str()));
+    if (module.get() == nullptr)
+        return dl_failed(take_exception(true));
+    Registry &registry = Registry::get();
+    Owner *&owner = registry.modules[module.get()];
+    if (owner == nullptr)
+    {
+        owner = new Owner{module.get()};
+        registry.add(module.get(), {"", kept_name(name)}, {owner}, false);
+    }
+    ++owner->uses;
+    return module.get();
+}
+
+inline int close_module(void *address)
+{
+    if (address == nullptr)
+        return -1;
+    Registry &registry = Registry::get();
+    if (!Py_IsInitialized())
+        return 0;
+    GilGuard gil;
+    const auto it = registry.modules.find(address);
+    if (it == registry.modules.end())
+    {
+        const Handle *handle = registry.find(address);
+        dl_failed((handle == nullptr ? "the handle" : handle->name()) + " was not opened with dlopen");
+        return -1;
+    }
+    if (Owner *owner = it->second; --owner->uses == 0)
+    {
+        registry.modules.erase(it);
+        registry.drop(owner);
+    }
+    return 0;
+}
+
+inline void *find_symbol(void *address, const char *name)
+{
+    if (address == nullptr)
+        return nullptr;
+    name = c_address(name);
+    if (!Py_IsInitialized())
+        return dl_failed(std::string(name) + ": Python has ended");
+    GilGuard gil;
+    Registry &registry = Registry::get();
+    const Handle *handle = registry.find(address);
+    if (handle == nullptr)
+        return dl_failed(std::string(name) + ": the handle was closed");
+    PyRef outer(Py_NewRef(handle->object));
+    PyRef object(PyObject_GetAttrString(outer.get(), name));
+    if (object.get() == nullptr)
+        return dl_failed(take_exception(!PyErr_ExceptionMatches(PyExc_AttributeError)));
+    // Looking it up may have run Python code.
+    Handle *of = registry.find(address);
+    if (of == nullptr)
+        return dl_failed(std::string(name) + ": the handle was closed");
+    void *&last = of->found[name];
+    if (const Handle *before = registry.find(last); before != nullptr && same_object(before->object, object.get()))
+        registry.keep(last, of->owners);
+    else
+        last = registry.add(object.get(), {kept_name(of->name()), kept_name(name)}, of->owners, PyCallable_Check(object.get()));
+    return last != nullptr ? last : dl_failed(std::string(name) + ": libffi cannot make a function");
+}
+
+} // namespace linkpy::py
+
+extern "C" void *linkpy_module_open(const char *name) { return linkpy::py::open_module(name); }
+extern "C" int linkpy_module_close(void *handle) { return linkpy::py::close_module(handle); }
+extern "C" void *linkpy_symbol(void *handle, const char *name) { return linkpy::py::find_symbol(handle, name); }
+
+extern "C" int linkpy_is_handle(void *handle)
+{
+    using namespace linkpy::py;
+    if (handle == nullptr)
+        return dl_error.unread;
+    if (!Registry::used)
+        return false;
+    if (!Py_IsInitialized())
+        return Registry::get().find(handle) != nullptr;
+    GilGuard gil;
+    return Registry::get().find(handle) != nullptr;
+}
+
+extern "C" char *linkpy_error()
+{
+    using linkpy::py::dl_error;
+    if (!dl_error.unread)
+        return nullptr;
+    dl_error.unread = false;
+    return dl_error.text;
+}

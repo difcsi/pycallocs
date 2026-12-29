@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <string>
 #include <type_traits>
 
 struct linkpy_object;
@@ -39,6 +40,9 @@ struct Origin
 
 // Print and clear the current exception. Unlike PyErr_Print, SystemExit too.
 void print_exception() noexcept;
+
+// Clear the current exception, print it if asked to, and return it as "ValueError: text".
+std::string take_exception(bool print);
 
 // Call object.close() if there is one, printing what it raises.
 void close_object(PyObject *object) noexcept;
