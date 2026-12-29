@@ -44,17 +44,46 @@ PyObject *import_function(PyObject *module, const char *name)
         return NULL;
     }
 }
+void print_exception() noexcept
+{
+#if PY_VERSION_HEX >= 0x030C0000
+    if (PyObject *exc = PyErr_GetRaisedException())
+    {
+        PyErr_DisplayException(exc);
+        Py_DECREF(exc);
+    }
+#else
+    PyObject *type, *value, *tb;
+    PyErr_Fetch(&type, &value, &tb);
+    PyErr_NormalizeException(&type, &value, &tb);
+    if (type)
+        PyErr_Display(type, value, tb);
+    Py_XDECREF(type);
+    Py_XDECREF(value);
+    Py_XDECREF(tb);
+#endif
+    PyErr_Clear();
+}
+
 PyObject *resolve_callable(CallSite &site, PyObject **module_out)
+{
+    PyObject *function = find_callable(site, module_out);
+    if (function == nullptr)
+    {
+        PyErr_Print();
+        throw std::runtime_error(std::string("Failed to import function ") + site.module + "." + site.function);
+    }
+    return function;
+}
+
+PyObject *find_callable(CallSite &site, PyObject **module_out)
 {
     if (site.module_name == nullptr)
     {
         site.module_name = PyUnicode_InternFromString(site.module);
         site.function_name = PyUnicode_InternFromString(site.function);
         if (site.module_name == nullptr || site.function_name == nullptr)
-        {
-            PyErr_Print();
-            throw std::runtime_error("Failed to intern the call site's names");
-        }
+            return nullptr;
     }
     // The live sys.modules entry: a dictionary lookup, no import machinery.
     // NULL without an error means "not imported": the first call, or the host
@@ -65,24 +94,19 @@ PyObject *resolve_callable(CallSite &site, PyObject **module_out)
     if (module == nullptr)
     {
         if (PyErr_Occurred())
-        {
-            PyErr_Print();
-            throw std::runtime_error("Failed to import module");
-        }
+            return nullptr;
         module = PyImport_Import(site.module_name);
         if (module == nullptr)
-        {
-            PyErr_Print();
-            throw std::runtime_error("Failed to import module");
-        }
+            return nullptr;
     }
     PyObject *function = PyObject_GetAttr(module, site.function_name);
     if (function == nullptr || !PyCallable_Check(function))
     {
-        PyErr_Print();
+        if (function != nullptr)
+            PyErr_Format(PyExc_TypeError, "%U.%U is not callable", site.module_name, site.function_name);
         Py_XDECREF(function);
         Py_DECREF(module);
-        throw std::runtime_error("Failed to import function");
+        return nullptr;
     }
     *module_out = module;
     return function;

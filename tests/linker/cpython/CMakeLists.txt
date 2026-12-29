@@ -415,3 +415,17 @@ if(LINKPY_UNIQTYPE)
     set_tests_properties(python_no_src_dir_uniqtype PROPERTIES
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/no_src_dir_uniqtype/elsewhere")
 endif()
+
+# tagged_return: a tagged struct (an enum and a union) filled from the type of
+# the Python value; an exception is its error tag. tagged_messages: what stderr says.
+add_linkpy_test(tagged_return LANG python PRELINK)
+get_test_property(python_tagged_return ENVIRONMENT _tagged_return_env)
+add_test(NAME python_tagged_messages
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_tagged_messages.sh" $<TARGET_FILE:python_tagged_return_main>
+            "^linkpy: ERROR: mytest\\.get: no arm of its return type takes a Python str$"
+            "^linkpy: ERROR: mytest\\.get_tiny: no arm of its return type takes a Python NoneType$"
+            "^ValueError: boom$" "^SystemExit: 3$" "^OverflowError: "
+            "^AttributeError: module 'mytest' has no attribute 'gone'")
+set_tests_properties(python_tagged_messages PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tagged_return"
+    ENVIRONMENT "${_tagged_return_env}")
