@@ -56,6 +56,15 @@ extern void alaska_pin(void *ptr);
 extern void alaska_unpin(void *ptr);
 extern int  alaska_is_pinned(void *ptr);
 
+/* Alaska's handle allocator, under the name its header gives it. */
+#ifdef ALASKA_PREFIXED_NAMES
+extern void *alaska_halloc(size_t size);
+extern void alaska_hfree(void *ptr);
+#else
+extern void *halloc(size_t size);
+extern void hfree(void *ptr);
+#endif
+
 /* Alaska: bump/drop a handle's reference count -- the same operation the Alaska
  * compiler inserts at instrumented pointer stores (runtime/rt/refcount.cpp). When
  * the count reaches 0 the handle's backing object becomes eligible for reclamation
