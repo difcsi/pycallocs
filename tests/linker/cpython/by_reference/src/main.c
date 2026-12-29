@@ -1,3 +1,4 @@
+#include <malloc.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -149,6 +150,153 @@ static int calls(void)
     return 0;
 }
 
+static size_t block_size;
+static void *last_block;
+static int left;
+
+static unsigned char *filled(size_t n)
+{
+    last_block = malloc(n);
+    return memset(last_block, 'a', n);
+}
+static unsigned char *read_body(void *self, const long *size)
+{
+    (void) self;
+    if (size != NULL && *size == -1)
+        linkpy_raise("no");
+    return size == NULL ? filled(block_size) : *size < 0 ? NULL : filled(*size);
+}
+static struct lines read_lines(void *self, long n)
+{
+    (void) self;
+    struct lines lines = {malloc(n * sizeof(unsigned char *)), n};
+    for (long i = 0; i < n; i++)
+        lines.items[i] = filled(block_size);
+    return lines;
+}
+static struct line next_line(void *self)
+{
+    (void) self;
+    if (left == 3)
+        return (struct line) {LAST_LINE, {0}};
+    return (struct line) {LINE, {.line = filled(++left)}};
+}
+static const struct reader reader = {read_body, read_lines, next_line, NULL};
+
+static long write_all(void *self, linkpy_str status, const unsigned char *data, linkpy_len len, const char *name)
+{
+    (void) self;
+    long sum = status.len + (name != NULL ? strlen(name) : 0);
+    if (status.len == 4 && memcmp(status.data, "caf\xe9", 4) != 0)
+        return -1;
+    for (size_t i = 0; i < len; i++)
+        sum += data[i];
+    return sum;
+}
+
+static int gives(void)
+{
+    static const struct writer writer = {write_all, NULL};
+    bodies *f = linkpy_cast(dlsym(app, "bodies"), bodies);
+    writes *w = linkpy_cast(dlsym(app, "writes"), writes);
+    struct environ *e = make_environ(make_point(1), NULL);
+    size_t before = 0;
+    for (int i = 0; i < 1100; i++) {
+        if (i == 100)
+            before = mallinfo2().uordblks;
+        block_size = i % 2 ? 60000 : 70000;
+        left = 0;
+        struct reply r = f(&reader);
+        CHECK(r.kind == NUMBER && r.u.number == (long) block_size);
+        CHECK(w(&reader, &writer, e).kind == NUMBER);
+    }
+    CHECK(mallinfo2().uordblks < before + (1 << 20));
+    return 0;
+}
+
+/* What came from C goes back: the same memory, until linkpy_release. */
+static int given_back(void)
+{
+    echo *f = linkpy_cast(dlsym(app, "echo"), echo), *again = linkpy_cast(dlsym(app, "echo_again"), echo);
+    echo *pieces = linkpy_cast(dlsym(app, "echo_pieces"), echo);
+    echo_copy *copy = linkpy_cast(dlsym(app, "echo"), echo_copy);
+    after *drop = linkpy_cast(dlsym(app, "drop"), after);
+    size_t before = 0;
+    for (int i = 0; i < 1100; i++) {
+        if (i == 100)
+            before = mallinfo2().uordblks;
+        block_size = i % 2 ? 60000 : 70000;
+        struct answer a = f(&reader);
+        CHECK(a.kind == BODY && a.u.body.data == last_block && a.u.body.len == block_size);
+        overwritten = memset(malloc(block_size), 'b', block_size);
+        CHECK(a.u.body.data[0] == 'a' && a.u.body.data[block_size - 1] == 'a');
+        free(overwritten);
+        linkpy_release(a.u.body.data);
+
+        struct copied c = copy(&reader);
+        CHECK(c.kind == COPY && c.u.copy.data != last_block && c.u.copy.len == block_size && c.u.copy.data[9] == 'a');
+        free(c.u.copy.data);
+
+        CHECK(drop().kind == NUMBER);
+        struct answer one = again(&reader), two = again(&reader);
+        CHECK(one.kind == BODY && one.u.body.data == two.u.body.data && drop().kind == NUMBER);
+        linkpy_release(one.u.body.data);
+        overwritten = memset(malloc(block_size), 'b', block_size);
+        CHECK(two.u.body.data[0] == 'a');
+        free(overwritten);
+        linkpy_release(two.u.body.data);
+
+        struct answer p = pieces(&reader);
+        struct piece piece;
+        size_t all = 0;
+        CHECK(p.kind == PIECES);
+        while ((piece = p.u.next()).kind == PIECE) {
+            all += piece.u.data.len;
+            linkpy_release(piece.u.data.data);
+        }
+        CHECK(piece.kind == LAST_PIECE && all == 2 * block_size + 1);
+        linkpy_release(p.u.next);
+    }
+    CHECK(mallinfo2().uordblks < before + (1 << 20));
+    CHECK(linkpy_cast(dlsym(app, "echo_wrong"), echo)(&reader).kind != BODY);
+    return 0;
+}
+
+static int texts(void)
+{
+    struct environ *e = make_environ(make_point(1), NULL);
+    char *text = malloc(4);
+    memcpy(text, "text", 4);
+    ((struct item *) e->items)[0].value.u.text = (linkpy_str) {text, 4};
+    ((struct item *) e->items)[1] = (struct item) {TEXT("empty"), {V_TEXT, {.text = {NULL, 0}}}};
+    status_of *f = linkpy_cast(dlsym(app, "status_of"), status_of);
+    static const linkpy_str want[] = {{"text", 4}, {"", 0}, {"caf\xe9", 4}, {"404", 3}};
+    for (int i = 0; i < 4; i++) {
+        struct status s = f(e, i);
+        CHECK(s.kind == STATUS && s.u.text.len == want[i].len);
+        CHECK(s.u.text.len == 0 || memcmp(s.u.text.data, want[i].data, want[i].len) == 0);
+        linkpy_release(s.u.text.data);
+    }
+    struct status one = f(e, 0), two = f(e, 0);
+    CHECK(one.u.text.data == text && two.u.text.data == text);
+    char local[] = "local";
+    ((struct item *) e->items)[0].value.u.text = (linkpy_str) {local, 5};
+    free(text);
+    linkpy_release(one.u.text.data);
+    for (int i = 0; i < 100; i++)
+        overwritten = memset(malloc(4), 'x', 4);
+    CHECK(memcmp(two.u.text.data, "text", 4) == 0);
+    linkpy_release(two.u.text.data);
+
+    /* Memory that cannot be kept: C gets the copy that Python has. */
+    one = f(e, 0);
+    memset(local, 'x', 5);
+    CHECK(one.kind == STATUS && one.u.text.len == 5 && memcmp(one.u.text.data, "local", 5) == 0);
+    linkpy_release(one.u.text.data);
+    CHECK(f(e, 4).kind == NO_STATUS && f(e, 5).kind == NO_STATUS);
+    return 0;
+}
+
 int main(void)
 {
     app = dlopen("app.py", RTLD_NOW);
@@ -157,7 +305,7 @@ int main(void)
         CHECK(linkpy_cast(dlsym(app, "read_point"), read_point)(make_point(1)).kind == FAILED);
         return 0;
     }
-    if (structs() || members() || arguments() || calls())
+    if (structs() || members() || arguments() || calls() || gives() || given_back() || texts())
         return 1;
     printf("by_reference: ok\n");
     return 0;

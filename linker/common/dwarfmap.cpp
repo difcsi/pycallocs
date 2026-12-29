@@ -924,11 +924,21 @@ bool optional_number(Dwarf_Die *owner)
         && (dwarf_bytesize(&pointee) > 1 || arm_kind(&pointee) == "bool");
 }
 
+// A pointer to bytes that are not const.
+bool block_of_bytes(Dwarf_Die *owner)
+{
+    Dwarf_Die t, pointee;
+    return !named_type(owner, "linkpy_object") && peeled_type(owner, &t) && dwarf_tag(&t) == DW_TAG_pointer_type
+        && !points_to_const(&t) && peeled_type(&t, &pointee) && die_name(&pointee) == "unsigned char";
+}
+
 // Whether the types of a signature can become Python values.
 struct ToPython
 {
-    bool lent = false;          // memory that C lends, in which pointers to structs are followed
-    std::set<std::pair<Dwarf_Off, bool>> seen{};   // being checked, or checked: a function may return the struct it is in
+    // Copied; lent, in which pointers to structs are followed; or given away by a C
+    // function, with blocks of bytes that are Python's then.
+    enum How { COPIED, LENT, GIVEN } how = COPIED;
+    std::set<std::pair<Dwarf_Off, How>> seen{};   // being checked, or checked: a function may return the struct it is in
     bool functions = false;
 
     Problem value(Dwarf_Die *owner);
@@ -957,7 +967,9 @@ Problem ToPython::value(Dwarf_Die *owner)
     case DW_TAG_pointer_type:
         if (pointed_function(&t, &pointee))
             return {"is a function pointer; pass a struct of it and its void *self", ""};
-        if (lent && points_to_struct(owner))
+        if (how == GIVEN && block_of_bytes(owner))
+            return {};
+        if (how == LENT && points_to_struct(owner))
             return die_name(&pointee).empty() && referenced_type(&t).ends_with("void")
                 ? Problem{"is an unnamed struct; give it a name", ""} : value(&t);
         return peeled_type(&t, &pointee) && die_name(&pointee) == "char" && !named_type(&t, "linkpy_latin1")
@@ -990,7 +1002,7 @@ Problem ToPython::structure(Dwarf_Die *type)
 {
     if (dwarf_hasattr(type, DW_AT_declaration))
         return {"'" + type_name(type) + "' cannot be passed to Python", ""};
-    if (!seen.insert({dwarf_dieoffset(type), lent}).second)
+    if (!seen.insert({dwarf_dieoffset(type), how}).second)
         return {};
     if (const Problem p = layout_problem(type))
         return p;
@@ -1008,6 +1020,10 @@ Problem ToPython::structure(Dwarf_Die *type)
     if (is_tuple(type))
         return each_member();
     if (counted_bytes(type))
+        return {};
+    if (Dwarf_Die items, len; how == GIVEN && members.size() == 2 && peeled_type(&members[0], &items)
+        && dwarf_tag(&items) == DW_TAG_pointer_type && !points_to_const(&items) && block_of_bytes(&items)
+        && peeled_type(&members[1], &len) && arm_kind(&len) == "int" && !named_type(&members[1], "linkpy_dict_len"))
         return {};
 
     if (Dwarf_Die item; array_item(type, &item))
@@ -1044,7 +1060,7 @@ Problem ToPython::structure(Dwarf_Die *type)
         return {};
     }
 
-    if (lent && die_name(type).empty())
+    if (how == LENT && die_name(type).empty())
         return {"is an unnamed struct; give it a name", ""};
     return each_member();
 }
@@ -1072,9 +1088,9 @@ Problem ToPython::function(Dwarf_Die *member, const std::string &which)
     if (peeled_type(&fn, &ret))
     {
         const bool unnamed = dwarf_tag(&ret) == DW_TAG_structure_type && referenced_type(&fn) == "void";
-        const bool outer = std::exchange(lent, false);
+        const How outer = std::exchange(how, GIVEN);
         const Problem p = unnamed ? Problem{"is an unnamed struct; give it a name", ""} : value(&fn);
-        lent = outer;
+        how = outer;
         if (p)
             return {which + " returns '" + referenced_type(&fn) + "': " + p.text(), ""};
     }
@@ -1105,7 +1121,7 @@ bool points_to_struct(Dwarf_Die *owner)
 // Why Python cannot get what the pointer `owner` points to by reference, "" if it can.
 std::string lent_refusal(Dwarf_Die *owner, bool with_len, FunLinkEntry &entry)
 {
-    ToPython check{.lent = true};
+    ToPython check{.how = ToPython::LENT};
     const Problem p = with_len ? check.counted(owner) : check.value(owner);
     entry.takes_functions |= check.functions;
     return p.text();

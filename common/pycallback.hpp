@@ -8,6 +8,7 @@
 #include <tuple>
 #include <vector>
 #include "pycpputils.hpp"
+#include "pyproxy.hpp"
 
 namespace linkpy::py {
 
@@ -153,39 +154,16 @@ bool buffer_from_python(PyObject *value, T &out, Arguments &held, const Place &a
     constexpr auto data = members_of<T>()[0];
     constexpr auto len = members_of<T>()[1];
     using Data = [:std::meta::type_of(data):];
-    const void *bytes;
-    Py_ssize_t n;
-    if (PyBytes_Check(value))
-    {
-        bytes = PyBytes_AS_STRING(value);
-        n = PyBytes_GET_SIZE(value);
-    }
-    else if constexpr (std::is_same_v<Data, const latin1 *>)
-    {
-        if (!PyUnicode_Check(value))
-            return wrong_type(at, "str or bytes", value);
-#if PY_VERSION_HEX < 0x030C0000
-        if (PyUnicode_READY(value) < 0)
-            return false;
-#endif
-        if (PyUnicode_KIND(value) == PyUnicode_1BYTE_KIND)
-        {
-            bytes = PyUnicode_1BYTE_DATA(value);
-            n = PyUnicode_GET_LENGTH(value);
-        }
-        else
-        {
-            PyObject *encoded = held.own(PyUnicode_AsLatin1String(value));
-            if (encoded == nullptr)
-                return failed_at(at);
-            bytes = PyBytes_AS_STRING(encoded);
-            n = PyBytes_GET_SIZE(encoded);
-        }
-    }
-    else
-        return wrong_type(at, "bytes", value);
-    out.[:data:] = static_cast<Data>(bytes);
-    return set_length(n, out.[:len:], at);
+    Bytes bytes;
+    PyRef encoded;
+    if (!has_bytes(value, is_latin1<Data>, bytes, encoded))
+        return wrong_type(at, is_latin1<Data> ? "str or bytes" : "bytes", value);
+    if (PyErr_Occurred())
+        return failed_at(at);
+    if (encoded.p != nullptr)
+        held.own(Py_NewRef(encoded.p));
+    out.[:data:] = reinterpret_cast<Data>(bytes.data);
+    return set_length(static_cast<Py_ssize_t>(bytes.len), out.[:len:], at);
 }
 
 template <typename T>
@@ -326,6 +304,8 @@ bool from_python(PyObject *value, T &out, Arguments &held, const Place &at)
     {
         if (value == Py_None)
             return true;
+        if (is_text_proxy(value) && (value = held.own(PyObject_Str(value))) == nullptr)
+            return failed_at(at);
         if (!PyUnicode_Check(value))
             return wrong_type(at, "str or None", value);
         Py_ssize_t n;

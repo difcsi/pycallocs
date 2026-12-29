@@ -52,3 +52,26 @@ typedef struct function make(void);
 typedef linkpy_object thing(void);
 typedef struct reply after(void);
 typedef long blocks(void);
+
+struct lines { unsigned char **items; size_t len; };
+struct line { enum { NO_LINE, LINE, LAST_LINE } kind; union { unsigned char *line; } u; };
+struct reader {
+    unsigned char *(*read)(void *self, const long *size);
+    struct lines (*lines)(void *self, long n);
+    struct line (*next)(void *self);
+    void *self;
+};
+struct writer { long (*fn)(void *self, linkpy_str status, const unsigned char *data, linkpy_len len, const char *name); void *self; };
+struct piece { enum { NO_PIECE, PIECE, LAST_PIECE } kind; union { struct { const unsigned char *data; size_t len; } data; } u; };
+struct answer {
+    enum { NO_ANSWER, BODY, PIECES } kind;
+    union { struct { const unsigned char *data; linkpy_len len; } body; struct piece (*next)(void); } u;
+};
+struct copied { enum { NO_COPY, COPY } kind; union { struct { unsigned char *data; size_t len; } copy; } u; };
+struct status { enum { NO_STATUS, STATUS } kind; union { linkpy_str text; } u; };
+
+typedef struct reply bodies(const struct reader *r);
+typedef struct reply writes(const struct reader *r, const struct writer *w, const struct environ *environ);
+typedef struct answer echo(const struct reader *r);
+typedef struct copied echo_copy(const struct reader *r);
+typedef struct status status_of(const struct environ *environ, int which);

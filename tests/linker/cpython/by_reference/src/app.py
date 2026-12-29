@@ -118,3 +118,68 @@ def after():
 def blocks():
     gc.collect()
     return sys.getallocatedblocks()
+
+
+def bodies(r):
+    body = r.read()
+    size = len(body)
+    assert isinstance(body, bytes) and type(body) is not bytes
+    assert bytes(body) == b"a" * size and size in (60000, 70000)
+    assert len(r.read(10)) == 10 and r.read(0) == b""
+    try:
+        r.read(-1)
+    except RuntimeError as e:
+        assert str(e) == "no"
+    else:
+        raise AssertionError("no exception")
+    assert r.read(-2) is None
+    lines = r.lines(3)
+    assert type(lines) is list and [len(line) for line in lines] == [size] * 3
+    assert r.lines(0) == []
+    assert [bytes(line) for line in r] == [b"a", b"aa", b"aaa"]
+    return size
+
+
+def writes(r, write, environ):
+    body = r.read()
+    text = environ["text"]
+    assert write("200 OK", body, "name") == 6 + 97 * len(body) + 4
+    assert write(text, b"", text) == 4 + 5
+    assert write(b"x", b"\1", None) == 1 + 1
+    for wrong in (lambda: write(1, b"", None), lambda: write("", text, None), lambda: write("", "x", None), lambda: write("", b"", body)):
+        try:
+            wrong()
+        except TypeError:
+            continue
+        raise AssertionError("taken")
+    return 1
+
+
+def echo(r):
+    return r.read()
+
+
+def echo_again(r):
+    if not kept:
+        kept.append(r.read())
+    return kept[0]
+
+
+def echo_pieces(r):
+    yield r.read()
+    yield b"b"
+    yield r.read(0)
+    yield r.read()
+
+
+def echo_wrong(r):
+    return "text"
+
+
+def drop():
+    kept.clear()
+    return 1
+
+
+def status_of(environ, which):
+    return (environ["text"], environ["empty"], "caf\xe9", b"404", "ő", 5)[which]

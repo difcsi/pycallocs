@@ -48,6 +48,9 @@ consteval const char *struct_name()
     return std::define_static_string(std::meta::has_identifier(^^T) ? std::string(std::meta::identifier_of(^^T)) : "unnamed");
 }
 
+// A block of bytes that C gives away, as a body that is Python's (pyproxy.hpp).
+PyObject *adopt(unsigned char *block);
+
 // The types of the two members of a struct of two, else void.
 template <typename T, std::size_t I>
 consteval std::meta::info member_type()
@@ -76,25 +79,26 @@ consteval bool is_bytes()
 }
 
 template <typename T>
-consteval bool points_to_structs()
+consteval bool points_to_items()
 {
     using Data = [:member_type<T, 0>():];
     using Item = std::remove_cv_t<std::remove_pointer_t<Data>>;
-    return std::is_pointer_v<Data> && std::is_class_v<Item> && !std::is_same_v<Item, ::linkpy_object>;
+    return std::is_pointer_v<Data> && !std::is_same_v<Item, ::linkpy_object>
+        && (std::is_class_v<Item> || std::is_same_v<Data, unsigned char **>);
 }
 
 template <typename T>
 consteval bool is_list()
 {
     using Length = [:member_type<T, 1>():];
-    return points_to_structs<T>() && is_length<Length>;
+    return points_to_items<T>() && is_length<Length>;
 }
 
 template <typename T>
 consteval bool is_dict()
 {
     using Length = [:member_type<T, 1>():];
-    return points_to_structs<T>() && std::is_same_v<Length, dict_len>;
+    return points_to_items<T>() && std::is_same_v<Length, dict_len>;
 }
 
 // A struct whose members are _0, _1, ... in order.

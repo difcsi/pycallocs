@@ -24,6 +24,7 @@ inline const linkpy_proxies &proxies()
             throw Unconvertible("the allocs module of pycallocs has version " + std::to_string(found->version)
                                 + " of its interface for LinkPy, not " + std::to_string(LINKPY_PROXIES_VERSION));
         api = found;
+        proxy_data = found->data_of;
     }
     return *api;
 }
@@ -37,11 +38,12 @@ public:
     Lending() = default;
     Lending(const Lending &) = delete;
     Lending &operator=(const Lending &) = delete;
-    ~Lending()
+    ~Lending() { end(); }
+    void end() noexcept
     {
         if (object != nullptr)
             proxies().end(object);
-        Py_XDECREF(object);
+        Py_CLEAR(object);
     }
     PyObject *call()
     {
@@ -51,19 +53,19 @@ public:
     }
 };
 
-// A copy of the T at `address`. Alaska leaves an object where it is while a handle to it
-// is on the stack, which `slot` sees to.
+inline PyObject *adopt(unsigned char *block)
+{
+    if (block == nullptr)
+        Py_RETURN_NONE;
+    return checked(proxies().adopt(block, -1));
+}
+
+// A copy of the T at `address`.
 template <typename T>
 struct CopyOf
 {
     alignas(T) unsigned char bytes[sizeof(T)];
-    explicit CopyOf(void *address)
-    {
-        void *slot = address;
-        asm volatile("" : : "r"(&slot) : "memory");
-        std::memcpy(bytes, c_address(static_cast<const char *>(address)), sizeof(T));
-        asm volatile("" : : "r"(&slot) : "memory");
-    }
+    explicit CopyOf(void *address) { copy_from_c(bytes, address, sizeof(T)); }
     const T &get() const { return *reinterpret_cast<const T *>(bytes); }
 };
 
@@ -284,6 +286,13 @@ template <typename T>
 PyObject *arg_to_PyObject(const ByReference<T> &lent)
 {
     return lend_at<T>(const_cast<T *>(&lent.value), 0, lent.lending.call());
+}
+
+// Before the result is converted, which may have some of it in it: at an address that stays.
+template <typename T>
+void returned(const ByReference<T> &lent) noexcept
+{
+    lent.lending.end();
 }
 
 // The parameters that are arguments in Python: all but the linkpy_lens.

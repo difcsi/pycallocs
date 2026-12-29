@@ -363,4 +363,22 @@ has 'struct in { int n; };'
 accepted ref_arm_address "struct in { void *p; }; struct s { enum { E, A } kind; union { int (*g)(struct in *i); } u; }; $f" --keep-source "$tmp/stub.cpp"
 source=$(tr -s ' \n' '  ' < "$tmp/stub.cpp" | sed 's/\* /*/g')
 has 'union { int (*g)(void *); } u;'
+
+# What C gives away: a block of bytes without a length has the block's.
+of='m\.f'
+accepted body_result "struct lines { unsigned char **items; long len; }; struct line { enum { E, L, N } kind; union { unsigned char *line; } u; };
+struct in { unsigned char *(*read)(void *s, const long *n); struct lines (*lines)(void *s); struct line (*next)(void *s); void *self; };
+extern int f(int a, struct in i);" --keep-source "$tmp/stub.cpp"
+source=$(tr -s ' \n' '  ' < "$tmp/stub.cpp" | sed 's/\* /*/g')
+has 'struct lines { unsigned char **items; long int len; };'
+has 'struct in { unsigned char *(*read)(void *, const long int *); struct lines (*lines)(void *); struct line (*next)(void *); void *self; };'
+refused body_const "$(bound 'const unsigned char *(*fn)(void *s)')" \
+    "parameter 'c': its function returns 'const unsigned char \*': 'const unsigned char \*' cannot be passed to Python"
+refused body_const_items "struct lines { unsigned char *const *items; long len; }; $(bound 'struct lines (*fn)(void *s)')" \
+    "parameter 'c': its function returns 'struct lines': .* cannot be passed to Python (member 'items')"
+refused body_argument "${lengths}struct o { unsigned char *p; int n; int m; linkpy_object x; }; extern int f(int a, struct o c);" \
+    "parameter 'c': 'unsigned char \*' cannot be passed to Python (member 'p')"
+of=h
+refused body_lent "${casts}struct o { unsigned char *p; int n; int m; }; typedef int h(const struct o *c);" \
+    "parameter 1: 'unsigned char \*' cannot be passed to Python (member 'p')"
 echo "refused_types: ok"

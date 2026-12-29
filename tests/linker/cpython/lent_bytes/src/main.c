@@ -36,7 +36,7 @@ int main(void)
     CHECK(none.kind == CHUNK_DATA && none.u.data.len == 0 && end.u.data.len == 3 && memcmp(end.u.data.data, "end", 4) == 0);
     CHECK(b.u.next().kind == CHUNK_END);
     linkpy_release(b.u.next);
-    CHECK(references() == before + 2);
+    CHECK(references() == before + 1);
     linkpy_release(one.u.data.data);
     CHECK(references() == before + 1);
     linkpy_release(two.u.data.data);

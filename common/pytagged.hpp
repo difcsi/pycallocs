@@ -2,6 +2,7 @@
 #include <Python.h>
 #include <meta>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -56,6 +57,24 @@ struct Origin
     const char *module;
     const char *function;
 };
+
+// The address of what C passed: a program alaska compiled may pass a handle.
+extern "C" void *alaska_translate(void *ptr) __attribute__((weak));
+inline const char *c_address(const char *s)
+{
+    if (reinterpret_cast<std::intptr_t>(s) >= 0 || !alaska_translate) return s;
+    return static_cast<const char *>(alaska_translate(const_cast<char *>(s)));
+}
+
+// memcpy from C's memory. Alaska leaves an object where it is while a handle to it is on
+// the stack, which `slot` sees to.
+inline void copy_from_c(void *to, const void *from, std::size_t n)
+{
+    const void *slot = from;
+    asm volatile("" : : "r"(&slot) : "memory");
+    std::memcpy(to, c_address(static_cast<const char *>(from)), n);
+    asm volatile("" : : "r"(&slot) : "memory");
+}
 
 // What pydlfcn.hpp adds in a linkstub that includes it: the handles C has of
 // Python objects. All under the GIL but `release`, which C may call at exit.
@@ -156,7 +175,58 @@ bool fits_integer(PyObject *value, T &out)
     return fits;
 }
 
-// The bytes objects whose data C has, by its address, and how often it was given it.
+// The bytes of a proxy that is a text or a body of C's (linkpy_proxies.h), set by
+// pyproxy.hpp once there can be some: 0 if the object is none.
+inline int (*proxy_data)(PyObject *object, void **data, std::size_t *len) = nullptr;
+
+// The bytes in a value of Python's.
+struct Bytes
+{
+    const char *data = nullptr;
+    std::size_t len = 0;
+};
+
+inline bool is_text_proxy(PyObject *value)
+{
+    void *data;
+    std::size_t len;
+    return proxy_data != nullptr && proxy_data(value, &data, &len)
+        && PyObject_IsInstance(value, reinterpret_cast<PyObject *>(&PyUnicode_Type)) == 1;
+}
+
+// Whether `value` is bytes or a body of C's, or, if `text`, a str or a text of C's:
+// then `out` has its data, unless there is an exception. `encoded` keeps what has to be
+// made for it.
+inline bool has_bytes(PyObject *value, bool text, Bytes &out, PyRef &encoded)
+{
+    if (PyBytes_Check(value))
+        out = {PyBytes_AS_STRING(value), static_cast<std::size_t>(PyBytes_GET_SIZE(value))};
+    else if (text && PyUnicode_Check(value))
+    {
+#if PY_VERSION_HEX < 0x030C0000
+        if (PyUnicode_READY(value) < 0)
+            return true;
+#endif
+        if (PyUnicode_KIND(value) == PyUnicode_1BYTE_KIND)
+            out = {reinterpret_cast<const char *>(PyUnicode_1BYTE_DATA(value)), static_cast<std::size_t>(PyUnicode_GET_LENGTH(value))};
+        else if ((encoded.p = PyUnicode_AsLatin1String(value)) != nullptr)
+            out = {PyBytes_AS_STRING(encoded.p), static_cast<std::size_t>(PyBytes_GET_SIZE(encoded.p))};
+    }
+    else
+    {
+        void *data;
+        std::size_t len;
+        if (proxy_data == nullptr || !proxy_data(value, &data, &len)
+            || (!text && is_text_proxy(value)))
+            return false;
+        if (data == nullptr && len != 0)
+            PyErr_SetString(PyExc_ReferenceError, "C's memory is gone");
+        out = {static_cast<const char *>(data), len};
+    }
+    return true;
+}
+
+// The objects whose data C has, by its address, and how often it was given it.
 struct LentBytes
 {
     PyObject *object;
@@ -174,15 +244,19 @@ inline bool release_bytes(const void *address)
     const auto lent = lent_bytes().find(address);
     if (lent == lent_bytes().end())
         return false;
+    if (--lent->second.times != 0)
+        return true;
     PyObject *object = lent->second.object;
-    if (--lent->second.times == 0)
-        lent_bytes().erase(lent);
+    lent_bytes().erase(lent);
     if (Py_IsInitialized())
         Py_DECREF(object);
     return true;
 }
 
-// Bytes and their length: the object's own if C has them as const, until linkpy_release,
+template <typename Data>
+constexpr bool is_latin1 = std::is_same_v<std::remove_const_t<std::remove_pointer_t<Data>>, latin1>;
+
+// Bytes, or text, and their length: the object's own if C has them as const, until linkpy_release,
 // else copied to a malloc()ed buffer that is C's to free.
 template <typename Buffer>
 bool give_bytes(PyObject *value, Buffer &out)
@@ -190,20 +264,28 @@ bool give_bytes(PyObject *value, Buffer &out)
     constexpr auto data = members_of<Buffer>()[0];
     constexpr auto len = members_of<Buffer>()[1];
     using Length = [:std::meta::type_of(len):];
-    const std::size_t n = static_cast<std::size_t>(PyBytes_GET_SIZE(value));
+    using Data = [:std::meta::type_of(data):];
+    Bytes bytes;
+    PyRef encoded;
+    if (!has_bytes(value, is_latin1<Data>, bytes, encoded) || PyErr_Occurred())
+        return false;
+    const std::size_t n = bytes.len;
     if (n > max_length<Length>())
     {
         PyErr_Format(PyExc_OverflowError, "the length of %zu bytes does not fit a C integer of %zu bytes",
                      n, sizeof(Length));
         return false;
     }
-    using Data = [:std::meta::type_of(data):];
     if constexpr (std::is_const_v<std::remove_pointer_t<Data>>)
     {
-        const char *own = PyBytes_AS_STRING(value);
-        ++lent_bytes().try_emplace(own, LentBytes{value, 0}).first->second.times;
-        Py_INCREF(value);
-        out.[:data:] = reinterpret_cast<Data>(own);
+        if (bytes.data != nullptr)
+        {
+            const auto [lent, first] = lent_bytes().try_emplace(bytes.data, LentBytes{encoded.p != nullptr ? encoded.p : value, 0});
+            ++lent->second.times;
+            if (first)
+                Py_INCREF(lent->second.object);
+        }
+        out.[:data:] = reinterpret_cast<Data>(bytes.data);
         out.[:len:] = static_cast<Length>(n);
         return true;
     }
@@ -213,7 +295,8 @@ bool give_bytes(PyObject *value, Buffer &out)
         PyErr_NoMemory();
         return false;
     }
-    std::memcpy(copy, PyBytes_AS_STRING(value), n);
+    if (n != 0)
+        copy_from_c(copy, bytes.data, n);
     out.[:data:] = static_cast<[:std::meta::type_of(data):]>(copy);
     out.[:len:] = static_cast<Length>(n);
     return true;
@@ -241,7 +324,13 @@ bool arm_takes(PyObject *value)
     else if constexpr (std::is_floating_point_v<Arm>)
         return PyFloat_Check(value);
     else if constexpr (std::is_class_v<Arm>)
-        return PyBytes_Check(value);
+    {
+        Bytes bytes;
+        PyRef encoded;
+        const bool takes = has_bytes(value, is_latin1<typename[:std::meta::type_of(members_of<Arm>()[0]):]>, bytes, encoded);
+        PyErr_Clear();
+        return takes;
+    }
     else
         return false;
 }
