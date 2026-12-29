@@ -1,0 +1,256 @@
+#pragma once
+// Function pointers for C made from Python objects, each a libffi closure.
+// Included by a linkstub only if one of its functions returns such a pointer.
+#include <ffi.h>
+#include <new>
+#include <unordered_map>
+#include <vector>
+#include "pycpputils.hpp"
+
+namespace linkpy::py {
+
+template <typename T>
+ffi_type *ffi_type_of();
+
+template <typename T>
+ffi_type *ffi_struct(std::vector<ffi_type *> elements)
+{
+    static std::vector<ffi_type *> kept = [&] { elements.push_back(nullptr); return elements; }();
+    static ffi_type type{0, 0, FFI_TYPE_STRUCT, kept.data()};
+    return &type;
+}
+
+// libffi has no unions. One passed in registers goes in floating-point ones
+// only if all of it is floating-point, else in integer ones.
+template <typename T>
+ffi_type *ffi_union()
+{
+    bool all_double = true, all_float = true;
+    template for (constexpr auto member : members_of<T>())
+    {
+        using M = [:std::meta::type_of(member):];
+        all_double = all_double && std::is_same_v<M, double>;
+        all_float = all_float && std::is_same_v<M, float>;
+    }
+    ffi_type *unit = all_double         ? &ffi_type_double
+                   : all_float          ? &ffi_type_float
+                   : alignof(T) == 8    ? &ffi_type_uint64
+                   : alignof(T) == 4    ? &ffi_type_uint32
+                   : alignof(T) == 2    ? &ffi_type_uint16
+                                        : &ffi_type_uint8;
+    return ffi_struct<T>(std::vector<ffi_type *>(sizeof(T) / unit->size, unit));
+}
+
+template <typename T>
+ffi_type *ffi_type_of()
+{
+    if constexpr (std::is_void_v<T>)
+        return &ffi_type_void;
+    else if constexpr (std::is_enum_v<T>)
+        return ffi_type_of<std::underlying_type_t<T>>();
+    else if constexpr (std::is_integral_v<T>)
+    {
+        constexpr bool s = std::is_signed_v<T>;
+        return sizeof(T) == 1   ? (s ? &ffi_type_sint8 : &ffi_type_uint8)
+               : sizeof(T) == 2 ? (s ? &ffi_type_sint16 : &ffi_type_uint16)
+               : sizeof(T) == 4 ? (s ? &ffi_type_sint32 : &ffi_type_uint32)
+                                : (s ? &ffi_type_sint64 : &ffi_type_uint64);
+    }
+    else if constexpr (std::is_same_v<T, float>)
+        return &ffi_type_float;
+    else if constexpr (std::is_same_v<T, double>)
+        return &ffi_type_double;
+    else if constexpr (std::is_same_v<T, long double>)
+        return &ffi_type_longdouble;
+    else if constexpr (std::is_pointer_v<T>)
+        return &ffi_type_pointer;
+    else if constexpr (std::is_array_v<T>)
+        return ffi_struct<T>(std::vector<ffi_type *>(std::extent_v<T>, ffi_type_of<std::remove_extent_t<T>>()));
+    else if constexpr (std::is_union_v<T>)
+        return ffi_union<T>();
+    else
+    {
+        std::vector<ffi_type *> elements;
+        template for (constexpr auto member : members_of<T>())
+        {
+            using M = [:std::meta::type_of(member):];
+            elements.push_back(ffi_type_of<M>());
+        }
+        return ffi_struct<T>(std::move(elements));
+    }
+}
+
+// The C side of a function type, prepared once.
+template <typename R, typename... Args>
+struct CallInterface
+{
+    ffi_cif cif;
+    ffi_type *args[sizeof...(Args) + 1] = {ffi_type_of<Args>()..., nullptr};
+    bool ok;
+
+    CallInterface()
+    {
+        ffi_type *ret = ffi_type_of<R>();
+        ok = ffi_prep_cif(&cif, FFI_DEFAULT_ABI, sizeof...(Args), ret, args) == FFI_OK;
+        if constexpr (!std::is_void_v<R>)
+            ok = ok && ret->size == sizeof(R);
+        std::size_t i = 0;
+        ((ok = ok && args[i++]->size == sizeof(Args)), ...);
+    }
+};
+
+struct Closure
+{
+    ffi_closure *closure = nullptr;
+    void *code = nullptr;
+    PyObject *object = nullptr;   // what Python returned
+    PyObject *target = nullptr;   // the callable, or the iterator over object
+    bool iterates = false;
+    bool ended = false;
+    Origin from;
+};
+
+// The closures C holds, by address. The GIL guards it; never destroyed, as C
+// may release one while the process exits.
+inline std::unordered_map<void *, Closure *> &closures()
+{
+    static auto *all = new std::unordered_map<void *, Closure *>;
+    return *all;
+}
+
+template <typename R>
+R next_item(Closure &c, PyObject *iterator) noexcept
+{
+    PyRef item(c.ended ? nullptr : PyIter_Next(iterator));
+    if (item.get() == Py_None)
+    {
+        std::fprintf(stderr, "linkpy: ERROR: %s.%s: an item is None\n", c.from.module, c.from.function);
+        return tagged_error<R>();
+    }
+    if (item.get() != nullptr)
+        return to_tagged<R>(item.get(), c.from);
+    if (PyErr_Occurred())
+    {
+        print_exception();
+        return tagged_error<R>();
+    }
+    c.ended = true;
+    return tagged_no_value<R>(c.from);
+}
+
+// One call from C.
+template <typename R, typename... Args>
+R enter(Closure &c, PyObject *target, const Args &... args)
+{
+    if constexpr (is_tagged<R>())
+    {
+        if constexpr (sizeof...(Args) == 0)
+            if (c.iterates)
+                return next_item<R>(c, target);
+        return call_tagged<R>(target, c.from, args...);
+    }
+    else
+        return call_function<R>(target, args...);
+}
+
+template <typename R, typename... Args, std::size_t... I>
+void closure_call(Closure &c, void *ret, void **args, std::index_sequence<I...>)
+{
+    PyRef target(Py_NewRef(c.target));
+    if constexpr (std::is_void_v<R>)
+        call_void(target.get(), *static_cast<Args *>(args[I])...);
+    else
+    {
+        R result = enter<R>(c, target.get(), *static_cast<Args *>(args[I])...);
+        // libffi wants a small integer widened to a register.
+        if constexpr ((std::is_integral_v<R> || std::is_enum_v<R>) && sizeof(R) < sizeof(ffi_arg))
+            *static_cast<ffi_arg *>(ret) = static_cast<ffi_arg>(result);
+        else
+            std::memcpy(ret, &result, sizeof result);
+    }
+}
+
+template <typename R, typename... Args>
+void closure_entry(ffi_cif *, void *ret, void **args, void *user) noexcept
+{
+    GilGuard gil;
+    closure_call<R, Args...>(*static_cast<Closure *>(user), ret, args, std::index_sequence_for<Args...>());
+}
+
+inline void destroy(Closure *c)
+{
+    Py_XDECREF(c->target);
+    Py_XDECREF(c->object);
+    if (c->closure != nullptr)
+        ffi_closure_free(c->closure);
+    delete c;
+}
+
+template <typename F>
+struct ClosureMaker;
+
+template <typename R, typename... Args>
+struct ClosureMaker<R (*)(Args...)>
+{
+    static void *make(PyObject *value, Origin from)
+    {
+        static CallInterface<R, Args...> interface;
+        if (!interface.ok)
+        {
+            PyErr_SetString(PyExc_RuntimeError, "libffi cannot describe this function type");
+            return nullptr;
+        }
+        Closure *c = new Closure{.object = Py_NewRef(value), .from = from};
+        c->iterates = sizeof...(Args) == 0 && is_iterable(value);
+        c->target = c->iterates ? PyObject_GetIter(value) : Py_NewRef(value);
+        if (c->target == nullptr)
+        {
+            destroy(c);
+            return nullptr;
+        }
+        c->closure = static_cast<ffi_closure *>(ffi_closure_alloc(sizeof(ffi_closure), &c->code));
+        if (c->closure == nullptr
+            || ffi_prep_closure_loc(c->closure, &interface.cif, closure_entry<R, Args...>, c, c->code) != FFI_OK)
+        {
+            destroy(c);
+            PyErr_SetString(PyExc_MemoryError, "libffi cannot make a closure");
+            return nullptr;
+        }
+        closures().emplace(c->code, c);
+        return c->code;
+    }
+};
+
+template <typename F>
+F make_closure(PyObject *value, Origin from)
+{
+    return reinterpret_cast<F>(ClosureMaker<F>::make(value, from));
+}
+
+} // namespace linkpy::py
+
+extern "C" void linkpy_release(void (*fn)(void))
+{
+    using namespace linkpy::py;
+    if (fn == nullptr)
+        return;
+    const auto unknown = [] { std::fprintf(stderr, "linkpy: ERROR: linkpy_release: not a function LinkPy returned\n"); };
+    if (!Py_IsInitialized())
+    {
+        if (!closures().contains(reinterpret_cast<void *>(fn)))
+            unknown();
+        return;
+    }
+    GilGuard gil;
+    const auto it = closures().find(reinterpret_cast<void *>(fn));
+    if (it == closures().end())
+        return unknown();
+    Closure *c = it->second;
+    closures().erase(it);
+    PyRef close(PyObject_GetAttrString(c->object, "close"));
+    if (close.get() == nullptr && PyErr_ExceptionMatches(PyExc_AttributeError))
+        PyErr_Clear();
+    else if (PyRef done(close.get() == nullptr ? nullptr : PyObject_CallNoArgs(close.get())); done.get() == nullptr)
+        print_exception();
+    destroy(c);
+}

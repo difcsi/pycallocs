@@ -70,7 +70,16 @@ std::vector<std::string> extractSignatures(const std::string &filepath)
     return signatures;
 }
 
-void gen_stubs(const std::string &filepath, const std::string &header, std::vector<FunLinkEntry> &signatures)
+// Whether a stub header includes linkpy.h: its library then has linkpy_release too.
+bool includes_linkpy_h(const std::string &filepath)
+{
+    std::ifstream file(filepath);
+    const std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    return std::regex_search(content, std::regex(R"(#\s*include\s*["<]([^">]*/)?linkpy\.h[">])"));
+}
+
+void gen_stubs(const std::string &filepath, const std::string &header, std::vector<FunLinkEntry> &signatures,
+               bool release)
 {
     std::ofstream out(filepath);
     if (!out.is_open())
@@ -101,6 +110,16 @@ void gen_stubs(const std::string &filepath, const std::string &header, std::vect
 )",
                            sig.return_type, name, sig.params_decl());
     }
+    // Weak: every module of a stub library may have one.
+    if (release)
+        out << R"(#undef linkpy_release
+__attribute__((weak, noinline)) void linkpy_release(void (*fn)(void))
+{
+    (void) fn;
+    fprintf(stderr, "OOPS: forgot to load auditor!\n");
+    abort();
+}
+)";
 }
 
 // Uniqtype mode: one naked function per declaration whose whole body jumps
@@ -359,7 +378,7 @@ int main(int argc, char *argv[])
                         uq_headers.push_back(filename);
                     }
                     else
-                        gen_stubs(out, filename, modlmap);
+                        gen_stubs(out, filename, modlmap, includes_linkpy_h(entry.path().string()));
                     auto escaping = escaping_functions(modlmap);
                     heap_hints.insert(escaping.begin(), escaping.end());
 

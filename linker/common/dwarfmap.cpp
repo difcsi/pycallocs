@@ -433,6 +433,8 @@ std::string tagged_refusal(Dwarf_Die *type, std::set<Dwarf_Off> &checking, bool 
                 return "parameter " + std::to_string(i + 1) + " of arm '" + name + "' has a union in it";
         const bool returns = peeled_type(&fn, &ret);
         const bool tagged = returns && tagged_parts(&ret, &ret_tag, &ret_arms);
+        if (returns && dwarf_tag(&ret) == DW_TAG_structure_type && referenced_type(&fn) == "void")
+            return "arm '" + name + "' returns an unnamed struct; give it a name";
         if (tagged)
         {
             const std::string why = tagged_refusal(&ret, checking, closure);
@@ -613,6 +615,9 @@ std::vector<FunLinkEntry> load_dwarf_map(const std::string &path)
                         continue;
                     const char *decl_file = dwarf_decl_file(&child);
                     if (!is_stub_decl_file(decl_file))
+                        continue;
+                    // linkpy.h's, not a Python function.
+                    if (die_name(&child) == "linkpy_release")
                         continue;
                     linkmap.push_back(entry_from_subprogram(&child, decl_file));
                 } while (dwarf_siblingof(&child, &child) == 0);

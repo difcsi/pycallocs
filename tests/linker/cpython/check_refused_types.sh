@@ -68,6 +68,8 @@ refused fn_pointer_return "$(tagged 'E, A' 'char *(*g)(int x);') $f" \
     "return type 'struct s': arm 'g' returns a pointer, 'char \*'"
 refused unprototyped "$(tagged 'E, A' 'int (*g)();') $f" \
     "return type 'struct s': arm 'g' is variadic or has no prototype; no parameters is (void)"
+refused unnamed_fn_return "$(tagged 'E, A' "struct { enum { F, G, H } kind; union { int i; } u; } (*g)(void);") $f" \
+    "return type 'struct s': arm 'g' returns an unnamed struct; give it a name"
 refused nested "$(tagged 'E, A' 'int i;') struct o { int status; struct s body; }; extern struct o f(int a);" \
     "return type 'struct o' has a union in it; $only"
 refused bare_union "union b { int i; float f; }; extern union b f(int a);" \

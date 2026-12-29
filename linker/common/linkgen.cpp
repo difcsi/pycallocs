@@ -240,6 +240,8 @@ std::string generate(const std::vector<FunLinkEntry> &linkmap, const Options &op
     out << in.rdbuf();
     in.close();
     out << std::endl;
+    if (std::ranges::any_of(linkmap, &FunLinkEntry::returns_closure))
+        out << "#include <pyclosure.hpp>\n";
 
     // When the host is a VM, splice in the host-language prologue right after
     // the callee template, so both marshallers are in scope before any

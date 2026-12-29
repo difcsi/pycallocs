@@ -242,6 +242,14 @@ endif()
 # --- the runtime linkstub ---------------------------------------------------
 # Its prebuilt marshaller objects and precompiled headers, and
 # linkstub_build_cmd(), which writes the LINKSTUB_BUILD_CMD that uses them.
+# libffi (optional): the closures behind function pointers Python returns.
+find_path(LINKPY_FFI_INCLUDE_DIR ffi.h)
+find_library(LINKPY_FFI_LIB NAMES ffi)
+if(NOT LINKPY_FFI_INCLUDE_DIR OR NOT LINKPY_FFI_LIB)
+    message(STATUS "linkpy: libffi not found; Python cannot return function pointers (install libffi-dev)")
+    set(LINKPY_FFI_LIB "")
+endif()
+
 include("${CMAKE_CURRENT_SOURCE_DIR}/linkstub.cmake")
 
 # --- liballocs --------------------------------------------------------------

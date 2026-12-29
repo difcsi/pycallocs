@@ -126,10 +126,22 @@ bool copy_bytes(PyObject *value, Buffer &out)
     return true;
 }
 
+inline bool is_iterable(PyObject *value)
+{
+    return Py_TYPE(value)->tp_iter != nullptr || PySequence_Check(value);
+}
+
+template <typename F>
+struct takes_nothing : std::false_type {};
+template <typename R>
+struct takes_nothing<R (*)()> : std::true_type {};
+
 template <typename Arm>
 bool arm_takes(PyObject *value)
 {
-    if constexpr (std::is_same_v<Arm, bool>)
+    if constexpr (std::is_pointer_v<Arm>)
+        return PyCallable_Check(value) || (takes_nothing<Arm>::value && is_iterable(value));
+    else if constexpr (std::is_same_v<Arm, bool>)
         return PyBool_Check(value);
     else if constexpr (std::is_integral_v<Arm> || std::is_enum_v<Arm>)
         return PyLong_Check(value) && !PyBool_Check(value);
@@ -143,9 +155,11 @@ bool arm_takes(PyObject *value)
 
 // Fill the arm from a value it takes; false with an exception set.
 template <typename Arm>
-bool fill_arm(PyObject *value, Arm &out)
+bool fill_arm(PyObject *value, Origin from, Arm &out)
 {
-    if constexpr (std::is_same_v<Arm, bool>)
+    if constexpr (std::is_pointer_v<Arm>)
+        return (out = make_closure<Arm>(value, from)) != nullptr;
+    else if constexpr (std::is_same_v<Arm, bool>)
         out = value == Py_True;
     else if constexpr (std::is_enum_v<Arm>)
     {
@@ -163,6 +177,35 @@ bool fill_arm(PyObject *value, Arm &out)
     return true;
 }
 
+// Fill the arm of `result` that takes `value`, if there is one: among the
+// function pointers or among the others. A conversion that fails leaves the error tag.
+template <bool Functions, typename T>
+bool take(PyObject *value, Origin from, T &result)
+{
+    constexpr auto tag = members_of<T>()[0];
+    constexpr auto arms = members_of<T>()[1];
+    using Tag = [:std::meta::type_of(tag):];
+    using Arms = [:std::meta::type_of(arms):];
+    int index = 0;
+    bool taken = false;
+    template for (constexpr auto arm : members_of<Arms>())
+    {
+        using Arm = [:std::meta::type_of(arm):];
+        ++index;
+        if constexpr (std::is_pointer_v<Arm> == Functions)
+        {
+            if (taken || !arm_takes<Arm>(value))
+                continue;
+            taken = true;
+            if (fill_arm<Arm>(value, from, result.[:arms:].[:arm:]))
+                result.[:tag:] = static_cast<Tag>(index);
+            else
+                print_exception();
+        }
+    }
+    return taken;
+}
+
 // The Python value (borrowed) as T, under the GIL.
 template <typename T>
 T to_tagged(PyObject *value, Origin from) noexcept
@@ -171,24 +214,8 @@ T to_tagged(PyObject *value, Origin from) noexcept
         return tagged_no_value<T>(from);
 
     T result = tagged_error<T>();
-    constexpr auto tag = members_of<T>()[0];
-    constexpr auto arms = members_of<T>()[1];
-    using Tag = [:std::meta::type_of(tag):];
-    using Arms = [:std::meta::type_of(arms):];
-    int index = 0, taken = 0;
-    template for (constexpr auto arm : members_of<Arms>())
-    {
-        using Arm = [:std::meta::type_of(arm):];
-        ++index;
-        if (taken != 0 || !arm_takes<Arm>(value))
-            continue;
-        taken = index;
-        if (fill_arm<Arm>(value, result.[:arms:].[:arm:]))
-            result.[:tag:] = static_cast<Tag>(index);
-        else
-            print_exception();
-    }
-    if (taken == 0)
+    // bytes are iterable too, but go to their own arm.
+    if (!take<false>(value, from, result) && !take<true>(value, from, result))
         std::fprintf(stderr, "linkpy: ERROR: %s.%s: no arm of its return type takes a Python %s\n",
                      from.module, from.function, Py_TYPE(value)->tp_name);
     return result;

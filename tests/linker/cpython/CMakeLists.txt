@@ -429,3 +429,27 @@ add_test(NAME python_tagged_messages
 set_tests_properties(python_tagged_messages PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tagged_return"
     ENVIRONMENT "${_tagged_return_env}")
+
+# iter_return: a Python iterable or callable returned as a C function pointer,
+# until linkpy_release. tagged_no_libffi: a linkstub without one needs no libffi.
+if(LINKPY_FFI_LIB)
+    add_linkpy_test(iter_return LANG python PRELINK)
+    get_test_property(python_iter_return ENVIRONMENT _iter_return_env)
+    add_test(NAME python_iter_messages
+        COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_tagged_messages.sh" $<TARGET_FILE:python_iter_return_main>
+                "^linkpy: ERROR: linkpy_release: not a function LinkPy returned$"
+                "^linkpy: ERROR: streams\\.open_stream: an item is None$"
+                "^linkpy: ERROR: streams\\.open_stream: no arm of its return type takes a Python str$"
+                "^linkpy: ERROR: streams\\.get_op: no arm of its return type takes a Python list$"
+                "^ValueError: midway$" "^SystemExit: 3$" "^RuntimeError: close failed$")
+    set_tests_properties(python_iter_messages PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/iter_return"
+        ENVIRONMENT "${_iter_return_env}")
+
+    string(REPLACE " ${LINKPY_FFI_LIB}" "" _no_libffi_env "${_tagged_return_env}")
+    list(FILTER _no_libffi_env EXCLUDE REGEX "^LINKPY_CACHE_DIR=")
+    add_test(NAME python_tagged_no_libffi COMMAND python_tagged_return_main)
+    set_tests_properties(python_tagged_no_libffi PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tagged_return"
+        ENVIRONMENT "LINKPY_CACHE_DIR=${CMAKE_CURRENT_BINARY_DIR}/no_libffi_cache;${_no_libffi_env}")
+endif()
