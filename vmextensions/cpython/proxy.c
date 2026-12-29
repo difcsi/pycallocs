@@ -136,11 +136,21 @@ static void proxy_delref(const void *target, const void **from)
 
 static int proxy_gc_policy_id = -1;
 
-void Proxy_InitGCPolicy()
+int Proxy_InitGCPolicy(void)
 {
-    proxy_dict = PyDict_New();
-    proxy_pointing_addr_dict = PyDict_New();
-    proxy_gc_policy_id = __liballocs_register_gc_policy(proxy_addref, proxy_delref);
+    if (proxy_gc_policy_id < 0)
+    {
+        proxy_gc_policy_id = __liballocs_register_gc_policy(proxy_addref, proxy_delref);
+        if (proxy_gc_policy_id < 0)
+        {
+            PyErr_SetString(PyExc_ImportError, "liballocs has no lifetime policy left for Python proxies: "
+                "at most 3 runtimes can register one in a process");
+            return -1;
+        }
+    }
+    if (!proxy_dict && !(proxy_dict = PyDict_New())) return -1;
+    if (!proxy_pointing_addr_dict && !(proxy_pointing_addr_dict = PyDict_New())) return -1;
+    return 0;
 }
 
 // Registers a proxy into the proxy dict to keep it alive.

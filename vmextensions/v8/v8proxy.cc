@@ -102,7 +102,14 @@ void Init(v8::Local<v8::Object> exports, v8::Local<v8::Value>,
                     "v8proxy already serves another isolate (one per process)")));
         return;
     }
-    Proxy_Init(isolate, context);
+    if (!Proxy_Init(isolate, context))
+    {
+        isolate->ThrowException(v8::Exception::Error(
+                v8::String::NewFromUtf8Literal(isolate,
+                    "liballocs has no lifetime policy left for V8 proxies: "
+                    "at most 3 runtimes can register one in a process")));
+        return;
+    }
     node::AddEnvironmentCleanupHook(isolate, Cleanup, nullptr);
 
     auto set = [&](const char *name, v8::FunctionCallback cb) {
