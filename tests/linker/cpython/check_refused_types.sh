@@ -149,6 +149,16 @@ refused bound_host "$(bound 'void (*fn)(void *s)')" \
     "parameter 'c': functions are only passed from C to Python" \
     --host lua --host-template "$host_template"
 
+only_c="linkpy_latin1 and linkpy_object are only for C functions passed to Python"
+refused latin1_parameter '#include "linkpy.h"
+struct text { const linkpy_latin1 *data; long len; }; extern int f(int a, struct text c);' "parameter 'c': $only_c"
+refused latin1_pointer '#include "linkpy.h"
+extern int f(int a, const linkpy_latin1 *c);' "parameter 'c': $only_c"
+refused object_parameter '#include "linkpy.h"
+extern int f(int a, linkpy_object c);' "parameter 'c': $only_c"
+refused object_return '#include "linkpy.h"
+struct o { int x; linkpy_object c; }; extern struct o f(int a);' "return type 'struct o': $only_c"
+
 accepted bound_itself "struct cb { struct cb (*fn)(void *s); void *self; }; extern int f(int a, struct cb c);"
 accepted bound_spelling '#include <stddef.h>
 #include "linkpy.h"
@@ -181,7 +191,7 @@ has 'struct wsgi_headers { const struct wsgi_header *items; long unsigned int le
 has 'struct wsgi_bytes { const unsigned char *data; long unsigned int len; };'
 has 'struct wsgi_write { void (*fn)(void *, struct wsgi_bytes); void *self; };'
 has 'struct wsgi_start_response { struct wsgi_write (*fn)(void *, struct wsgi_str, struct wsgi_headers, struct linkpy_object *); void *self; };'
-has 'struct node { unsigned int c; struct nodes children; };'
+has 'struct node { enum : unsigned int { e0 = 0, e1 = 1 } c; struct nodes children; };'
 has 'struct every { const char *(*fn)(void *, int, unsigned char, double, float, bool, unsigned int, const char *, struct wsgi_bytes, struct node, struct linkpy_object *); void *self; };'
 case $source in *linkpy_raise*) echo "linkpy_raise taken for a Python function"; exit 1 ;; esac
 echo "refused_types: ok"

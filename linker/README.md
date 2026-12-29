@@ -491,14 +491,14 @@ whatever `self` points to must live as long as Python can call it.
 | any other struct | tuple with one item per member, or object with the members as attributes |
 | `linkpy_object` | anything; NULL for `None` |
 
-`linkpy_latin1` and `linkpy_object` are in `linkpy.h`. `linkpy_object` arguments
-at the end may be left out, and are then NULL. What C gets is only valid until
-it returns, and is not C's to free.
+`linkpy_latin1` and `linkpy_object` are in `linkpy.h`, and only for arguments of
+such functions. `linkpy_object` arguments at the end may be left out, and are
+then NULL. What C gets is only valid until it returns, and is not C's to free.
 
 An argument of the wrong type is a `TypeError` that says where it is
 (`writer() argument 1: expected bytes, not str`), a number that does not fit an
-`OverflowError`, text that cannot be encoded a `UnicodeEncodeError`. C is not
-called then.
+`OverflowError`, text that cannot be encoded a `UnicodeEncodeError`, and a `str`
+with a NUL character for a `const char *` a `ValueError`. C is not called then.
 
 **The result** becomes a Python value as an argument of a Python function does.
 It can also be another function with its `void *`.

@@ -27,6 +27,17 @@ struct nodes { const struct node *items; int len; };
 struct node { int value; struct nodes children; };
 struct tree { long (*fn)(void *self, struct node node); void *self; };
 
-extern int run(int which, struct every every, struct more more, struct tree tree, struct results results, struct texts texts,
+/* Not a buffer: the second member is no length. */
+struct option { const char *name; enum color color; };
+struct choice { const char *name; _Bool on; };
+typedef unsigned char byte;
+typedef byte id8[8];
+struct record { char name[6]; id8 id; enum color color; int n; };
+struct lookup {
+    struct record (*fn)(const void *self, struct option option, struct choice choice);
+    const void *self;
+};
+
+extern int run(int which, struct every every, struct more more, struct tree tree, struct lookup lookup, struct results results, struct texts texts,
                struct wsgi_start_response start);
 extern int later(int which);

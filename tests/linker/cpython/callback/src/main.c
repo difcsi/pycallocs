@@ -62,6 +62,14 @@ static long tree_fn(void *self, struct node node)
     return sum;
 }
 
+static struct record lookup_fn(const void *self, struct option option, struct choice choice)
+{
+    struct record r = {"abcde", {1, 2, 3, 4, 5, 6, 7, 255}, BLUE, 7};
+    begin("lookup", (void *) self);
+    SEE(" option=%s,%d choice=%s,%d", option.name, option.color, choice.name, choice.on);
+    return r;
+}
+
 static struct point results_fn(void *self, int which)
 {
     struct point p = {which, 0.5};
@@ -110,7 +118,8 @@ int main(void)
     {
         char *self = which % 2 ? two : one;
         held = run(which, (struct every) {every_fn, self}, (struct more) {more_fn, self},
-                   (struct tree) {tree_fn, self}, (struct results) {results_fn, self}, (struct texts) {texts_fn, self},
+                   (struct tree) {tree_fn, self}, (struct lookup) {lookup_fn, self},
+                   (struct results) {results_fn, self}, (struct texts) {texts_fn, self},
                    (struct wsgi_start_response) {start_fn, self});
         if (held < 0)
             break;

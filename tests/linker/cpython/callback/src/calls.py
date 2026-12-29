@@ -5,7 +5,7 @@ from collections import namedtuple
 from types import SimpleNamespace
 
 # The C functions of the run going on; starts keeps those of all runs.
-every = more = tree = results = texts = start = None
+every = more = tree = lookup = results = texts = start = None
 starts = []
 
 def seen():
@@ -136,6 +136,13 @@ def nested_arrays():
     inside.append((1, inside))
     raises(RecursionError, tree, (1, inside))
 
+def not_buffers():
+    r = lookup(("red", 1), ("yes", True))
+    saw("option=red,1 choice=yes,1")
+    assert (r.name, r.id, r.color, r.n) == (b"abcde\0", bytes([1, 2, 3, 4, 5, 6, 7, 255]), 1, 7)
+    raises(TypeError, lookup, b"red", ("yes", True), says="argument 1: expected a tuple of 2 items")
+    raises(TypeError, lookup, ("red", 1), b"yes", says="argument 2: expected a tuple of 2 items")
+
 def result_values():
     p = results(3)
     assert (p.x, p.y) == (3, 0.5)
@@ -191,7 +198,7 @@ def itself_inside():
     assert callable(start) and start.__name__ == "wsgi_start_response"
 
 CHECKS = [all_arguments, last_argument, other_kinds, header_lists, argument_counts, wrong_types, wrong_headers,
-          does_not_fit, raising_attribute, changed_while_converted, enums_and_floats, nested_arrays, result_values,
+          does_not_fit, raising_attribute, changed_while_converted, enums_and_floats, nested_arrays, not_buffers, result_values,
           returned_callable, own_self, raised_in_c, raised_nested, references, itself_inside]
 
 def held(check):
@@ -204,10 +211,10 @@ def held(check):
         return 0
 
 def run(which, *functions):
-    global every, more, tree, results, texts, start
+    global every, more, tree, lookup, results, texts, start
     if which == len(CHECKS):
         return -1
-    every, more, tree, results, texts, start = functions
+    every, more, tree, lookup, results, texts, start = functions
     starts.append(start)
     return held(CHECKS[which])
 

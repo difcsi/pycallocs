@@ -147,7 +147,9 @@ consteval bool has_padding()
 template <typename T>
 T PyObject_to_T(PyObject *pValue)
 {
-    if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>)
+    if constexpr (std::is_enum_v<T>)
+        return static_cast<T>(PyObject_to_T<std::underlying_type_t<T>>(pValue));
+    else if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>)
     {
         if (PyLong_Check(pValue))
         {
@@ -265,7 +267,9 @@ PyObject *callable(const T &bound);
 template <typename T>
 PyObject *T_to_PyObject(const T &value)
 {
-    if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>)
+    if constexpr (std::is_enum_v<T>)
+        return T_to_PyObject(static_cast<std::underlying_type_t<T>>(value));
+    else if constexpr (std::is_integral_v<T> && !std::is_same_v<T, bool>)
     {
         if constexpr (std::is_unsigned_v<T>)
             return PyLong_FromUnsignedLongLong(static_cast<unsigned long long>(value));

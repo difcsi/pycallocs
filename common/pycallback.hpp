@@ -87,6 +87,9 @@ inline bool failed_at(const Place &at)
     return false;
 }
 
+template <typename T>
+constexpr bool is_length = std::is_integral_v<T> && !std::is_same_v<T, bool>;
+
 // A struct of a pointer to const bytes or characters and their number.
 template <typename T>
 consteval bool is_buffer()
@@ -98,7 +101,7 @@ consteval bool is_buffer()
         using Length = [:std::meta::type_of(m[1]):];
         using Element = std::remove_pointer_t<Data>;
         if constexpr (std::is_pointer_v<Data> && (std::is_integral_v<Element> || std::is_enum_v<Element>))
-            return std::is_const_v<Element> && sizeof(Element) == 1 && std::is_integral_v<Length>;
+            return std::is_const_v<Element> && sizeof(Element) == 1 && is_length<Length>;
         else
             return false;
     }
@@ -116,7 +119,7 @@ consteval bool is_array()
         using Data = [:std::meta::type_of(m[0]):];
         using Length = [:std::meta::type_of(m[1]):];
         return std::is_pointer_v<Data> && !std::is_same_v<Data, ::linkpy_object *>
-            && std::is_class_v<std::remove_pointer_t<Data>> && std::is_integral_v<Length>;
+            && std::is_class_v<std::remove_pointer_t<Data>> && is_length<Length>;
     }
     else
         return false;
@@ -258,6 +261,13 @@ bool from_python(PyObject *value, T &out, Arguments &held, const Place &at)
             return wrong_type(at, "bool", value);
         out = value == Py_True;
         return true;
+    }
+    else if constexpr (std::is_enum_v<T>)
+    {
+        std::underlying_type_t<T> v{};
+        const bool ok = from_python(value, v, held, at);
+        out = static_cast<T>(v);
+        return ok;
     }
     else if constexpr (std::is_integral_v<T>)
     {
