@@ -112,6 +112,16 @@ V8Proxy *Proxy_Untyped(v8::Local<v8::Value> v)
     return static_cast<V8Proxy *>(obj->GetAlignedPointerFromInternalField(1));
 }
 
+/* True iff the cache maps p's address to another proxy: one made between p's
+ * passes, whose attach found p's policy bit already set. The bit is then that
+ * proxy's to clear. Relies on V8 running every pending second pass before the
+ * next GC (checked in 13.6), so that proxy cannot die before p's finishes. */
+static bool cache_has_other(V8Proxy *p)
+{
+    auto it = g_cache.find(addr_key(p->p_ptr));
+    return it != g_cache.end() && it->second != p;
+}
+
 /* Weak finalization, two passes (see file header). */
 static void proxy_weak_second_pass(const v8::WeakCallbackInfo<V8Proxy> &data)
 {
@@ -122,7 +132,7 @@ static void proxy_weak_second_pass(const v8::WeakCallbackInfo<V8Proxy> &data)
     {
         if (ss_is_handle(p->p_ptr))
             ss_dec_refcount(p->p_ptr);
-        else
+        else if (!cache_has_other(p))
             __liballocs_detach_lifetime_policy(g_policy_id, ss_translate(p->p_ptr));
     }
     delete p;
@@ -387,7 +397,7 @@ void Proxy_ReleaseCallback(const v8::FunctionCallbackInfo<v8::Value> &args)
     {
         if (ss_is_handle(p->p_ptr))
             ss_dec_refcount(p->p_ptr);
-        else
+        else if (!cache_has_other(p))
             __liballocs_detach_lifetime_policy(g_policy_id, ss_translate(p->p_ptr));
         auto it = g_cache.find(addr_key(p->p_ptr));
         if (it != g_cache.end() && it->second == p) g_cache.erase(it);

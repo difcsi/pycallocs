@@ -139,9 +139,22 @@ LuaProxy *LuaProxy_Untyped(lua_State *L, int idx)
     return is_proxy ? (LuaProxy *)lua_touserdata(L, idx) : NULL;
 }
 
+/* True iff the cache maps p's address to another proxy: one made while p
+ * awaited finalization, whose attach found p's policy bit already set. The
+ * bit is then that proxy's to clear. */
+static bool cache_has_other(lua_State *L, LuaProxy *p)
+{
+    push_cache(L);
+    bool other = lua_rawgeti(L, -1, addr_key(p->p_ptr)) == LUA_TUSERDATA
+            && lua_touserdata(L, -1) != (void *)p;
+    lua_pop(L, 2);
+    return other;
+}
+
 /* __gc: mirror of registration. A registered base proxy detaches the lifetime
  * policy / handle refcount it owns (freeing the chunk when ours was the last
- * policy); derived proxies have nothing to do (their base is kept alive via
+ * policy), but leaves the policy to a successor (cache_has_other); derived
+ * proxies have nothing to do (their base is kept alive via
  * uservalue 1). The pr_registered flag decides -- the weak cache cannot, since
  * its value for a finalizable object is cleared before __gc runs. Idempotent;
  * must never raise. */
@@ -154,7 +167,7 @@ int LuaProxy_GC(lua_State *L)
     {
         if (ss_is_handle(p->p_ptr))
             ss_dec_refcount(p->p_ptr);
-        else
+        else if (!cache_has_other(L, p))
             __liballocs_detach_lifetime_policy(lp_policy_id, ss_translate(p->p_ptr));
         /* The weak cache entry is usually cleared already; remove it only when
          * it still maps to this very proxy (mirrors Proxy_Unregister's guard). */
@@ -417,7 +430,7 @@ int LuaProxy_Release(lua_State *L)
     {
         if (ss_is_handle(p->p_ptr))
             ss_dec_refcount(p->p_ptr);
-        else
+        else if (!cache_has_other(L, p))
             __liballocs_detach_lifetime_policy(lp_policy_id, ss_translate(p->p_ptr));
         push_cache(L);
         lua_rawgeti(L, -1, addr_key(p->p_ptr));
