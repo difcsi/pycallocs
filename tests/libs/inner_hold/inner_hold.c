@@ -17,6 +17,16 @@ extern void __liballocs_set_alloc_type(void *obj, const struct uniqtype *type);
 static int *one_pointer;
 static int **two_pointer;
 
+// An object's address as an integer: under Alaska its raw one, as in
+// gc_handle_hold, since a handle has bit 63 set and a Lua integer is signed.
+extern void *alaska_translate(void *ptr) __attribute__((weak));
+extern void *alaska_object_base(void *backing) __attribute__((weak));
+
+static unsigned long address(void *p)
+{
+    return (unsigned long) (&alaska_translate ? alaska_translate(p) : p);
+}
+
 struct pair *make_pair(void)
 {
     struct pair *p = malloc(sizeof *p);
@@ -38,7 +48,7 @@ int **pair_cell(struct pair *p)
 
 unsigned long pair_addr(struct pair *p)
 {
-    return (unsigned long) p;
+    return address(p);
 }
 
 // Whether objects are Alaska handles, which this test is not about
@@ -53,10 +63,13 @@ void free_pair(struct pair *p)
     free(p);
 }
 
-// Whether the memory at addr was freed: a malloc of the same size right after
-// gets it back, and overwrites it.
+// Whether the memory at addr was freed: under Alaska, whose freed handles are
+// not handed out again, whether no object starts there any more, which holds
+// while nothing of its size is allocated between the free and the check; else
+// whether a malloc of the same size right after gets it back, and overwrites it.
 _Bool freed(unsigned long addr)
 {
+    if (&alaska_object_base) return alaska_object_base((void *) addr) != (void *) addr;
     struct pair *q = malloc(sizeof *q);
     q->a = 7;
     q->b = 7;
@@ -139,12 +152,12 @@ void *untyped_void(void)
 
 unsigned long block_addr(void)
 {
-    return (unsigned long) loose;
+    return address(loose);
 }
 
 unsigned long addr_of(void *v)
 {
-    return (unsigned long) v;
+    return address(v);
 }
 
 // A void * to the start of that block.
