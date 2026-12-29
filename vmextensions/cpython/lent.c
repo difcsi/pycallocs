@@ -1,5 +1,6 @@
 #include "lent.h"
 #include <dlfcn.h>
+#include <dwarf.h>
 
 static PyObject *type_of_shape; // int of a shape's address -> int of its uniqtype's
 
@@ -399,6 +400,14 @@ static ForeignTypeObject *number_type(LentProxyObject *self, size_t offset)
     return ftype;
 }
 
+// Other proxies have a char as bytes; LinkPy has it as a number
+static bool is_char(const struct uniqtype *type, bool *is_signed)
+{
+    if (!UNIQTYPE_IS_BASE_TYPE(type)) return false;
+    *is_signed = type->un.base.enc == DW_ATE_signed_char;
+    return *is_signed || type->un.base.enc == DW_ATE_unsigned_char;
+}
+
 static bool is_gone(LentProxyObject *self)
 {
     if (self->p_base.p_ptr) return false;
@@ -438,7 +447,10 @@ SS_SCRUBBED(PyObject *, lent_read, (LentProxyObject *self, size_t offset, const 
     void *raw = ss_begin_access(&access, address);
     void *pointer = NULL;
     PyObject *number = NULL;
+    bool is_signed;
     if (slot->shape) memcpy(&pointer, raw, sizeof pointer);
+    else if (is_char(ftype->ft_type, &is_signed))
+        number = PyLong_FromLong(is_signed ? *(signed char *) raw : *(unsigned char *) raw);
     else number = ftype->ft_getfrom(raw, ftype);
     ss_end_access(&access);
     Py_XDECREF(ftype);

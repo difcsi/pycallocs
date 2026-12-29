@@ -120,6 +120,10 @@ check(s.counts[5] == 50, s.counts == {5: 50, 6: 60}, 7 not in s.counts, len(s.co
 o = m.lend_loose(call)
 o["items"][1].count = 7
 check(o.id == 1, len(o["items"]) == 2, [i.id for i in o["items"]] == [0, 1], m.loose_count(1) == 7, "items: [(shape_count){id: 0" in repr(o))
+check((o.byte, o.tiny) == (200, -3), type(o["byte"]) is int)
+o.byte, o.tiny = 255, -128
+check((o.byte, o.tiny) == (255, -128))
+for f in (lambda: setattr(o, "byte", 256), lambda: setattr(o, "byte", -1), lambda: setattr(o, "tiny", 128), lambda: setattr(o, "byte", 2**70)): refused(f)
 print(s)
 for f in (lambda: l[3], lambda: l["a"], lambda: operator.setitem(l, 0, "x"), lambda: s.nope, lambda: s["nope"], lambda: s[0], lambda: setattr(s, "name", "x"), lambda: operator.setitem(s, "name", "x"),
           lambda: setattr(s, "nope", 1), lambda: setattr(s, "number", "x"), lambda: operator.delitem(s, "number"), lambda: delattr(s, "number"), lambda: s.counts[7], lambda: n.append(1)): refused(f)

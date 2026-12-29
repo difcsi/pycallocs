@@ -31,7 +31,9 @@ int DataProxy_Check(void *data, size_t len, size_t item_size)
         struct ss_access access;
         char *raw = ss_begin_access(&access, data);
         struct liballocs_err *err = __liballocs_get_alloc_info(raw, NULL, &start, &size, NULL, NULL);
-        size_t left = err ? len : (size - (raw - (const char *) start)) / item_size;
+        const size_t offset = raw - (const char *) start;
+        // A string literal has no symbol: liballocs then gives the one before it
+        size_t left = err || offset >= size ? len : (size - offset) / item_size;
         ss_end_access(&access);
         if (len > left)
             PyErr_Format(PyExc_ValueError, "a length of %zu in a block of %zu", len, left);
