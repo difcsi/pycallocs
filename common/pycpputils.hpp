@@ -12,6 +12,7 @@
 #include <utility>
 #include <dlfcn.h>
 #include "pytagged.hpp"
+#include "pyvalue.hpp"
 
 // Everything lives in linkpy::py so a cross-language linkstub TU can include
 // this header together with luacpputils.hpp (linkpy::lua) without the

@@ -7,12 +7,10 @@
 #include <vector>
 #include "pycpputils.hpp"
 
-// linkpy.h's types: any Python object, and the characters of Latin-1 text.
+// linkpy.h's type for any Python object.
 struct linkpy_object;
 
 namespace linkpy::py {
-
-enum class latin1 : char {};
 
 // What the arguments of one call borrow, until C has returned.
 class Arguments
