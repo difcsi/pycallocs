@@ -65,6 +65,15 @@ void print_exception() noexcept
     PyErr_Clear();
 }
 
+void close_object(PyObject *object) noexcept
+{
+    PyRef close(PyObject_GetAttrString(object, "close"));
+    if (close.get() == nullptr && PyErr_ExceptionMatches(PyExc_AttributeError))
+        PyErr_Clear();
+    else if (PyRef done(close.get() == nullptr ? nullptr : PyObject_CallNoArgs(close.get())); done.get() == nullptr)
+        print_exception();
+}
+
 PyObject *resolve_callable(CallSite &site, PyObject **module_out)
 {
     PyObject *function = find_callable(site, module_out);

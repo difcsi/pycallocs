@@ -443,8 +443,10 @@ from any thread.
 
 **Errors.** For a function that returns a tagged struct, any exception
 (`SystemExit` too), a value no arm takes and a number that does not fit are
-printed on stderr and give the error tag. Other functions behave as before: an
-exception in a non-void one ends the process.
+printed on stderr and give the error tag. An object that was returned but could
+not be converted gets its `close()` called, as C has no pointer to release.
+Other functions behave as before: an exception in a non-void one ends the
+process.
 
 **What is refused**, when the library is loaded or prelinked, with the reason:
 a union anywhere but in a returned tagged struct, a tag that does not match the

@@ -25,6 +25,9 @@ struct Origin
 // Print and clear the current exception. Unlike PyErr_Print, SystemExit too.
 void print_exception() noexcept;
 
+// Call object.close() if there is one, printing what it raises.
+void close_object(PyObject *object) noexcept;
+
 // A C function pointer calling `value`, or taking the next item of it: a new
 // closure (pyclosure.hpp), or nullptr with an exception set.
 template <typename F>

@@ -478,7 +478,13 @@ T call_tagged(PyObject *function, Origin from, const Args &... args) noexcept
     {
         PyRef value(function == nullptr ? nullptr : call(function, args...));
         if (value.get() != nullptr)
-            return to_tagged<T>(value.get(), from);
+        {
+            const T result = to_tagged<T>(value.get(), from);
+            // C has nothing to release.
+            if (static_cast<int>(result.[:members_of<T>()[0]:]) == 0)
+                close_object(value.get());
+            return result;
+        }
         print_exception();
     }
     catch (const std::exception &e)
