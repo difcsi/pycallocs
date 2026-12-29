@@ -452,4 +452,11 @@ if(LINKPY_FFI_LIB)
     set_tests_properties(python_tagged_no_libffi PROPERTIES
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tagged_return"
         ENVIRONMENT "LINKPY_CACHE_DIR=${CMAKE_CURRENT_BINARY_DIR}/no_libffi_cache;${_no_libffi_env}")
+
+    # wsgi_return: a WSGI application's return value handed to C as it is, and
+    # pumped there; also from several threads.
+    add_linkpy_test(wsgi_return LANG python PRELINK)
+    target_link_libraries(python_wsgi_return_main PRIVATE pthread)
+    target_link_libraries(python_wsgi_return_prelinked_main PRIVATE pthread)
+    add_linkpy_test(bench_iter LANG python)
 endif()
