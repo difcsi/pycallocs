@@ -50,9 +50,10 @@ _Bool live(unsigned long addr)
 }
 
 // Whether a holder other than the owner (a policy bit other than 0) is on it.
+// An Alaska that cannot tell (dev-rc) is taken at its word.
 _Bool held(struct node *n)
 {
-    return &alaska_liballocs_held && alaska_liballocs_held(alaska_translate(n));
+    return !&alaska_liballocs_held || alaska_liballocs_held(alaska_translate(n));
 }
 
 _Bool has_collector(void)
