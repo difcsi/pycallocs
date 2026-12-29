@@ -66,8 +66,8 @@ static int structs(void)
     show *f = linkpy_cast(dlsym(app, "show"), show);
     blocks *count = linkpy_cast(dlsym(app, "blocks"), blocks);
     long before = 0;
-    for (int i = 0; i < 1100; i++) {
-        if (i == 100)
+    for (int i = 0; i < 4000; i++) {
+        if (i == 3000)
             before = count();
         struct reply r = f(e, other);
         CHECK(r.kind == NUMBER && r.u.number == 1);
