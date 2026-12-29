@@ -44,7 +44,7 @@ check(d["PATH"] == "/hello", type(d["PATH"]) is not str, isinstance(d["PATH"], s
 m.set_number(1, 6)
 seen = d["n"] == 6 and d.get("n") == 6
 d["new"] = 1; items = d.items(); m.set_number(1, 7); m.point_to(0, b"/other")
-check(seen, d["n"] == 7, ("n", 7) in items, dict(items)["n"] == 7, "'n': 7" in repr(d), d["PATH"] == "/other", "new" in d, "new" not in m.lend_dict(call))
+check(seen, d["n"] == 7, ("n", 7) in items, dict(items)["n"] == 7, "'n': 7" in repr(d), d["PATH"] == "/other", "new" in d, m.lend_dict(call) is d)
 m.point_to(0, b"/hello")
 m.set_number(1, 5)
 check(d["n"] == 5 and m.value_flags() == 0, m.lend_const_dict(call)["n"] == 5 and m.value_flags() == 2)
@@ -125,6 +125,9 @@ check((o.byte, o.tiny) == (200, -3), type(o["byte"]) is int)
 o.byte, o.tiny = 255, -128
 check((o.byte, o.tiny) == (255, -128))
 for f in (lambda: setattr(o, "byte", 256), lambda: setattr(o, "byte", -1), lambda: setattr(o, "tiny", 128), lambda: setattr(o, "byte", 2**70)): refused(f)
+s.counts["mine"] = 1
+check(s.inner is s.inner, s.next.next is s, s.lines is s.lines, s.counts["mine"] == 1, s.inner is not s.next.inner, o["items"][0] is o["items"][0])
+del s.counts["mine"]
 print(s)
 for f in (lambda: l[3], lambda: l["a"], lambda: operator.setitem(l, 0, "x"), lambda: s.nope, lambda: s["nope"], lambda: s[0], lambda: setattr(s, "name", "x"), lambda: operator.setitem(s, "name", "x"),
           lambda: setattr(s, "nope", 1), lambda: setattr(s, "number", "x"), lambda: operator.delitem(s, "number"), lambda: delattr(s, "number"), lambda: s.counts[7], lambda: n.append(1)): refused(f)

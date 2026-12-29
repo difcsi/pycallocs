@@ -53,7 +53,8 @@ typedef struct {
     PyObject_HEAD
     enum { LENDING, SETTLING, RETURNED } state;
     PyObject *lent; // list; None for one that was dropped
-    PyObject *seen; // while settling: (address, type or shape, length) -> its one proxy
+    PyObject *seen; // (address, type or shape, length) -> its one proxy; of text and bytes only while settling
+    PyObject *first; // borrowed: the first struct, list or dict, which often is the only one, and not in seen
 } LentCallObject;
 
 static int call_traverse(LentCallObject *self, visitproc visit, void *arg)
@@ -94,7 +95,7 @@ static PyObject *lent_begin(void)
     LentCallObject *call = PyObject_GC_New(LentCallObject, &LentCall_Type);
     if (!call) return NULL;
     call->state = LENDING;
-    call->lent = call->seen = NULL;
+    call->lent = call->seen = call->first = NULL;
     PyObject_GC_Track(call);
     return (PyObject *) call;
 }
@@ -161,7 +162,7 @@ static PyObject *key_of(PyObject *proxy)
 static int call_find(PyObject *call, void *address, const void *what, size_t len, PyObject **proxy)
 {
     *proxy = NULL;
-    if (((LentCallObject *) call)->state != SETTLING) return 0;
+    if (!((LentCallObject *) call)->seen) return 0;
     PyObject *key = seen_key(address, what, len);
     int found = key ? PyDict_GetItemRef(((LentCallObject *) call)->seen, key, proxy) : -1;
     Py_XDECREF(key);
@@ -216,7 +217,8 @@ static int settle(PyObject *proxy)
 static void settle_all(LentCallObject *call)
 {
     call->state = SETTLING;
-    call->seen = PyDict_New();
+    call->first = NULL;
+    Py_XSETREF(call->seen, PyDict_New());
     for (Py_ssize_t i = 0; call->seen && i < PyList_GET_SIZE(call->lent); ++i)
     {
         PyObject *proxy = PyList_GET_ITEM(call->lent, i);
@@ -246,6 +248,7 @@ static void lent_end(PyObject *obj)
     if (call->state != LENDING) return;
     PyObject *pending = PyErr_GetRaisedException();
     bool kept = false;
+    Py_CLEAR(call->seen);
     // In the order they were made: what only a dropped one had is then dropped as well
     for (Py_ssize_t i = 0; call->lent && i < PyList_GET_SIZE(call->lent); ++i)
     {
@@ -264,8 +267,10 @@ static PyObject *call_add(PyObject *obj, PyObject *proxy)
     LentCallObject *call = (LentCallObject *) obj;
     if (!proxy) return NULL;
     if ((!call->lent && !(call->lent = PyList_New(0))) || PyList_Append(call->lent, proxy) < 0) goto fail;
-    if (call->state == SETTLING)
+    if (call->state == LENDING && !is_data(proxy) && !call->first) call->first = proxy;
+    else if (call->state == SETTLING || (call->state == LENDING && !is_data(proxy)))
     {
+        if (!call->seen && !(call->seen = PyDict_New())) goto fail;
         PyObject *key = key_of(proxy);
         int r = key ? PyDict_SetItem(call->seen, key, proxy) : -1;
         Py_XDECREF(key);
@@ -281,17 +286,21 @@ fail:
 SS_SCRUBBED(PyObject *, lent_data, (void *data, size_t len, enum linkpy_kind kind, int flags, PyObject *call), (data, len, kind, flags, call))
 {
     PyTypeObject *type = kind == LINKPY_TEXT ? &TextProxy_Type : &BytesProxy_Type;
-    PyObject *proxy;
-    if (DataProxy_Check(data, len, 1) < 0 || call_find(call, data, type, len, &proxy) < 0) return NULL;
+    PyObject *proxy = NULL;
+    if (DataProxy_Check(data, len, 1) < 0) return NULL;
+    if (((LentCallObject *) call)->state == SETTLING && call_find(call, data, type, len, &proxy) < 0) return NULL;
     return proxy ? proxy : call_add(call, DataProxy_New(type, data, len, kind == LINKPY_TEXT || flags & LINKPY_READONLY));
 }
 
 static PyObject *new_lent(PyTypeObject *type, void *data, size_t len, const struct linkpy_shape *shape,
     const struct uniqtype *uniqtype, bool readonly, PyObject *call)
 {
-    PyObject *proxy;
-    if (call_find(call, data, shape, len, &proxy) < 0) return NULL;
-    if (proxy) return proxy;
+    PyObject *proxy = ((LentCallObject *) call)->first;
+    if (proxy && ((ProxyObject *) proxy)->p_ptr == data && ((LentProxyObject *) proxy)->shape == shape
+        && ((LentProxyObject *) proxy)->len == len) Py_INCREF(proxy);
+    else if (call_find(call, data, shape, len, &proxy) < 0) return NULL;
+    if (proxy && ((LentProxyObject *) proxy)->readonly == readonly) return proxy;
+    Py_XDECREF(proxy);
     LentProxyObject *self = PyObject_GC_New(LentProxyObject, type);
     if (!self) return NULL;
     self->p_base.p_ptr = data;
