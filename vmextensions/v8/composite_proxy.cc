@@ -63,7 +63,8 @@ static Intercepted composite_get(Local<v8::Name> name,
         Throwf("field '%s': foreign datatype is not handled", *key);
         return Intercepted::kYes;
     }
-    void *field = (char *)ss_translate(p->p_ptr) + off;
+    /* a proxy of the field is under the object's one base proxy, the handle's */
+    void *field = (char *)p->p_ptr + off;
     Local<Value> v;
     if (fft->ft_getfrom(field, fft).ToLocal(&v))
         info.GetReturnValue().Set(v);
@@ -159,7 +160,7 @@ static void composite_tostring(const v8::FunctionCallbackInfo<Value> &args)
         first = false;
         out += f->name;
         out += ": ";
-        void *field = (char *)ss_translate(p->p_ptr) + f->offset;
+        void *field = (char *)p->p_ptr + f->offset;
         Local<Value> v;
         if (f->type->ft_getfrom(field, f->type).ToLocal(&v))
         {

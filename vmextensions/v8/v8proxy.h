@@ -46,12 +46,9 @@ struct V8Proxy {
     bool ap_follows_alloc;
     unsigned long ap_alloc_size;
     /* True iff this proxy is the registered base proxy for p_ptr (owns the
-     * hold registration took, pr_by_policy, that finalization must release). Lives HERE:
+     * hold registration took, that finalization must release). Lives HERE:
      * the weak identity cache cannot answer this inside a finalizer. */
     bool pr_registered;
-    /* Whether registration held a handle by the lifetime policy, not by a
-     * count (ss_is_base_handle). Read only while pr_registered. */
-    bool pr_by_policy;
     /* True iff Proxy_GetOrCreateBase made this proxy only to hold an
      * allocation that liballocs has no type with a proxy for: a byte array,
      * never handed to user code. Read only while pr_registered. */
