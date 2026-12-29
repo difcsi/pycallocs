@@ -41,7 +41,7 @@ static const struct linkpy_shape node_shape;
 static const struct linkpy_slot node_slots[] = {
     { "number", offsetof(struct kept_node, number) },
     { "name", offsetof(struct kept_node, name), 0, &text_shape },
-    { "next", offsetof(struct kept_node, next), 1, &node_shape } };
+    { "next", offsetof(struct kept_node, next), LINKPY_POINTER, &node_shape } };
 static const struct linkpy_shape node_shape = {
     .type = "kept_node", .size = sizeof(struct kept_node), .kind = LINKPY_MEMBERS, .slots = node_slots, .slot_count = 3 };
 
@@ -50,7 +50,7 @@ static PyObject *read_value(void *address, PyObject *call)
     struct kept_value *v = address;
     switch (v->kind)
     {
-        case 1: return api->lend(&v->u.text, &text_shape, call);
+        case 1: return api->lend(&v->u.text, &text_shape, 0, call);
         case 2: return PyLong_FromLong(v->u.number);
         default: Py_IncRef(v->u.object); return v->u.object;
     }
@@ -88,12 +88,12 @@ static char *place(int where)
 void *lend_text(int where, void *call)
 {
     char *p = place(where);
-    return api->lend_data(p, strlen(p), LINKPY_TEXT, call);
+    return api->lend_data(p, strlen(p), LINKPY_TEXT, 0, call);
 }
 void *lend_bytes(int where, void *call)
 {
     char *p = place(where);
-    return api->lend_data(p, strlen(p), LINKPY_BYTES, call);
+    return api->lend_data(p, strlen(p), LINKPY_BYTES, 0, call);
 }
 void *address_of(int where) { return where == HEAP ? heap : where == STATIC ? fixed : shared; }
 
@@ -119,9 +119,13 @@ static struct kept_dict make_dict(PyObject *some)
 void *lend_dict(PyObject *some, void *call)
 {
     struct kept_dict d = make_dict(some);
-    return api->lend(&d, &dict_shape, call);
+    return api->lend(&d, &dict_shape, 0, call);
 }
 void *entries_address(void) { return entries; }
+void set_entry_number(long n) { entries[3].value.u.number = n; }
+void break_text(int i) { entries[i].value.u.text.data = 0; }
+int shared_byte(int i) { return shared[i]; }
+void set_shared_byte(int i, char c) { shared[i] = c; }
 
 // Its items and texts on this function's stack; what Python makes of it is asked for
 // before this returns.
@@ -131,7 +135,7 @@ void *with_stack(PyObject *(*f)(PyObject *lent, PyObject *call), void *call)
     strcpy(one, "one"); strcpy(two, "two");
     struct kept_text items[2] = { { one, 3 }, { two, 3 } };
     struct kept_texts t = { items, 2 };
-    PyObject *lent = api->lend(&t, &texts_shape, call), *result = f(lent, call);
+    PyObject *lent = api->lend(&t, &texts_shape, 0, call), *result = f(lent, call);
     Py_DecRef(lent);
     api->end(call);
     memset(one, 'X', 8); memset(two, 'X', 8); memset(items, 0, sizeof items);
@@ -145,10 +149,22 @@ void *lend_nodes(void *call)
     struct kept_node *second = malloc(sizeof *second);
     first->number = 1; text(&first->name, place(SHARED), 11); first->next = second;
     second->number = 2; text(&second->name, "second", 6); second->next = first;
-    return api->lend(first, &node_shape, call);
+    return api->lend(first, &node_shape, 0, call);
 }
 void set_number(int n) { first->number = n; }
+void break_name(void) { first->name.data = 0; }
 void free_nodes(void) { free(first->next); free(first); first = 0; }
+
+extern void PyErr_SetObject(PyObject *type, PyObject *value);
+extern PyObject *PyExc_KeyError;
+extern PyObject *PyErr_Occurred(void);
+// The application raised, and the call ends. Returns with the exception.
+int end_raising(PyObject *call, PyObject *error)
+{
+    PyErr_SetObject(PyExc_KeyError, error);
+    api->end(call);
+    return 0;
+}
 
 // What C does with its memory after the call: writes over it, and gives it back.
 // (Through a pointer: clang drops a memset that a free follows.)
@@ -157,6 +173,13 @@ void spoil(void)
 {
     if (heap) { fill(heap, 'H', 64); free(heap); heap = 0; }
     fill(fixed, 'F', 32);
-    if (entries) { fill(entries, 0, 5 * sizeof(struct kept_entry)); free(entries); entries = 0; Py_DecRef(object); }
+    if (entries)
+    {
+        // All but the tags: a number is still one, and read again
+        for (int i = 0; i < 5; i++) { fill(&entries[i].key, 0, sizeof entries[i].key); fill(&entries[i].value.u, 0, sizeof entries[i].value.u); }
+        free(entries);
+        entries = 0;
+        Py_DecRef(object);
+    }
     if (shared) { fill(shared, 'S', PAGE); munmap(shared, PAGE); shared = 0; }
 }

@@ -15,7 +15,7 @@ address = capsule(allocs._linkpy, b"allocs._linkpy")
 m.setup(ctypes.c_void_p(address))
 api = ctypes.cast(address, ctypes.POINTER(Proxies)).contents
 for name, args in dict(lend_text=[integer, size, size, obj], lend_wrong_shape=[integer, obj], lend_block=[integer, size, size, integer, obj],
-                       lend_null=[size, integer, obj], lend_static=[size, obj], lend_shared=[obj], adopt_new=[size, integer, ctypes.c_ssize_t]).items():
+                       lend_null=[size, integer, obj], lend_static=[size, obj], lend_shared=[obj], lend_const=[obj], adopt_new=[size, integer, ctypes.c_ssize_t]).items():
     getattr(m, name).restype, getattr(m, name).argtypes = obj, args
 m.raw.restype = ctypes.c_ulong
 m.set_block.argtypes = [integer, ctypes.c_char_p, size]
@@ -44,7 +44,7 @@ check(p == "/hello", "/hello" == p, p == q, p != "/hellO", not p == "/hello?", n
       hash(p) == hash("/hello"), {"/hello": 1}[p] == 1, {p: 1}["/hello"] == 1, p in {"/hello"},
       len(p) == 6, bool(p), p[0] == "/", p[-1] == "o", p[1:] == "hello", type(p[1:]) is str, list(p) == list("/hello"),
       "ell" in p, "xx" not in p, m.lend_text(0, 1, 3, call) in p,
-      p.startswith("/he"), p.startswith(("/x", "/h")), p.startswith(q), p.split("/") == ["", "hello"], p.replace("/", q) == "/hellohello",
+      p.startswith("/he"), p.startswith(("/x", "/h")), p.startswith(q), p.startswith((q, "x")), p.split(sep=q) == ["", ""], list(reversed(p)) == list("olleh/"), p.split("/") == ["", "hello"], p.replace("/", q) == "/hellohello",
       p.encode("latin-1") == b"/hello", p.upper() == "/HELLO", p.isascii())
 check(p + "!" == "/hello!", "!" + p == "!/hello", p + q == "/hello/hello", p * 2 == "/hello/hello", "%s" % p == "/hello",
       f"{p:>8}" == "  /hello", format(p) == "/hello", str(p) == "/hello", type(str(p)) is str, repr(p) == "'/hello'",
@@ -65,6 +65,12 @@ refused(lambda: p.nope)
 refused(lambda: p[6])
 refused(lambda: p + 1)
 refused(lambda: int(p))
+
+class Loud(str):
+    def __eq__(self, other): return str.__eq__(self, str(other).upper())
+    __hash__ = str.__hash__
+class Quiet(str): pass
+check(p == Loud("/HELLO"), Loud("/HELLO") == p, p == Quiet("/Hello"), Quiet("/Hello") == p, p != Quiet("x"))
 
 print("== lengths")
 refused(lambda: m.lend_text(0, 0, 20, call))
@@ -95,7 +101,40 @@ refused(lambda: operator.setitem(b, 0, 256))
 refused(lambda: operator.setitem(b, 8, 1))
 refused(lambda: operator.setitem(b, slice(0, 2), b"abc"))
 refused(lambda: operator.delitem(b, 0))
+c = m.lend_const(call)
+check(c == b"const", memoryview(c).readonly, not memoryview(b).readonly)
+refused(lambda: operator.setitem(c, 0, 1))
+refused(lambda: operator.setitem(memoryview(c), 0, 1))
 check(m.lend_block(2, 0, 0, BYTES, call) == b"", m.lend_null(0, BYTES, call) == b"")
+
+print("== views")
+m.set_block(2, b"0123456789", 10)
+b = m.lend_block(2, 0, 10, BYTES, call)
+def both(f):
+    ours, theirs = (outcome(f, memoryview(x)) for x in (b, bytearray(b"0123456789")))
+    return ours == theirs or (ours, theirs)
+def outcome(f, v):
+    try: return f(v)
+    except Exception as e: return type(e).__name__
+reads = [lambda v: v[0], lambda v: v[-1], lambda v: v[10], lambda v: v["a"], lambda v: bytes(v[2:5]), lambda v: bytes(v[::-2]), lambda v: bytes(v[2:8][1:3]), lambda v: v[2:5] == b"234", lambda v: v == b"0123456789",
+         lambda v: v != b"", lambda v: b"0123456789" == v, len, lambda v: v.tobytes(), lambda v: v[::3].tobytes(), lambda v: v.tolist(), lambda v: v[::4].tolist(), lambda v: v.hex(), lambda v: list(v), lambda v: 0x31 in v,
+         lambda v: (v.nbytes, v.itemsize, v.format, v.ndim, v.shape, v.strides, v.suboffsets, v.readonly, v.c_contiguous, v.f_contiguous, v.contiguous), lambda v: (v[::2].shape, v[::2].strides, v[::2].contiguous),
+         lambda v: v.cast("c")[1], lambda v: v.cast("b")[1], lambda v: bytes(v.cast("B")), lambda v: hash(v), lambda v: v.toreadonly().readonly,
+         lambda v: v.toreadonly().__setitem__(0, 1), lambda v: v.release(), lambda v: (v.release(), v[0]), lambda v: (v.release(), len(v)), lambda v: isinstance(v, memoryview), lambda v: bytes(memoryview(v[1:3])),
+         lambda v: hashlib.md5(v[1:4]).hexdigest(), lambda v: hashlib.md5(v[::2]).hexdigest(), lambda v: b"".join([v, v[1:2]]), lambda v: io.BytesIO(v).read(3), lambda v: int.from_bytes(v[:2], "big"), lambda v: v.index(0x33), lambda v: v.count(0x33),
+         lambda v: list(reversed(v))[:2], lambda v: [x for x in v[8:]], lambda v: bool(v), lambda v: bool(v[:0]), lambda v: v.obj == b"0123456789", lambda v: v < v]
+results = [both(f) for f in reads]
+check(*results)
+def written(change):
+    m.set_block(2, b"0123456789", 10); b = m.lend_block(2, 0, 10, BYTES, call); a = bytearray(b"0123456789")
+    r = [outcome(change, memoryview(x)) for x in (b, a)]
+    seen = bytes(m.peek(2, i) for i in range(10))
+    return (r[0], seen) == (r[1], bytes(a)) or (r[0], seen, r[1], bytes(a))
+check(*map(written, [lambda v: v.__setitem__(0, 65), lambda v: v.__setitem__(-1, 65), lambda v: v.__setitem__(10, 65), lambda v: v.__setitem__(0, 256), lambda v: v.__setitem__(0, b"a"), lambda v: v.__setitem__(slice(0, 2), b"AB"),
+                     lambda v: v.__setitem__(slice(0, 2), b"A"), lambda v: v[2:].__setitem__(slice(0, 2), b"AB"), lambda v: v.__setitem__(slice(None, None, 3), b"ABCD"), lambda v: v.__delitem__(0), lambda v: v.cast("c").__setitem__(0, b"Z"),
+                     lambda v: v.cast("b").__setitem__(0, -1), lambda v: v[1:4].__setitem__(slice(None), v[2:5]), lambda v: io.BytesIO(b"xyz").readinto(v[4:7])]))
+with memoryview(b) as v: check(type(v) is not memoryview, isinstance(v, memoryview), isinstance(v, allocs.Proxy), v.obj is b, bytes(v) == bytes(b), hash(v.toreadonly()) == hash(b"0123456789"))
+check(type(memoryview(b"x")) is memoryview, type(memoryview(bytearray(2))) is memoryview, outcome(memoryview, 3) == "TypeError", outcome(memoryview, p) == "TypeError")
 
 print("== adopted")
 def rss():
@@ -125,6 +164,7 @@ if m.has_alaska():
     fixed = b"0123456789" * (SIZE // 10)
     fives = b"\x05" * SIZE
     def at(view): return ctypes.addressof(ctypes.c_char.from_buffer(view))
+    exports = lambda b: ctypes.c_char.from_buffer(b)
     moved = own_moved = held = 0
     wrong = []
     for _ in range(20):
@@ -133,9 +173,9 @@ if m.has_alaska():
         own, pinned = m.adopt_new(SIZE, 5, -1), m.adopt_new(SIZE, 5, -1)
         text, body = m.lend_text(3, 0, SIZE, call), m.lend_block(3, 0, SIZE, BYTES, call)
         place, own_place = m.raw(3), at(memoryview(own))
-        one, two = memoryview(pinned), memoryview(pinned)
-        pinned_place = at(one)
-        one.release()
+        one, two = exports(pinned), exports(pinned)
+        pinned_place = ctypes.addressof(one)
+        del one
         m.thin()
         end = time.monotonic() + 0.12
         while time.monotonic() < end:
@@ -143,8 +183,8 @@ if m.has_alaska():
         time.sleep(0.12)    # nobody reads: now they can move
         moved += m.raw(3) != place
         own_moved += at(memoryview(own)) != own_place
-        held += at(two) == pinned_place and bytes(two) == fives
-        two.release()
+        held += ctypes.addressof(exports(pinned)) == pinned_place and bytes(pinned) == fives
+        del two
         m.free_block(3)
     check(moved > 2 or moved, own_moved > 2 or own_moved, held == 20 or held, not wrong or wrong[:5])
 else:

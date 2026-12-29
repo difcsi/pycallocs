@@ -52,26 +52,28 @@ void free_block(int i) { free(blocks[i]); blocks[i] = 0; }
 void *lend_text(int i, size_t from, size_t len, void *call)
 {
     struct text t = { blocks[i] + from, len };
-    return api->lend(&t, &text_shape, call);
+    return api->lend(&t, &text_shape, 0, call);
 }
 void *lend_wrong_shape(int which, void *call)
 {
     struct text t = { "", 0 };
-    return api->lend(&t, which ? &resized_shape : &nameless_shape, call);
+    return api->lend(&t, which ? &resized_shape : &nameless_shape, 0, call);
 }
 void *lend_block(int i, size_t from, size_t len, int kind, void *call)
 {
-    return api->lend_data(blocks[i] + from, len, kind, call);
+    return api->lend_data(blocks[i] + from, len, kind, 0, call);
 }
-void *lend_null(size_t len, int kind, void *call) { return api->lend_data(0, len, kind, call); }
-void *lend_static(size_t len, void *call) { return api->lend_data("static text", len, LINKPY_TEXT, call); }
+void *lend_null(size_t len, int kind, void *call) { return api->lend_data(0, len, kind, 0, call); }
+void *lend_static(size_t len, void *call) { return api->lend_data("static text", len, LINKPY_TEXT, 0, call); }
+
+void *lend_const(void *call) { return api->lend_data("const", 5, LINKPY_BYTES, LINKPY_READONLY, call); }
 
 static char *shared;
 void *lend_shared(void *call)
 {
     if (!shared) shared = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     strcpy(shared, "/hello?x=1");
-    return api->lend_data(shared, 6, LINKPY_TEXT, call);
+    return api->lend_data(shared, 6, LINKPY_TEXT, 0, call);
 }
 
 void *adopt_new(size_t n, int fill, ptrdiff_t len)

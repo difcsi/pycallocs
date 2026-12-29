@@ -204,12 +204,15 @@ typedef struct {
     ProxyObject p_base;
     size_t len;
     ProxyObject *holder; // the base proxy of the allocation, if this proxy holds it
-    bool copy; // not C's memory, which could not be kept
+    bool readonly;
 } DataProxyObject;
 
 extern PyTypeObject TextProxy_Type;
 extern PyTypeObject BytesProxy_Type;
-PyObject *DataProxy_New(PyTypeObject *type, void *data, size_t len);
+extern PyTypeObject ViewProxy_Type; // looks like a memoryview of a bytes proxy
+PyObject *DataProxy_New(PyTypeObject *type, void *data, size_t len, bool readonly);
+// Whether its memory could not be kept after the call; then with an exception
+bool DataProxy_IsGone(DataProxyObject *self);
 // -1 with an exception if there are no len items of that size at data, as far as
 // liballocs knows
 int DataProxy_Check(void *data, size_t len, size_t item_size);
@@ -218,6 +221,10 @@ void DataProxy_Dealloc(DataProxyObject *self);
 PyObject *DataProxy_GetAttr(DataProxyObject *self, PyObject *name, PyObject *(*real)(DataProxyObject *));
 // obj, or a real str for a text proxy; a new reference
 PyObject *TextProxy_Real(PyObject *obj);
+// obj, or a real bytes for a bytes proxy; a new reference
+PyObject *BytesProxy_Real(PyObject *obj);
+// Has memoryview() give a proxy for a bytes proxy
+void ViewProxy_Install(void);
 // Whether other, a str or a text proxy, is the text of that length at data
 bool Text_Equal(void *data, size_t len, PyObject *other);
 

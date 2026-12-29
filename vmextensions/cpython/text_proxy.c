@@ -1,14 +1,21 @@
 #include "foreign_library.h"
 
-PyObject *DataProxy_New(PyTypeObject *type, void *data, size_t len)
+PyObject *DataProxy_New(PyTypeObject *type, void *data, size_t len, bool readonly)
 {
     DataProxyObject *obj = PyObject_New(DataProxyObject, type);
     if (!obj) return NULL;
     obj->p_base.p_ptr = data;
     obj->len = len;
     obj->holder = NULL;
-    obj->copy = false;
+    obj->readonly = readonly;
     return (PyObject *) obj;
+}
+
+bool DataProxy_IsGone(DataProxyObject *self)
+{
+    if (self->p_base.p_ptr || !self->len) return false;
+    PyErr_SetString(PyExc_ReferenceError, "C's memory is gone");
+    return true;
 }
 
 int DataProxy_Check(void *data, size_t len, size_t item_size)
@@ -43,6 +50,7 @@ PyObject *TextProxy_Real(PyObject *obj)
     if (!Py_IS_TYPE(obj, &TextProxy_Type)) return Py_NewRef(obj);
     DataProxyObject *self = (DataProxyObject *) obj;
     if (!self->len) return PyUnicode_New(0, 0);
+    if (DataProxy_IsGone(self)) return NULL;
     // May collect garbage, so allocate first and only then look at the memory
     PyObject *bytes = PyBytes_FromStringAndSize(NULL, self->len);
     if (!bytes) return NULL;
@@ -67,7 +75,7 @@ static PyObject *real_argument(PyObject *arg)
     PyObject *tuple = PyTuple_New(n);
     for (Py_ssize_t i = 0; tuple && i < n; ++i)
     {
-        PyObject *item = TextProxy_Real(PyTuple_GET_ITEM(arg, i));
+        PyObject *item = real_argument(PyTuple_GET_ITEM(arg, i));
         if (!item) Py_CLEAR(tuple);
         else PyTuple_SET_ITEM(tuple, i, item);
     }
@@ -76,10 +84,22 @@ static PyObject *real_argument(PyObject *arg)
 
 static PyObject *call_real(PyObject *method, PyObject *args, PyObject *kwargs)
 {
-    PyObject *real = real_argument(args);
-    if (!real) return NULL;
-    PyObject *result = PyObject_Call(method, real, kwargs);
-    Py_DECREF(real);
+    PyObject *real = real_argument(args), *real_kwargs = NULL, *result = NULL;
+    if (real && kwargs)
+    {
+        PyObject *key, *value;
+        Py_ssize_t pos = 0;
+        real_kwargs = PyDict_New();
+        while (real_kwargs && PyDict_Next(kwargs, &pos, &key, &value))
+        {
+            PyObject *item = real_argument(value);
+            if (!item || PyDict_SetItem(real_kwargs, key, item) < 0) Py_CLEAR(real_kwargs);
+            Py_XDECREF(item);
+        }
+    }
+    if (real && (real_kwargs || !kwargs)) result = PyObject_Call(method, real, real_kwargs);
+    Py_XDECREF(real);
+    Py_XDECREF(real_kwargs);
     return result;
 }
 
@@ -121,6 +141,7 @@ SS_SCRUBBED(PyObject *, text_str, (DataProxyObject *self), (self))
 
 SS_SCRUBBED(Py_hash_t, text_hash, (DataProxyObject *self), (self))
 {
+    if (DataProxy_IsGone(self)) return -1;
     struct ss_access access;
     Py_hash_t hash = Py_HashBuffer(ss_begin_access(&access, self->p_base.p_ptr), self->len);
     ss_end_access(&access);
@@ -156,7 +177,10 @@ bool Text_Equal(void *text, size_t text_len, PyObject *other)
 SS_SCRUBBED(PyObject *, text_compare, (PyObject *self, PyObject *other, int op), (self, other, op))
 {
     if (!PyUnicode_Check(other) && !Py_IS_TYPE(other, &TextProxy_Type)) Py_RETURN_NOTIMPLEMENTED;
-    if (op == Py_EQ || op == Py_NE)
+    if (DataProxy_IsGone((DataProxyObject *) self)
+            || (!PyUnicode_Check(other) && DataProxy_IsGone((DataProxyObject *) other))) return NULL;
+    // A subclass of str may compare in its own way
+    if ((op == Py_EQ || op == Py_NE) && (PyUnicode_CheckExact(other) || !PyUnicode_Check(other)))
     {
         DataProxyObject *text = (DataProxyObject *) self;
         return PyBool_FromLong(Text_Equal(text->p_base.p_ptr, text->len, other) == (op == Py_EQ));
@@ -245,8 +269,17 @@ static PyNumberMethods text_number = {
     .nb_float = text_float,
 };
 
+static PyObject *text_item(PyObject *self, Py_ssize_t i)
+{
+    PyObject *text = TextProxy_Real(self);
+    PyObject *item = text ? PySequence_GetItem(text, i) : NULL;
+    Py_XDECREF(text);
+    return item;
+}
+
 static PySequenceMethods text_sequence = {
     .sq_length = (lenfunc) text_length,
+    .sq_item = text_item,
     .sq_contains = text_contains,
 };
 

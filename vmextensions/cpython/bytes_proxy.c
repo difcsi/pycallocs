@@ -3,6 +3,7 @@
 // A bytes with what self has now
 static PyObject *real_bytes(DataProxyObject *self)
 {
+    if (DataProxy_IsGone(self)) return NULL;
     PyObject *bytes = PyBytes_FromStringAndSize(NULL, self->len);
     if (bytes && self->len)
     {
@@ -13,7 +14,7 @@ static PyObject *real_bytes(DataProxyObject *self)
     return bytes;
 }
 
-static PyObject *real_or_same(PyObject *obj)
+PyObject *BytesProxy_Real(PyObject *obj)
 {
     return Py_IS_TYPE(obj, &BytesProxy_Type) ? real_bytes((DataProxyObject *) obj) : Py_NewRef(obj);
 }
@@ -29,29 +30,32 @@ static Py_ssize_t bytes_length(DataProxyObject *self)
 }
 
 // The object stays where it is from the first buffer on its allocation to the
-// last: Alaska's pin does not count, so the allocation's one base proxy does.
+// last: Alaska's pin does not count, so the allocation's one base proxy does. Memory
+// that cannot be kept may be gone before the buffer is: that is one of a copy.
 SS_SCRUBBED(int, bytes_getbuffer, (DataProxyObject *self, Py_buffer *view, int flags), (self, view, flags))
 {
-    // A buffer has C's address, which cannot change to a copy's when the call returns
-    if (!self->holder && self->len && !Lent_CanStay(self->p_base.p_ptr) && Lent_Keep(&self->p_base.p_ptr, self->len, &self->holder, &self->copy) < 0)
-    {
-        view->obj = NULL;
-        return -1;
-    }
     void *ptr = self->p_base.p_ptr;
+    view->obj = NULL;
+    if (DataProxy_IsGone(self)) return -1;
+    if (!self->holder && self->len && !Lent_CanStay(ptr))
+    {
+        PyObject *copy = real_bytes(self);
+        int r = copy ? PyObject_GetBuffer(copy, view, flags) : -1;
+        Py_XDECREF(copy);
+        return r;
+    }
     if (ss_is_handle(ptr))
     {
         if (!self->holder) self->holder = Proxy_GetOrCreateBase(ptr);
         if (!self->holder)
         {
             if (!PyErr_Occurred()) PyErr_SetString(PyExc_BufferError, "cannot keep the memory in place");
-            view->obj = NULL;
             return -1;
         }
         ss_pin(ptr);
         ++self->holder->p_exports;
     }
-    if (PyBuffer_FillInfo(view, (PyObject *) self, self->len ? ss_translate(ptr) : "", self->len, self->copy, flags) == 0)
+    if (PyBuffer_FillInfo(view, (PyObject *) self, self->len ? ss_translate(ptr) : "", self->len, self->readonly, flags) == 0)
         return 0;
     if (ss_is_handle(ptr) && !--self->holder->p_exports) ss_unpin(ptr);
     return -1;
@@ -64,6 +68,7 @@ static void bytes_releasebuffer(DataProxyObject *self, Py_buffer *view)
 
 SS_SCRUBBED(Py_hash_t, bytes_hash, (DataProxyObject *self), (self))
 {
+    if (DataProxy_IsGone(self)) return -1;
     struct ss_access access;
     Py_hash_t hash = Py_HashBuffer(ss_begin_access(&access, self->p_base.p_ptr), self->len);
     ss_end_access(&access);
@@ -73,7 +78,7 @@ SS_SCRUBBED(Py_hash_t, bytes_hash, (DataProxyObject *self), (self))
 SS_SCRUBBED(PyObject *, bytes_compare, (PyObject *self, PyObject *other, int op), (self, other, op))
 {
     if (!PyObject_CheckBuffer(other)) Py_RETURN_NOTIMPLEMENTED;
-    PyObject *a = real_or_same(self), *b = real_or_same(other);
+    PyObject *a = BytesProxy_Real(self), *b = BytesProxy_Real(other);
     PyObject *result = a && b ? PyObject_RichCompare(a, b, op) : NULL;
     Py_XDECREF(a);
     Py_XDECREF(b);
@@ -82,8 +87,8 @@ SS_SCRUBBED(PyObject *, bytes_compare, (PyObject *self, PyObject *other, int op)
 
 static PyObject *on_real(PyObject *(*f)(PyObject *, PyObject *), PyObject *a, PyObject *b)
 {
-    a = real_or_same(a);
-    b = real_or_same(b);
+    a = BytesProxy_Real(a);
+    b = BytesProxy_Real(b);
     PyObject *result = a && b ? f(a, b) : NULL;
     Py_XDECREF(a);
     Py_XDECREF(b);
@@ -100,6 +105,7 @@ SS_SCRUBBED(PyObject *, bytes_item, (DataProxyObject *self, Py_ssize_t i), (self
         PyErr_SetString(PyExc_IndexError, "index out of range");
         return NULL;
     }
+    if (DataProxy_IsGone(self)) return NULL;
     struct ss_access access;
     unsigned char byte = ((unsigned char *) ss_begin_access(&access, self->p_base.p_ptr))[i];
     ss_end_access(&access);
@@ -117,6 +123,11 @@ SS_SCRUBBED(PyObject *, bytes_subscript, (DataProxyObject *self, PyObject *index
 SS_SCRUBBED(int, bytes_ass_subscript, (DataProxyObject *self, PyObject *index, PyObject *value), (self, index, value))
 {
     struct ss_access access;
+    if (self->readonly)
+    {
+        PyErr_SetString(PyExc_TypeError, "C's memory is constant");
+        return -1;
+    }
     if (value && PySlice_Check(index))
     {
         Py_ssize_t start, stop, step;
@@ -124,6 +135,11 @@ SS_SCRUBBED(int, bytes_ass_subscript, (DataProxyObject *self, PyObject *index, P
         if (PySlice_Unpack(index, &start, &stop, &step) < 0
                 || PyObject_GetBuffer(value, &from, PyBUF_SIMPLE) < 0) return -1;
         Py_ssize_t n = PySlice_AdjustIndices(self->len, &start, &stop, step);
+        if (DataProxy_IsGone(self))
+        {
+            PyBuffer_Release(&from);
+            return -1;
+        }
         if (from.len == n)
         {
             char *to = ss_begin_access(&access, self->p_base.p_ptr);
@@ -149,7 +165,7 @@ SS_SCRUBBED(int, bytes_ass_subscript, (DataProxyObject *self, PyObject *index, P
         PyErr_SetString(PyExc_IndexError, "index out of range");
     else if (byte < 0 || byte > 255)
         PyErr_SetString(PyExc_ValueError, "byte must be in range(0, 256)");
-    else
+    else if (!DataProxy_IsGone(self))
     {
         ((unsigned char *) ss_begin_access(&access, self->p_base.p_ptr))[i] = byte;
         ss_end_access(&access);
@@ -160,7 +176,7 @@ SS_SCRUBBED(int, bytes_ass_subscript, (DataProxyObject *self, PyObject *index, P
 
 static int bytes_contains(PyObject *self, PyObject *what)
 {
-    PyObject *bytes = real_or_same(self), *sub = real_or_same(what);
+    PyObject *bytes = BytesProxy_Real(self), *sub = BytesProxy_Real(what);
     int found = bytes && sub ? PySequence_Contains(bytes, sub) : -1;
     Py_XDECREF(bytes);
     Py_XDECREF(sub);
@@ -185,8 +201,11 @@ static PyObject *bytes_class(PyObject *self, void *closure)
     return Py_NewRef(&PyBytes_Type);
 }
 
+static PyObject *bytes_remainder(PyObject *a, PyObject *b) { return on_real(PyNumber_Remainder, a, b); }
+
 static PyNumberMethods bytes_number = {
     .nb_add = bytes_add,
+    .nb_remainder = bytes_remainder,
     .nb_multiply = bytes_multiply,
 };
 

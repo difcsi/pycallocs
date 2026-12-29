@@ -10,9 +10,10 @@ m = ctypes.PyDLL(os.path.join(os.environ["PYCALLOCS_TEST_LIBS"], "linkpy_structs
 address = capsule(allocs._linkpy, b"allocs._linkpy")
 m.setup(ctypes.c_void_p(address))
 api = ctypes.cast(address, ctypes.POINTER(Proxies)).contents
-for name in ("lend_dict", "lend_long_dict", "lend_all"):
+for name in ("lend_dict", "lend_long_dict", "lend_all", "lend_const"):
     getattr(m, name).restype, getattr(m, name).argtypes = obj, [obj]
 m.add_text.argtypes, m.add_number.argtypes, m.add_object.argtypes = [chars, chars], [chars, long_], [chars, obj]
+m.point_to.argtypes = [ctypes.c_size_t, chars]
 m.set_number.argtypes, m.entry_kind.argtypes, m.entry_kind.restype = [ctypes.c_size_t, long_], [ctypes.c_size_t], long_
 
 def outcome(f, *args):
@@ -42,8 +43,9 @@ check(d["PATH"] == "/hello", type(d["PATH"]) is not str, isinstance(d["PATH"], s
       isinstance(d, allocs.Proxy), d.__class__ is dict)
 m.set_number(1, 6)
 seen = d["n"] == 6 and d.get("n") == 6
-d["new"] = 1; m.set_number(1, 7)
-check(seen, d["n"] == 6 or d["n"] == 5, "new" in d, "new" not in m.lend_dict(call))
+d["new"] = 1; items = d.items(); m.set_number(1, 7); m.point_to(0, b"/other")
+check(seen, d["n"] == 7, ("n", 7) in items, dict(items)["n"] == 7, "'n': 7" in repr(d), d["PATH"] == "/other", "new" in d, "new" not in m.lend_dict(call))
+m.point_to(0, b"/hello")
 m.set_number(1, 5)
 names = list(build())
 check(all(isinstance(n, str) and type(n) is not str for n in names), d[names[0]] == "/hello", names == list(expected))
@@ -54,6 +56,9 @@ refused(lambda: ["unhashable"] in d)
 refused(lambda: hash(d))
 refused(lambda: ",".join(d))
 refused(lambda: d.nope)
+class Index:
+    def __init__(s, n): s.n = n
+    def __index__(s): gc.collect(); return s.n
 refused(lambda: m.lend_long_dict(call))
 m.restart()
 check(len(m.lend_dict(call)) == 0, not m.lend_dict(call), m.lend_dict(call) == {})
@@ -79,6 +84,10 @@ operations = dict(
     or_wrong=lambda d: d | 3, eq=lambda d: d == expected, ne=lambda d: d != expected, eq_other=lambda d: d == {"PATH": 1}, eq_wrong=lambda d: d == 3, less=lambda d: d < {},
     unhashable=lambda d: d.__setitem__([], 1), add_in_loop=iterate_and(lambda d: d.__setitem__(len(d), 1)), delete_in_loop=iterate_and(lambda d: d.popitem()), views=seen_later,
     sorted=lambda d: sorted(d), len=len, get_after_change=lambda d: changed(d, lambda d: d.__setitem__("PATH", None)).get("PATH", 1), match=lambda d: [v for k, v in d.items() if k == "n"],
+    pop_new=lambda d: (d.update(a=1), d.pop("a"), d), replace_then_delete=lambda d: changed(d, lambda d: (d.__setitem__("n", 1), d.__delitem__("n"))), add_twice=lambda d: changed(d, lambda d: (d.update(a=1, b=2), d.__delitem__("a"), d.update(a=3))),
+    popitem_all=lambda d: [d.popitem() for _ in range(6)] + [d], popitem_empty=lambda d: (d.clear(), d.popitem()), clear_and_add=lambda d: changed(d, lambda d: (d.clear(), d.update(PATH=1))), update_wrong=lambda d: d.update(3), update_pairs=lambda d: changed(d, lambda d: d.update([("n", 1), ("q", 2)])),
+    len_after=lambda d: (d.update(a=1, n=2), d.__delitem__("obj"), len(d)), values_in=lambda d: 5 in d.values(), items_and=lambda d: sorted(d.items() & {("n", 5), ("x", 1)}), keys_len=lambda d: len(d.keys()), replace_in_loop=lambda d: [d.__setitem__(k, 1) for k in d] and d,
+    get_args=lambda d: d.get(), pop_args=lambda d: d.pop(), or_self=lambda d: d | d, fromkeys=lambda d: d.fromkeys("ab"), ne_self=lambda d: d != d, bool_after=lambda d: (d.clear(), bool(d)), reversed_after=lambda d: (d.update(a=1), list(reversed(d))),
     chain=lambda d: dict(collections.ChainMap({}, d)), instance=lambda d: isinstance(d, collections.abc.Mapping))
 wrong = 0
 for name, f in operations.items():
@@ -94,8 +103,12 @@ print("== members and lists")
 s = m.lend_all(call)
 check(s.number == 7, s["number"] == 7, s.real == 2.5, s.name == "a name", s["name"] == "a name", isinstance(s.name, str), s.inner.a == -3, s["inner"]["data"] == "inner",
       s.next.number == 8, s.next.next.number == 7, s.next.next.next.next.name == "a name", s.next.lines == [], len(s.next.ints) == 0, s.next.name == "", isinstance(s, allocs.Proxy))
-s.number = 70; s["real"] = 0.5; s.inner.a = 9
+s.number = Index(70); s["real"] = 0.5; s.inner.a = 9
 check(m.number() == 70, s.real == 0.5, s.inner["a"] == 9)
+c = m.lend_const(call)
+check(c.number == 3, c.inner.a == 4)
+refused(lambda: setattr(c, "number", 1))
+refused(lambda: setattr(c.inner, "a", 1))
 m.set_all_number(71)
 check(s.number == 71)
 l, n = s.lines, s.ints

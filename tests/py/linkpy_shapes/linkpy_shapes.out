@@ -1,6 +1,6 @@
 version 1
 == text
-30 checked
+33 checked
 20 checked
 3 checked
 10 checked
@@ -11,6 +11,7 @@ AttributeError: 'str' object has no attribute 'nope'
 IndexError: string index out of range
 TypeError: can only concatenate str (not "int") to str
 ValueError: invalid literal for int() with base 10: '/Hello'
+5 checked
 == lengths
 ValueError: a length of 20 in a block of 10
 ValueError: a length of 5 in a block of 4
@@ -27,7 +28,15 @@ ValueError: byte must be in range(0, 256)
 IndexError: index out of range
 TypeError: the size of C's memory cannot change
 TypeError: the size of C's memory cannot change
+3 checked
+TypeError: C's memory is constant
+TypeError: cannot modify read-only memory
 2 checked
+== views
+45 checked
+14 checked
+6 checked
+4 checked
 == adopted
 2 checked
 2 checked

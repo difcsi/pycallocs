@@ -99,10 +99,12 @@ PyMODINIT_FUNC PyInit_allocs(void)
     if (PyType_Ready(&AddressProxy_Metatype) < 0) return NULL;
     if (PyType_Ready(&TextProxy_Type) < 0) return NULL;
     if (PyType_Ready(&BytesProxy_Type) < 0) return NULL;
+    if (PyType_Ready(&ViewProxy_Type) < 0) return NULL;
     if (PyType_Ready(&LentCall_Type) < 0) return NULL;
     if (PyType_Ready(&MembersProxy_Type) < 0) return NULL;
     if (PyType_Ready(&ListProxy_Type) < 0) return NULL;
     if (PyType_Ready(&DictProxy_Type) < 0) return NULL;
+    if (PyType_Ready(&DictIter_Type) < 0) return NULL;
 
     if (Proxy_InitGCPolicy() < 0) return NULL;
 
@@ -122,6 +124,7 @@ PyMODINIT_FUNC PyInit_allocs(void)
     Py_INCREF(&AddressProxy_Metatype);
     PyModule_AddObject(m, "AddressProxyType", (PyObject *) &AddressProxy_Metatype);
 
+    ViewProxy_Install();
     if (PyModule_Add(m, "_linkpy", Linkpy_NewCapsule()) < 0)
     {
         Py_DECREF(m);

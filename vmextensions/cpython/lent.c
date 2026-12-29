@@ -98,17 +98,21 @@ static PyObject *lent_begin(void)
     return (PyObject *) call;
 }
 
-bool Lent_CanStay(void *data)
+static bool is_static(void *data)
 {
     Dl_info info;
-    return ss_is_handle(data) || dladdr(data, &info)
-        || SS_ALLOCATOR_HAS_LIFETIMES(ss_alloc_get_allocator(data));
+    return !ss_is_handle(data) && dladdr(data, &info);
 }
 
-int Lent_Keep(void **data, size_t size, ProxyObject **holder, bool *copy)
+bool Lent_CanStay(void *data)
 {
-    Dl_info info;
-    if (*holder || !*data || !size || (!ss_is_handle(*data) && dladdr(*data, &info))) return 0;
+    return ss_is_handle(data) || is_static(data) || SS_ALLOCATOR_HAS_LIFETIMES(ss_alloc_get_allocator(data));
+}
+
+// Has memory outlive the call where it is, or else a copy, which data is then
+static int keep(void **data, size_t size, ProxyObject **holder)
+{
+    if (*holder || !*data || !size || is_static(*data)) return 0;
     *holder = Proxy_GetOrCreateBase(*data);
     if (*holder) return 0;
     if (PyErr_Occurred()) return -1;
@@ -119,7 +123,9 @@ int Lent_Keep(void **data, size_t size, ProxyObject **holder, bool *copy)
         PyErr_NoMemory();
         return -1;
     }
-    memcpy(block, *data, size);
+    struct ss_access access;
+    memcpy(block, ss_begin_access(&access, *data), size);
+    ss_end_access(&access);
     *holder = Proxy_GetOrCreateBase(block);
     if (!*holder)
     {
@@ -129,7 +135,6 @@ int Lent_Keep(void **data, size_t size, ProxyObject **holder, bool *copy)
     }
     totally_free(block); // the holder has it
     *data = block;
-    *copy = true;
     return 0;
 }
 
@@ -155,113 +160,109 @@ static PyObject *key_of(PyObject *proxy)
 static int call_find(PyObject *call, void *address, const void *what, size_t len, PyObject **proxy)
 {
     *proxy = NULL;
-    if (!call || ((LentCallObject *) call)->state != SETTLING) return 0;
+    if (((LentCallObject *) call)->state != SETTLING) return 0;
     PyObject *key = seen_key(address, what, len);
     int found = key ? PyDict_GetItemRef(((LentCallObject *) call)->seen, key, proxy) : -1;
     Py_XDECREF(key);
     return found;
 }
 
+// A number is read again whenever it is asked for; anything else a slot has is kept.
+// What cannot be read is marked by the type of calls, which no slot has.
+static int keep_slot(LentProxyObject *self, PyObject *kept, size_t offset, const struct linkpy_slot *slot)
+{
+    PyObject *key = PyLong_FromSize_t(offset);
+    if (!key) return -1;
+    PyObject *value = LentProxy_Read(self, offset, slot);
+    if (!value)
+    {
+        PyErr_Clear();
+        value = Py_NewRef((PyObject *) &LentCall_Type);
+    }
+    int r = PyLong_Check(value) || PyFloat_Check(value) ? 0 : PyDict_SetItem(kept, key, value);
+    Py_DECREF(value);
+    Py_DECREF(key);
+    return r;
+}
+
 static int settle(PyObject *proxy)
 {
-    if (proxy == Py_None) return 0;
     if (is_data(proxy))
     {
         DataProxyObject *data = (DataProxyObject *) proxy;
-        return Lent_Keep(&data->p_base.p_ptr, data->len, &data->holder, &data->copy);
+        return keep(&data->p_base.p_ptr, data->len, &data->holder);
     }
     LentProxyObject *self = (LentProxyObject *) proxy;
-    if (self->kept || self->changed) return 0;
-    if (self->own)
-    {
-        self->changed = true; // it has all items, each settled for itself
-        return 0;
-    }
+    if (self->kept) return 0;
     const bool members = self->shape->kind == LINKPY_MEMBERS;
     const size_t items = members ? 1 : self->len, item_size = members ? self->shape->size : self->shape->item_size;
     PyObject *kept = PyDict_New();
-    for (size_t i = 0; kept && i < items; ++i)
-        for (size_t j = 0; kept && j < self->shape->slot_count; ++j)
-        {
-            const struct linkpy_slot *slot = &self->shape->slots[j];
-            if (!slot->shape) continue;
-            PyObject *offset = PyLong_FromSize_t(i * item_size + slot->offset);
-            PyObject *value = offset ? LentProxy_Read(self, i * item_size + slot->offset, slot) : NULL;
-            if (!value || PyDict_SetItem(kept, offset, value) < 0) Py_CLEAR(kept);
-            Py_XDECREF(value);
-            Py_XDECREF(offset);
-        }
     if (!kept) return -1;
-    self->kept = kept;
-    return Lent_Keep(&self->p_base.p_ptr, items * item_size, &self->holder, &self->copy);
-}
-
-// C's memory is gone, and so is what a proxy that could not be settled had
-static void empty(PyObject *proxy)
-{
-    if (proxy == Py_None) return;
-    if (is_data(proxy))
-    {
-        if (!((DataProxyObject *) proxy)->holder) ((DataProxyObject *) proxy)->len = 0;
-        return;
-    }
-    LentProxyObject *self = (LentProxyObject *) proxy;
-    if (self->holder || self->changed) return;
-    self->len = 0;
-    if (!self->kept) self->kept = PyDict_New();
-    if (self->shape->kind == LINKPY_MEMBERS) self->p_base.p_ptr = NULL;
-}
-
-// Settles all of call->lent, to which each adds what it leads to
-static int settle_all(LentCallObject *call)
-{
     int r = 0;
+    for (size_t i = 0; r == 0 && i < items; ++i)
+    {
+        if (self->deleted && self->deleted[i]) continue;
+        for (size_t j = 0; r == 0 && j < self->shape->slot_count; ++j)
+            if (self->shape->slots[j].shape)
+                r = keep_slot(self, kept, i * item_size + self->shape->slots[j].offset, &self->shape->slots[j]);
+    }
+    self->kept = kept;
+    return r < 0 ? r : keep(&self->p_base.p_ptr, items * item_size, &self->holder);
+}
+
+// Settles all of call->lent, to which each adds what it leads to. One that cannot be
+// settled loses its memory, and says so when it is used.
+static void settle_all(LentCallObject *call)
+{
     call->state = SETTLING;
     call->seen = PyDict_New();
-    if (!call->seen) r = -1;
-    for (Py_ssize_t i = 0; r == 0 && i < PyList_GET_SIZE(call->lent); ++i)
+    for (Py_ssize_t i = 0; call->seen && i < PyList_GET_SIZE(call->lent); ++i)
     {
         PyObject *proxy = PyList_GET_ITEM(call->lent, i);
         if (proxy == Py_None) continue;
         PyObject *key = key_of(proxy);
-        if (!key || PyDict_SetItem(call->seen, key, proxy) < 0) r = -1;
+        if (!key || PyDict_SetItem(call->seen, key, proxy) < 0) PyErr_Clear(); // it is then kept twice
         Py_XDECREF(key);
     }
-    for (Py_ssize_t i = 0; r == 0 && i < PyList_GET_SIZE(call->lent); ++i)
-        r = settle(PyList_GET_ITEM(call->lent, i));
-    if (r < 0)
-        for (Py_ssize_t i = 0; i < PyList_GET_SIZE(call->lent); ++i) empty(PyList_GET_ITEM(call->lent, i));
+    for (Py_ssize_t i = 0; i < PyList_GET_SIZE(call->lent); ++i)
+    {
+        PyObject *proxy = Py_NewRef(PyList_GET_ITEM(call->lent, i));
+        if (proxy != Py_None && (!call->seen || settle(proxy) < 0))
+        {
+            PyErr_FormatUnraisable("Exception ignored while keeping memory that C lent to %T", proxy);
+            ((ProxyObject *) proxy)->p_ptr = NULL;
+        }
+        Py_DECREF(proxy);
+    }
     call->state = RETURNED;
     Py_CLEAR(call->seen);
     Py_CLEAR(call->lent);
-    return r;
 }
 
-static int lent_end(PyObject *obj)
+static void lent_end(PyObject *obj)
 {
     LentCallObject *call = (LentCallObject *) obj;
-    if (call->state != LENDING) return 0;
+    if (call->state != LENDING) return;
+    PyObject *pending = PyErr_GetRaisedException();
     bool kept = false;
     // In the order they were made: what only a dropped one had is then dropped as well
     for (Py_ssize_t i = 0; call->lent && i < PyList_GET_SIZE(call->lent); ++i)
     {
-        PyObject *proxy = PyList_GET_ITEM(call->lent, i);
-        if (Py_REFCNT(proxy) == 1) PyList_SetItem(call->lent, i, Py_NewRef(Py_None));
+        if (Py_REFCNT(PyList_GET_ITEM(call->lent, i)) == 1) PyList_SetItem(call->lent, i, Py_NewRef(Py_None));
         else kept = true;
     }
-    if (kept) return settle_all(call);
+    if (kept) settle_all(call);
     Py_CLEAR(call->lent);
     call->state = RETURNED;
-    return 0;
+    if (pending) PyErr_SetRaisedException(pending);
 }
 
 // Has the call know of a new proxy. Steals it, and returns it, or NULL.
 static PyObject *call_add(PyObject *obj, PyObject *proxy)
 {
     LentCallObject *call = (LentCallObject *) obj;
-    if (!proxy || !call) return proxy;
-    if (!call->lent && !(call->lent = PyList_New(0))) goto fail;
-    if (PyList_Append(call->lent, proxy) < 0) goto fail;
+    if (!proxy) return NULL;
+    if ((!call->lent && !(call->lent = PyList_New(0))) || PyList_Append(call->lent, proxy) < 0) goto fail;
     if (call->state == SETTLING)
     {
         PyObject *key = key_of(proxy);
@@ -269,23 +270,23 @@ static PyObject *call_add(PyObject *obj, PyObject *proxy)
         Py_XDECREF(key);
         if (r < 0) goto fail;
     }
-    if (call->state == RETURNED && settle_all(call) < 0) goto fail;
+    else if (call->state == RETURNED) settle_all(call);
     return proxy;
 fail:
     Py_DECREF(proxy);
     return NULL;
 }
 
-SS_SCRUBBED(PyObject *, lent_data, (void *data, size_t len, enum linkpy_kind kind, PyObject *call), (data, len, kind, call))
+SS_SCRUBBED(PyObject *, lent_data, (void *data, size_t len, enum linkpy_kind kind, int flags, PyObject *call), (data, len, kind, flags, call))
 {
     PyTypeObject *type = kind == LINKPY_TEXT ? &TextProxy_Type : &BytesProxy_Type;
     PyObject *proxy;
     if (DataProxy_Check(data, len, 1) < 0 || call_find(call, data, type, len, &proxy) < 0) return NULL;
-    return proxy ? proxy : call_add(call, DataProxy_New(type, data, len));
+    return proxy ? proxy : call_add(call, DataProxy_New(type, data, len, kind == LINKPY_TEXT || flags & LINKPY_READONLY));
 }
 
 static PyObject *new_lent(PyTypeObject *type, void *data, size_t len, const struct linkpy_shape *shape,
-    const struct uniqtype *uniqtype, PyObject *call)
+    const struct uniqtype *uniqtype, bool readonly, PyObject *call)
 {
     PyObject *proxy;
     if (call_find(call, data, shape, len, &proxy) < 0) return NULL;
@@ -296,10 +297,12 @@ static PyObject *new_lent(PyTypeObject *type, void *data, size_t len, const stru
     self->len = len;
     self->shape = shape;
     self->type = uniqtype;
-    self->call = Py_XNewRef(call);
+    self->call = Py_NewRef(call);
+    self->readonly = readonly;
     self->own = self->kept = NULL;
     self->holder = NULL;
-    self->changed = self->copy = false;
+    self->deleted = NULL;
+    self->changes = 0;
     PyObject_GC_Track(self);
     return call_add(call, (PyObject *) self);
 }
@@ -324,13 +327,13 @@ static const struct uniqtype *type_at(const struct uniqtype *type, size_t offset
     return offset == 0 ? type : NULL;
 }
 
-SS_SCRUBBED(PyObject *, lent_struct, (void *address, const struct linkpy_shape *shape, PyObject *call), (address, shape, call))
+SS_SCRUBBED(PyObject *, lent_struct, (void *address, const struct linkpy_shape *shape, int flags, PyObject *call), (address, shape, flags, call))
 {
     const struct uniqtype *type = NULL;
     if (shape->type && !(type = shape_type(shape))) return NULL;
     if (shape->kind == LINKPY_VALUE) return shape->value(address, call);
     if (shape->kind == LINKPY_MEMBERS)
-        return new_lent(&MembersProxy_Type, address, 0, shape, type, call);
+        return new_lent(&MembersProxy_Type, address, 0, shape, type, flags & LINKPY_READONLY, call);
 
     struct ss_access access;
     char *raw = ss_begin_access(&access, address);
@@ -339,7 +342,8 @@ SS_SCRUBBED(PyObject *, lent_struct, (void *address, const struct linkpy_shape *
     memcpy(&data, raw + shape->data, sizeof data);
     memcpy(&len, raw + shape->len, sizeof len);
     ss_end_access(&access);
-    if (shape->kind == LINKPY_TEXT || shape->kind == LINKPY_BYTES) return lent_data(data, len, shape->kind, call);
+    if (shape->kind == LINKPY_TEXT || shape->kind == LINKPY_BYTES)
+        return lent_data(data, len, shape->kind, shape->flags, call);
 
     const struct uniqtype *items = type_at(type, shape->data);
     items = items ? UNIQTYPE_POINTEE_TYPE(items) : NULL;
@@ -349,7 +353,8 @@ SS_SCRUBBED(PyObject *, lent_struct, (void *address, const struct linkpy_shape *
         return NULL;
     }
     if (DataProxy_Check(data, len, shape->item_size) < 0) return NULL;
-    return new_lent(shape->kind == LINKPY_DICT ? &DictProxy_Type : &ListProxy_Type, data, len, shape, items, call);
+    return new_lent(shape->kind == LINKPY_DICT ? &DictProxy_Type : &ListProxy_Type, data, len, shape, items,
+        shape->flags & LINKPY_READONLY, call);
 }
 
 int LentProxy_Traverse(LentProxyObject *self, visitproc visit, void *arg)
@@ -379,6 +384,7 @@ void LentProxy_Dealloc(LentProxyObject *self)
     Py_TRASHCAN_BEGIN(self, LentProxy_Dealloc)
     LentProxy_Clear(self);
     Py_CLEAR(self->holder);
+    PyMem_Free(self->deleted);
     Py_TYPE(self)->tp_free((PyObject *) self);
     Py_TRASHCAN_END
 }
@@ -393,26 +399,41 @@ static ForeignTypeObject *number_type(LentProxyObject *self, size_t offset)
     return ftype;
 }
 
-SS_SCRUBBED(PyObject *, lent_read, (LentProxyObject *self, size_t offset, const struct linkpy_slot *slot, PyObject *call), (self, offset, slot, call))
+static bool is_gone(LentProxyObject *self)
+{
+    if (self->p_base.p_ptr) return false;
+    PyErr_SetString(PyExc_ReferenceError, "C's memory is gone");
+    return true;
+}
+
+PyObject *LentProxy_Kept(LentProxyObject *self, size_t offset)
+{
+    PyObject *key = PyLong_FromSize_t(offset);
+    PyObject *value = key ? PyDict_GetItemWithError(self->kept, key) : NULL;
+    Py_XDECREF(key);
+    if (value != (PyObject *) &LentCall_Type) return value;
+    PyErr_SetString(PyExc_ReferenceError, "C's memory is gone");
+    return NULL;
+}
+
+SS_SCRUBBED(PyObject *, lent_read, (LentProxyObject *self, size_t offset, const struct linkpy_slot *slot), (self, offset, slot))
 {
     if (slot->shape && self->kept)
     {
-        PyObject *key = PyLong_FromSize_t(offset), *value = NULL;
-        if (key && PyDict_GetItemRef(self->kept, key, &value) == 0)
-            PyErr_SetString(PyExc_ReferenceError, "C's memory is gone");
-        Py_XDECREF(key);
-        return value;
+        PyObject *value = LentProxy_Kept(self, offset);
+        if (value || PyErr_Occurred()) return Py_XNewRef(value);
     }
-    char *address = (char *) self->p_base.p_ptr + offset;
-    if (!self->p_base.p_ptr)
-    {
-        PyErr_SetString(PyExc_ReferenceError, "C's memory is gone");
-        return NULL;
-    }
-    if (slot->shape && !slot->pointer) return lent_struct(address, slot->shape, call);
-
     ForeignTypeObject *ftype = NULL;
     if (!slot->shape && !(ftype = number_type(self, offset))) return NULL;
+    if (is_gone(self))
+    {
+        Py_XDECREF(ftype);
+        return NULL;
+    }
+    char *address = (char *) self->p_base.p_ptr + offset;
+    if (slot->shape && !(slot->flags & LINKPY_POINTER))
+        return lent_struct(address, slot->shape, self->readonly ? LINKPY_READONLY : 0, self->call);
+
     struct ss_access access;
     void *raw = ss_begin_access(&access, address);
     void *pointer = NULL;
@@ -422,33 +443,37 @@ SS_SCRUBBED(PyObject *, lent_read, (LentProxyObject *self, size_t offset, const 
     ss_end_access(&access);
     Py_XDECREF(ftype);
     if (!slot->shape) return number;
-    return pointer ? lent_struct(pointer, slot->shape, call) : Py_NewRef(Py_None);
+    return pointer ? lent_struct(pointer, slot->shape, slot->flags & LINKPY_READONLY, self->call) : Py_NewRef(Py_None);
 }
 
 PyObject *LentProxy_Read(LentProxyObject *self, size_t offset, const struct linkpy_slot *slot)
 {
-    return lent_read(self, offset, slot, self->call);
-}
-
-PyObject *LentProxy_Peek(LentProxyObject *self, size_t offset, const struct linkpy_slot *slot)
-{
-    return lent_read(self, offset, slot, NULL);
+    return lent_read(self, offset, slot);
 }
 
 SS_SCRUBBED(int, lent_write, (LentProxyObject *self, size_t offset, const struct linkpy_slot *slot, PyObject *value), (self, offset, slot, value))
 {
-    if (slot->shape)
+    if (slot->shape || self->readonly)
     {
-        PyErr_SetString(PyExc_TypeError, "only numbers in C's memory can be assigned");
+        PyErr_SetString(PyExc_TypeError, slot->shape ? "only numbers in C's memory can be assigned" : "C's memory is constant");
         return -1;
     }
     ForeignTypeObject *ftype = number_type(self, offset);
     if (!ftype) return -1;
-    struct ss_access access;
-    int r = ftype->ft_storeinto(value, ss_begin_access(&access, (char *) self->p_base.p_ptr + offset), ftype);
-    ss_end_access(&access);
+    // The conversion may run Python code, in which the call can end: it comes first
+    _Alignas(16) char number[32];
+    const size_t size = UNIQTYPE_SIZE_IN_BYTES(ftype->ft_type);
+    int r = size <= sizeof number ? ftype->ft_storeinto(value, number, ftype) : -1;
     Py_DECREF(ftype);
-    return r;
+    if (r < 0 || is_gone(self))
+    {
+        if (!PyErr_Occurred()) PyErr_SetString(PyExc_TypeError, "no number");
+        return -1;
+    }
+    struct ss_access access;
+    memcpy(ss_begin_access(&access, (char *) self->p_base.p_ptr + offset), number, size);
+    ss_end_access(&access);
+    return 0;
 }
 
 int LentProxy_Write(LentProxyObject *self, size_t offset, const struct linkpy_slot *slot, PyObject *value)
@@ -478,7 +503,7 @@ SS_SCRUBBED(PyObject *, lent_adopt, (void *block, ptrdiff_t len), (block, len))
         // The block is Python's now. Alaska counts what C still has of an object
         // with a handle, so its own hold stays, and frees it after both.
         if (!ss_is_handle(block)) totally_free(raw);
-        obj = (DataProxyObject *) DataProxy_New(&BytesProxy_Type, block, len < 0 ? size : (size_t) len);
+        obj = (DataProxyObject *) DataProxy_New(&BytesProxy_Type, block, len < 0 ? size : (size_t) len, false);
         if (obj) obj->holder = (ProxyObject *) Py_NewRef(holder);
     }
     Py_XDECREF(holder);

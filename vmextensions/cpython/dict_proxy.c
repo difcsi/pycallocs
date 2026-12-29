@@ -1,83 +1,241 @@
 #include "lent.h"
 
-// A lent dict: an array of keys and values in C, where lookups go. When Python goes
-// over the dict it gets a real one, of proxies, whose rules are then those of dict.
-// Changes are made there, never in the array, and lookups go there after the first.
+// A dict that C lends: an array of keys and values, which is read at each access and
+// never changed. The proxy has what Python added or replaced, and marks the items that
+// Python deleted. The order is that of a dict: C's keys, each where it first comes,
+// with the last value it has; then what Python added.
+
+#define NOT_FOUND ((size_t) -1)
+
+static size_t slot_offset(LentProxyObject *self, size_t i, int which)
+{
+    return i * self->shape->item_size + self->shape->slots[which].offset;
+}
 
 static PyObject *read_item(LentProxyObject *self, size_t i, int which)
 {
-    const struct linkpy_slot *slot = &self->shape->slots[which];
-    return LentProxy_Read(self, i * self->shape->item_size + slot->offset, slot);
+    return LentProxy_Read(self, slot_offset(self, i, which), &self->shape->slots[which]);
 }
 
-// Borrowed
-static PyObject *own_dict(LentProxyObject *self)
-{
-    if (self->own) return self->own;
-    PyObject *own = PyDict_New();
-    for (size_t i = 0; own && i < self->len; ++i)
-    {
-        PyObject *key = read_item(self, i, 0);
-        PyObject *value = key ? read_item(self, i, 1) : NULL;
-        if (!value || PyDict_SetItem(own, key, value) < 0) Py_CLEAR(own);
-        Py_XDECREF(key);
-        Py_XDECREF(value);
-    }
-    if (self->own) Py_XSETREF(own, NULL); // made meanwhile, by a key's or value's own code
-    else self->own = own;
-    return self->own;
-}
-
-// The last item with this text as its key, or the number of items
-static size_t find_text(LentProxyObject *self, PyObject *key)
+// Whether keys are texts that lie in the items, which can be compared in place
+static bool has_text_keys(LentProxyObject *self)
 {
     const struct linkpy_slot *slot = &self->shape->slots[0];
-    size_t i = self->len, len;
-    while (i-- > 0)
+    return slot->shape && slot->shape->kind == LINKPY_TEXT && !(slot->flags & LINKPY_POINTER);
+}
+
+// Whether item i has the key, a str or a text proxy. A text that is gone is no key's.
+static bool is_text_key(LentProxyObject *self, size_t i, PyObject *key)
+{
+    void *data = NULL;
+    size_t len = 0;
+    if (self->kept)
     {
-        char *address = (char *) self->p_base.p_ptr + i * self->shape->item_size + slot->offset;
+        DataProxyObject *text = (DataProxyObject *) LentProxy_Kept(self, slot_offset(self, i, 0));
+        if (!text) PyErr_Clear();
+        if (!text || (!text->p_base.p_ptr && text->len)) return false;
+        data = text->p_base.p_ptr;
+        len = text->len;
+    }
+    else
+    {
+        const struct linkpy_shape *shape = self->shape->slots[0].shape;
         struct ss_access access;
-        char *raw = ss_begin_access(&access, address);
-        void *data;
-        memcpy(&data, raw + slot->shape->data, sizeof data);
-        memcpy(&len, raw + slot->shape->len, sizeof len);
+        char *raw = ss_begin_access(&access, (char *) self->p_base.p_ptr + slot_offset(self, i, 0));
+        memcpy(&data, raw + shape->data, sizeof data);
+        memcpy(&len, raw + shape->len, sizeof len);
         ss_end_access(&access);
-        if (Text_Equal(data, len, key)) return i;
     }
-    return self->len;
+    return Text_Equal(data, len, key);
 }
 
-// The last item with this key. 1, 0, or -1 with an exception.
-static int find(LentProxyObject *self, PyObject *key, size_t *found)
+// Has dict itself say what is wrong with a key
+static int check_hashable(PyObject *key)
 {
-    const bool text = PyUnicode_Check(key) || Py_IS_TYPE(key, &TextProxy_Type);
-    if (!text && PyObject_Hash(key) == -1) return -1;
-    const struct linkpy_slot *slot = &self->shape->slots[0];
-    if (slot->shape && slot->shape->kind == LINKPY_TEXT && !slot->pointer && !self->kept)
+    if (PyObject_Hash(key) != -1) return 0;
+    PyErr_Clear();
+    PyObject *empty = PyDict_New();
+    int r = empty ? PyDict_Contains(empty, key) : -1;
+    Py_XDECREF(empty);
+    return r;
+}
+
+// The last of the items before end that has the key and is not deleted: 1, 0, or -1
+// with an exception
+static int find_before(LentProxyObject *self, size_t end, PyObject *key, size_t *found)
+{
+    *found = NOT_FOUND;
+    const bool text = PyUnicode_CheckExact(key) || Py_IS_TYPE(key, &TextProxy_Type);
+    if (!text && check_hashable(key) < 0) return -1;
+    const bool in_place = text && has_text_keys(self);
+    for (size_t i = end; i-- > 0; )
     {
-        *found = text ? find_text(self, key) : self->len;
-        return *found < self->len;
-    }
-    for (size_t i = self->len; i-- > 0; )
-    {
-        PyObject *other = LentProxy_Peek(self, i * self->shape->item_size + slot->offset, slot);
-        int same = other ? PyObject_RichCompareBool(other, key, Py_EQ) : -1;
-        Py_XDECREF(other);
-        *found = i;
-        if (same) return same;
+        if (self->deleted && self->deleted[i]) continue;
+        int same;
+        if (in_place) same = is_text_key(self, i, key);
+        else
+        {
+            PyObject *other = read_item(self, i, 0);
+            same = other ? PyObject_RichCompareBool(other, key, Py_EQ) : -1;
+            Py_XDECREF(other);
+        }
+        if (same < 0) return -1;
+        if (same)
+        {
+            *found = i;
+            return 1;
+        }
     }
     return 0;
+}
+
+static int find(LentProxyObject *self, PyObject *key, size_t *found)
+{
+    return find_before(self, self->len, key, found);
 }
 
 // A new reference in value if there is one; else as find
 static int get(LentProxyObject *self, PyObject *key, PyObject **value)
 {
     *value = NULL;
-    if (self->changed) return PyDict_GetItemRef(self->own, key, value);
+    int r = self->own ? PyDict_GetItemRef(self->own, key, value) : 0;
+    if (r) return r;
     size_t i;
-    int found = find(self, key, &i);
-    if (found == 1 && !(*value = read_item(self, i, 1))) return -1;
-    return found;
+    r = find(self, key, &i);
+    if (r == 1 && !(*value = read_item(self, i, 1))) return -1;
+    return r;
+}
+
+static int contains(LentProxyObject *self, PyObject *key)
+{
+    size_t i;
+    int r = self->own ? PyDict_Contains(self->own, key) : 0;
+    return r ? r : find(self, key, &i);
+}
+
+// The key of item i, if it is not deleted and the first with that key: 1, 0, or -1
+static int first_key(LentProxyObject *self, size_t i, PyObject **key)
+{
+    *key = NULL;
+    if (self->deleted && self->deleted[i]) return 0;
+    if (!(*key = read_item(self, i, 0))) return -1;
+    size_t before;
+    int r = find_before(self, i, *key, &before);
+    if (r) Py_CLEAR(*key);
+    return r < 0 ? -1 : !r;
+}
+
+// Keys in order. Of C's items i is the next; of Python's entries pos, as in PyDict_Next.
+struct place { size_t i; Py_ssize_t pos; };
+
+// A new reference to the next key and, if value is not NULL, its value: 1, 0, or -1
+static int next(LentProxyObject *self, struct place *place, PyObject **key, PyObject **value)
+{
+    while (place->i < self->len)
+    {
+        int r = first_key(self, place->i++, key);
+        if (r < 0) return -1;
+        if (!r) continue;
+        if (!value) return 1;
+        r = get(self, *key, value);
+        if (r != 1) Py_CLEAR(*key);
+        return r == 1 ? 1 : r < 0 ? -1 : next(self, place, key, value);
+    }
+    PyObject *own_key, *own_value;
+    while (self->own && PyDict_Next(self->own, &place->pos, &own_key, &own_value))
+    {
+        size_t i;
+        Py_INCREF(own_key);
+        Py_INCREF(own_value);
+        int r = find(self, own_key, &i);
+        if (r == 0)
+        {
+            *key = own_key;
+            if (value) *value = own_value;
+            else Py_DECREF(own_value);
+            return 1;
+        }
+        Py_DECREF(own_key);
+        Py_DECREF(own_value);
+        if (r < 0) return -1;
+    }
+    return 0;
+}
+
+static Py_ssize_t dict_length(LentProxyObject *self)
+{
+    struct place place = { 0, 0 };
+    PyObject *key;
+    Py_ssize_t n = 0;
+    int r;
+    while ((r = next(self, &place, &key, NULL)) == 1)
+    {
+        Py_DECREF(key);
+        ++n;
+    }
+    return r < 0 ? -1 : n;
+}
+
+static int dict_bool(LentProxyObject *self)
+{
+    if (self->own && PyDict_GET_SIZE(self->own)) return 1;
+    for (size_t i = 0; i < self->len; ++i)
+        if (!self->deleted || !self->deleted[i]) return 1;
+    return 0;
+}
+
+// A new real dict with all entries, for an application that asks for one
+static PyObject *dict_copy(LentProxyObject *self, PyObject *noargs)
+{
+    struct place place = { 0, 0 };
+    PyObject *copy = PyDict_New(), *key, *value;
+    int r = copy ? 1 : -1;
+    while (r == 1 && (r = next(self, &place, &key, &value)) == 1)
+    {
+        if (PyDict_SetItem(copy, key, value) < 0) r = -1;
+        Py_DECREF(key);
+        Py_DECREF(value);
+    }
+    if (r < 0) Py_CLEAR(copy);
+    return copy;
+}
+
+static int set(LentProxyObject *self, PyObject *key, PyObject *value)
+{
+    int known = contains(self, key);
+    if (known < 0 || (!self->own && !(self->own = PyDict_New()))) return -1;
+    if (PyDict_SetItem(self->own, key, value) < 0) return -1;
+    if (!known) ++self->changes;
+    return 0;
+}
+
+// 1, or 0 if there is no such key, or -1
+static int delete(LentProxyObject *self, PyObject *key)
+{
+    int known = self->own ? PyDict_Pop(self->own, key, NULL) : 0;
+    if (known < 0) return -1;
+    size_t i;
+    int r;
+    while ((r = find(self, key, &i)) == 1)
+    {
+        if (!self->deleted && !(self->deleted = PyMem_Calloc(self->len, 1)))
+        {
+            PyErr_NoMemory();
+            return -1;
+        }
+        self->deleted[i] = 1;
+        known = 1;
+    }
+    if (known) ++self->changes;
+    return r < 0 ? -1 : known;
+}
+
+static int dict_ass_subscript(LentProxyObject *self, PyObject *key, PyObject *value)
+{
+    if (value) return set(self, key, value);
+    int r = delete(self, key);
+    if (r == 0) PyErr_SetObject(PyExc_KeyError, key);
+    return r == 1 ? 0 : -1;
 }
 
 static PyObject *dict_subscript(LentProxyObject *self, PyObject *key)
@@ -87,110 +245,254 @@ static PyObject *dict_subscript(LentProxyObject *self, PyObject *key)
     return value;
 }
 
+static bool one_or_two(const char *name, Py_ssize_t nargs)
+{
+    if (nargs == 1 || nargs == 2) return true;
+    PyErr_Format(PyExc_TypeError, nargs < 1 ? "%s expected at least 1 argument, got %zd"
+        : "%s expected at most 2 arguments, got %zd", name, nargs);
+    return false;
+}
+
 static PyObject *dict_get(LentProxyObject *self, PyObject *const *args, Py_ssize_t nargs)
 {
     PyObject *value;
-    if (nargs < 1 || nargs > 2)
-    {
-        PyErr_Format(PyExc_TypeError, "get expected 1 or 2 arguments, got %zd", nargs);
-        return NULL;
-    }
+    if (!one_or_two("get", nargs)) return NULL;
     if (get(self, args[0], &value) == 0) return Py_NewRef(nargs > 1 ? args[1] : Py_None);
     return value;
 }
 
-static int dict_contains(LentProxyObject *self, PyObject *key)
+static PyObject *dict_setdefault(LentProxyObject *self, PyObject *const *args, Py_ssize_t nargs)
 {
-    size_t i;
-    return self->changed ? PyDict_Contains(self->own, key) : find(self, key, &i);
+    PyObject *value;
+    if (!one_or_two("setdefault", nargs)) return NULL;
+    if (get(self, args[0], &value) != 0) return value;
+    value = nargs > 1 ? args[1] : Py_None;
+    return set(self, args[0], value) < 0 ? NULL : Py_NewRef(value);
 }
 
-static int dict_ass_subscript(LentProxyObject *self, PyObject *key, PyObject *value)
+static PyObject *dict_pop(LentProxyObject *self, PyObject *const *args, Py_ssize_t nargs)
 {
-    PyObject *own = own_dict(self);
-    if (!own) return -1;
-    self->changed = true;
-    return value ? PyDict_SetItem(own, key, value) : PyDict_DelItem(own, key);
+    PyObject *value;
+    if (!one_or_two("pop", nargs)) return NULL;
+    int r = get(self, args[0], &value);
+    if (r == 1 && delete(self, args[0]) < 0) Py_CLEAR(value);
+    if (r != 0) return value;
+    if (nargs > 1) return Py_NewRef(args[1]);
+    PyErr_SetObject(PyExc_KeyError, args[0]);
+    return NULL;
 }
 
-static Py_ssize_t dict_length(LentProxyObject *self)
+static PyObject *dict_popitem(LentProxyObject *self, PyObject *noargs)
 {
-    PyObject *own = own_dict(self);
-    return own ? PyDict_Size(own) : -1;
+    struct place place = { 0, 0 };
+    PyObject *key = NULL, *last = NULL, *value;
+    int r;
+    while ((r = next(self, &place, &key, NULL)) == 1) Py_XSETREF(last, key);
+    if (r == 0 && !last) PyErr_SetString(PyExc_KeyError, "popitem(): dictionary is empty");
+    PyObject *item = NULL;
+    if (r == 0 && last && get(self, last, &value) == 1)
+    {
+        item = PyTuple_Pack(2, last, value);
+        Py_DECREF(value);
+        if (item && delete(self, last) < 0) Py_CLEAR(item);
+    }
+    Py_XDECREF(last);
+    return item;
 }
 
-static int dict_bool(LentProxyObject *self)
+static PyObject *dict_clear_all(LentProxyObject *self, PyObject *noargs)
 {
-    return self->changed ? PyDict_Size(self->own) != 0 : self->len != 0;
+    if (!self->deleted && self->len && !(self->deleted = PyMem_Calloc(self->len, 1))) return PyErr_NoMemory();
+    if (self->len) memset(self->deleted, 1, self->len);
+    ++self->changes;
+    Py_CLEAR(self->own);
+    Py_RETURN_NONE;
 }
 
-static PyObject *dict_iter(LentProxyObject *self)
+// Of what is given a real dict is made, so that it may be all that dict.update takes
+static PyObject *dict_update(LentProxyObject *self, PyObject *args, PyObject *kwargs)
 {
-    PyObject *own = own_dict(self);
-    return own ? PyObject_GetIter(own) : NULL;
+    PyObject *given = PyDict_New(), *method = given ? PyObject_GetAttrString(given, "update") : NULL;
+    PyObject *done = method ? PyObject_Call(method, args, kwargs) : NULL, *key, *value;
+    Py_ssize_t pos = 0;
+    int r = done ? 0 : -1;
+    while (r == 0 && PyDict_Next(given, &pos, &key, &value)) r = set(self, key, value);
+    Py_XDECREF(done);
+    Py_XDECREF(method);
+    Py_XDECREF(given);
+    if (r < 0) return NULL;
+    Py_RETURN_NONE;
 }
+
+static PyObject *dict_fromkeys(PyObject *self, PyObject *args)
+{
+    PyObject *method = PyObject_GetAttrString((PyObject *) &PyDict_Type, "fromkeys");
+    PyObject *made = method ? PyObject_Call(method, args, NULL) : NULL;
+    Py_XDECREF(method);
+    return made;
+}
+
+// Views on the proxy itself
+static PyObject *view(PyObject *self, const char *name)
+{
+    PyObject *abc = PyImport_ImportModule("collections.abc");
+    PyObject *type = abc ? PyObject_GetAttrString(abc, name) : NULL;
+    PyObject *made = type ? PyObject_CallOneArg(type, self) : NULL;
+    Py_XDECREF(type);
+    Py_XDECREF(abc);
+    return made;
+}
+
+static PyObject *dict_keys(PyObject *self, PyObject *noargs) { return view(self, "KeysView"); }
+static PyObject *dict_values(PyObject *self, PyObject *noargs) { return view(self, "ValuesView"); }
+static PyObject *dict_items(PyObject *self, PyObject *noargs) { return view(self, "ItemsView"); }
 
 static PyObject *dict_repr(LentProxyObject *self)
 {
-    PyObject *own = own_dict(self);
-    return own ? PyObject_Repr(own) : NULL;
+    int entered = Py_ReprEnter((PyObject *) self);
+    if (entered) return entered < 0 ? NULL : PyUnicode_FromString("{...}");
+    struct place place = { 0, 0 };
+    PyObject *text = PyUnicode_FromString("{"), *key, *value;
+    int r = text ? 1 : -1;
+    for (bool first = true; r == 1 && (r = next(self, &place, &key, &value)) == 1; first = false)
+    {
+        PyObject *longer = PyUnicode_FromFormat(first ? "%U%R: %R" : "%U, %R: %R", text, key, value);
+        Py_SETREF(text, longer);
+        if (!longer) r = -1;
+        Py_DECREF(key);
+        Py_DECREF(value);
+    }
+    if (r == 0) Py_SETREF(text, PyUnicode_FromFormat("%U}", text));
+    else Py_CLEAR(text);
+    Py_ReprLeave((PyObject *) self);
+    return text;
 }
 
-// Methods that are not here are those of the real dict, and may change it, as may
-// what they return
-static PyObject *dict_getattr(LentProxyObject *self, PyObject *name)
+static bool is_dict(PyObject *obj)
 {
-    PyObject *attr = PyObject_GenericGetAttr((PyObject *) self, name);
-    if (attr || !PyErr_ExceptionMatches(PyExc_AttributeError)
-            || (PyUnicode_GET_LENGTH(name) > 1 && PyUnicode_READ_CHAR(name, 0) == '_'))
-        return attr;
-    PyErr_Clear();
-    PyObject *own = own_dict(self);
-    PyObject *method = own ? PyObject_GetAttr(own, name) : NULL;
-    if (method) self->changed = true;
-    return method;
-}
-
-// Borrowed: obj, or the real dict of a dict proxy
-static PyObject *real(PyObject *obj)
-{
-    return Py_IS_TYPE(obj, &DictProxy_Type) ? own_dict((LentProxyObject *) obj) : obj;
+    return PyDict_Check(obj) || Py_IS_TYPE(obj, &DictProxy_Type);
 }
 
 static PyObject *dict_compare(PyObject *self, PyObject *other, int op)
 {
-    if (!PyDict_Check(other) && !Py_IS_TYPE(other, &DictProxy_Type)) Py_RETURN_NOTIMPLEMENTED;
-    PyObject *a = real(self), *b = real(other);
-    return a && b ? PyObject_RichCompare(a, b, op) : NULL;
+    if (!is_dict(other) || (op != Py_EQ && op != Py_NE)) Py_RETURN_NOTIMPLEMENTED;
+    Py_ssize_t a = dict_length((LentProxyObject *) self), b = a < 0 ? -1 : PyObject_Size(other);
+    if (b < 0) return NULL;
+    struct place place = { 0, 0 };
+    PyObject *key, *value, *theirs;
+    int same = a == b, r;
+    while (same == 1 && (r = next((LentProxyObject *) self, &place, &key, &value)) != 0)
+    {
+        if (r < 0) return NULL;
+        same = PyDict_Check(other) ? PyDict_GetItemRef(other, key, &theirs) : get((LentProxyObject *) other, key, &theirs);
+        if (same == 1)
+        {
+            same = PyObject_RichCompareBool(value, theirs, Py_EQ);
+            Py_DECREF(theirs);
+        }
+        Py_DECREF(key);
+        Py_DECREF(value);
+    }
+    return same < 0 ? NULL : PyBool_FromLong(same == (op == Py_EQ));
 }
 
+// Gives a real dict, as dict's own does
 static PyObject *dict_or(PyObject *a, PyObject *b)
 {
-    a = real(a);
-    b = real(b);
-    return a && b ? PyNumber_Or(a, b) : NULL;
+    if (!is_dict(a) || !is_dict(b)) Py_RETURN_NOTIMPLEMENTED;
+    a = PyDict_Check(a) ? Py_NewRef(a) : dict_copy((LentProxyObject *) a, NULL);
+    b = PyDict_Check(b) ? Py_NewRef(b) : dict_copy((LentProxyObject *) b, NULL);
+    PyObject *result = a && b ? PyNumber_Or(a, b) : NULL;
+    Py_XDECREF(a);
+    Py_XDECREF(b);
+    return result;
 }
 
 static PyObject *dict_inplace_or(PyObject *self, PyObject *other)
 {
-    PyObject *own = real(self), *b = real(other);
-    if (own) ((LentProxyObject *) self)->changed = true;
-    PyObject *result = own && b ? PyNumber_InPlaceOr(own, b) : NULL;
-    if (!result) return NULL;
-    Py_DECREF(result);
+    PyObject *args = PyTuple_Pack(1, other);
+    PyObject *done = args ? dict_update((LentProxyObject *) self, args, NULL) : NULL;
+    Py_XDECREF(args);
+    if (!done) return NULL;
+    Py_DECREF(done);
     return Py_NewRef(self);
 }
 
+typedef struct {
+    PyObject_HEAD
+    LentProxyObject *dict; // NULL at the end
+    struct place place;
+    size_t changes; // of the dict when this was made; it stays wrong once it was
+} DictIterObject;
+
+static PyObject *dict_iter(LentProxyObject *self)
+{
+    DictIterObject *iter = PyObject_GC_New(DictIterObject, &DictIter_Type);
+    if (!iter) return NULL;
+    iter->dict = (LentProxyObject *) Py_NewRef(self);
+    iter->place = (struct place) { 0, 0 };
+    iter->changes = self->changes;
+    PyObject_GC_Track(iter);
+    return (PyObject *) iter;
+}
+
+static PyObject *iter_next(DictIterObject *self)
+{
+    PyObject *key = NULL;
+    if (!self->dict) return NULL;
+    if (self->changes != self->dict->changes)
+    {
+        self->changes = (size_t) -1;
+        PyErr_SetString(PyExc_RuntimeError, "dictionary changed size during iteration");
+        return NULL;
+    }
+    if (next(self->dict, &self->place, &key, NULL) == 0) Py_CLEAR(self->dict);
+    return key;
+}
+
+static int iter_traverse(DictIterObject *self, visitproc visit, void *arg)
+{
+    Py_VISIT(self->dict);
+    return 0;
+}
+
+static int iter_clear(DictIterObject *self)
+{
+    Py_CLEAR(self->dict);
+    return 0;
+}
+
+static void iter_dealloc(DictIterObject *self)
+{
+    PyObject_GC_UnTrack(self);
+    Py_XDECREF(self->dict);
+    PyObject_GC_Del(self);
+}
+
+PyTypeObject DictIter_Type = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+    .tp_name = "allocs.DictProxyIterator",
+    .tp_basicsize = sizeof(DictIterObject),
+    .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_DISALLOW_INSTANTIATION | Py_TPFLAGS_HAVE_GC,
+    .tp_dealloc = (destructor) iter_dealloc,
+    .tp_traverse = (traverseproc) iter_traverse,
+    .tp_clear = (inquiry) iter_clear,
+    .tp_iter = PyObject_SelfIter,
+    .tp_iternext = (iternextfunc) iter_next,
+};
+
 static PyObject *dict_reversed(LentProxyObject *self, PyObject *noargs)
 {
-    PyObject *own = own_dict(self);
-    return own ? PyObject_CallMethod(own, "__reversed__", NULL) : NULL;
+    PyObject *keys = PySequence_List((PyObject *) self);
+    PyObject *iter = keys ? PyObject_CallMethod(keys, "__reversed__", NULL) : NULL;
+    Py_XDECREF(keys);
+    return iter;
 }
 
 static PyObject *dict_reduce(LentProxyObject *self, PyObject *protocol)
 {
-    PyObject *own = own_dict(self);
-    return own ? Py_BuildValue("O(N)", &PyDict_Type, PyDict_Copy(own)) : NULL;
+    PyObject *copy = dict_copy(self, NULL);
+    return copy ? Py_BuildValue("O(N)", &PyDict_Type, copy) : NULL;
 }
 
 static PyObject *dict_class(PyObject *self, void *closure)
@@ -205,7 +507,7 @@ static PyNumberMethods dict_number = {
 };
 
 static PySequenceMethods dict_sequence = {
-    .sq_contains = (objobjproc) dict_contains,
+    .sq_contains = (objobjproc) contains,
 };
 
 static PyMappingMethods dict_mapping = {
@@ -214,8 +516,19 @@ static PyMappingMethods dict_mapping = {
     .mp_ass_subscript = (objobjargproc) dict_ass_subscript,
 };
 
+#define FAST(f) (PyCFunction)(void (*)(void)) f, METH_FASTCALL
 static PyMethodDef dict_methods[] = {
-    {"get", (PyCFunction)(void (*)(void)) dict_get, METH_FASTCALL, NULL},
+    {"get", FAST(dict_get), NULL},
+    {"setdefault", FAST(dict_setdefault), NULL},
+    {"pop", FAST(dict_pop), NULL},
+    {"popitem", (PyCFunction) dict_popitem, METH_NOARGS, NULL},
+    {"clear", (PyCFunction) dict_clear_all, METH_NOARGS, NULL},
+    {"update", (PyCFunction)(void (*)(void)) dict_update, METH_VARARGS | METH_KEYWORDS, NULL},
+    {"copy", (PyCFunction) dict_copy, METH_NOARGS, NULL},
+    {"fromkeys", dict_fromkeys, METH_VARARGS, NULL},
+    {"keys", dict_keys, METH_NOARGS, NULL},
+    {"values", dict_values, METH_NOARGS, NULL},
+    {"items", dict_items, METH_NOARGS, NULL},
     {"__reversed__", (PyCFunction) dict_reversed, METH_NOARGS, NULL},
     {"__reduce_ex__", (PyCFunction) dict_reduce, METH_O, NULL},
     {NULL}
@@ -238,7 +551,6 @@ PyTypeObject DictProxy_Type = {
     .tp_clear = (inquiry) LentProxy_Clear,
     .tp_is_gc = LentProxy_IsGC,
     .tp_free = PyObject_GC_Del,
-    .tp_getattro = (getattrofunc) dict_getattr,
     .tp_repr = (reprfunc) dict_repr,
     .tp_hash = PyObject_HashNotImplemented,
     .tp_richcompare = dict_compare,

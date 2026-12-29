@@ -14,22 +14,28 @@ typedef struct _object PyObject;
 
 enum linkpy_kind { LINKPY_MEMBERS, LINKPY_TEXT, LINKPY_BYTES, LINKPY_LIST, LINKPY_DICT, LINKPY_VALUE };
 
+/* READONLY: C has it as const. Of a slot with POINTER, what it points to; of a shape, what
+ * data points to; else the memory itself, with the structs in it. */
+enum { LINKPY_POINTER = 1, LINKPY_READONLY = 2 };
+
 struct linkpy_shape;
 struct linkpy_slot {                    /* a member, an item, a key or a value */
     const char *name;                   /* NULL but for members */
     size_t offset;
-    int pointer;                        /* it has the address of the struct, or NULL, which is None */
+    int flags;                          /* LINKPY_POINTER: it has the address of the struct, or NULL, which is None */
     const struct linkpy_shape *shape;   /* NULL: a number, read as pycallocs reads the type */
 };
 struct linkpy_shape {                   /* static data */
     const char *type;                   /* the struct's name; NULL for text and bytes that are two members of another struct */
     size_t size;
     enum linkpy_kind kind;
+    int flags;
     size_t data, len;                   /* offsets of the pointer and of its size_t length */
     size_t item_size;
     const struct linkpy_slot *slots;    /* the members; or the item; or the key and the value */
     size_t slot_count;
-    PyObject *(*value)(void *address, PyObject *call);   /* LINKPY_VALUE: converted by LinkPy, which may lend parts of it */
+    PyObject *(*value)(void *address, PyObject *call);   /* LINKPY_VALUE: converted by LinkPy, which may lend parts of it,
+                                                          * and copies what an object of its own needs later */
 };
 
 #define LINKPY_PROXIES_VERSION 1
@@ -37,9 +43,11 @@ struct linkpy_shape {                   /* static data */
 struct linkpy_proxies {
     int version;
     PyObject *(*begin)(void);           /* a call that lends */
-    int (*end)(PyObject *call);         /* it has returned */
-    PyObject *(*lend)(void *address, const struct linkpy_shape *shape, PyObject *call);
-    PyObject *(*lend_data)(void *data, size_t len, enum linkpy_kind kind, PyObject *call);   /* text or bytes */
+    /* It has returned. Leaves a pending exception as it is. What Python has that cannot
+     * outlive the call raises ReferenceError from now on. */
+    void (*end)(PyObject *call);
+    PyObject *(*lend)(void *address, const struct linkpy_shape *shape, int flags, PyObject *call);
+    PyObject *(*lend_data)(void *data, size_t len, enum linkpy_kind kind, int flags, PyObject *call);   /* text or bytes */
     PyObject *(*adopt)(void *block, ptrdiff_t len);                 /* a body that C gives away; -1: the block's size */
     int (*data_of)(PyObject *object, void **data, size_t *len);     /* 1 for a text or body proxy; 0 for any other object */
 };

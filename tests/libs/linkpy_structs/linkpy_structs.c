@@ -74,7 +74,7 @@ static const struct linkpy_slot all_slots[] = {
     { "lines", offsetof(struct shape_all, lines), 0, &texts_shape },
     { "ints", offsetof(struct shape_all, ints), 0, &ints_shape },
     { "inner", offsetof(struct shape_all, inner), 0, &inner_shape },
-    { "next", offsetof(struct shape_all, next), 1, &all_shape },
+    { "next", offsetof(struct shape_all, next), LINKPY_POINTER, &all_shape },
     { "counts", offsetof(struct shape_all, counts), 0, &counts_shape } };
 static const struct linkpy_shape all_shape = {
     .type = "shape_all", .size = sizeof(struct shape_all), .kind = LINKPY_MEMBERS, .slots = all_slots, .slot_count = 8 };
@@ -84,7 +84,7 @@ static PyObject *read_value(void *address, PyObject *call)
     struct shape_value *v = address;
     switch (v->kind)
     {
-        case 1: return api->lend(&v->u.text, &text_shape, call);
+        case 1: return api->lend(&v->u.text, &text_shape, 0, call);
         case 2: return PyLong_FromLong(v->u.number);
         default: Py_IncRef(v->u.object); return v->u.object;
     }
@@ -126,17 +126,18 @@ void add_text(const char *key, const char *value)
 void add_number(const char *key, long value) { struct shape_entry *e = add(key); e->value.kind = 2; e->value.u.number = value; }
 void add_object(const char *key, PyObject *value) { struct shape_entry *e = add(key); e->value.kind = 3; e->value.u.object = value; }
 void set_number(size_t i, long value) { entries[i].value.u.number = value; }
+void point_to(size_t i, const char *text) { entries[i].value.u.text.data = copy(text); entries[i].value.u.text.len = strlen(text); }
 long entry_kind(size_t i) { return entries[i].value.kind; }
 void restart(void) { entries = 0; count = 0; }
 void *lend_dict(void *call)
 {
     struct shape_dict d = { entries, count };
-    return api->lend(&d, &dict_shape, call);
+    return api->lend(&d, &dict_shape, 0, call);
 }
 void *lend_long_dict(void *call)
 {
     struct shape_dict d = { entries, ROOM + 1 };
-    return api->lend(&d, &dict_shape, call);
+    return api->lend(&d, &dict_shape, 0, call);
 }
 
 static struct shape_all *all;
@@ -166,7 +167,12 @@ void *lend_all(void *call)
     all->counts.items[0].id = 5; all->counts.items[0].count = 50;
     all->counts.items[1].id = 6; all->counts.items[1].count = 60;
     all->counts.len = 2;
-    return api->lend(all, &all_shape, call);
+    return api->lend(all, &all_shape, 0, call);
+}
+void *lend_const(void *call)
+{
+    static const struct shape_all fixed = { .number = 3, .inner = { .a = 4 } };
+    return api->lend((void *) &fixed, &all_shape, LINKPY_READONLY, call);
 }
 int number(void) { return all->number; }
 void set_all_number(int n) { all->number = n; }
