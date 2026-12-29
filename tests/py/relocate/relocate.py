@@ -43,3 +43,20 @@ print(m.ints_addr(d) != at)
 e = m.same_ints(d)
 print(len(e))
 print(e[0], e[44], sum(e))
+
+# A field's proxy, made before the object moved, follows it; dropping it leaves
+# the object held.
+import allocs
+l = m.make_line(1, 2, 3, 4)
+before = allocs.debug_handle_info(l)[2]
+a = l.a
+m.relocate_line(l)
+l.a.x = 10
+print(a.x)
+del a
+import gc; gc.collect()
+print(l.b.y)
+print(allocs.debug_handle_info(l)[2] == before)
+
+# An object C made, and a field of it, passed by value.
+print(m.sum_point(l.a), m.sum_line(l))

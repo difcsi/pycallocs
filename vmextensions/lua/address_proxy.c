@@ -100,7 +100,7 @@ static int addrproxy_getitem(lua_State *L, LuaProxy *p, lua_Integer i)
         lua_pushnil(L);
         return 1;
     }
-    void *item = (char *)ss_translate(p->p_ptr) + (i - 1) * elem_size(at);
+    void *item = (char *)p->p_ptr + (i - 1) * elem_size(at);
     if (at->pointee_type->ft_getfrom(L, item, at->pointee_type)) return lua_error(L);
     return 1;
 }
@@ -191,7 +191,7 @@ static int addrproxy_index(lua_State *L)
             {
                 if (!fft)
                     return luaL_error(L, "field '%s': foreign datatype is not handled", key);
-                void *field = (char *)ss_translate(p->p_ptr) + off;
+                void *field = (char *)p->p_ptr + off;
                 if (fft->ft_getfrom(L, field, fft)) return lua_error(L);
                 return 1;
             }
@@ -276,7 +276,7 @@ static int addrproxy_tostring(lua_State *L)
     for (size_t i = 0; i < p->ap_length; ++i)
     {
         if (i > 0) luaL_addstring(&b, ", ");
-        void *item = (char *)ss_translate(p->p_ptr) + i * elem_size(at);
+        void *item = (char *)p->p_ptr + i * elem_size(at);
         if (at->pointee_type->ft_getfrom(L, item, at->pointee_type))
             return lua_error(L);
         luaL_tolstring(L, -1, NULL);
@@ -301,7 +301,7 @@ static const luaL_Reg addr_metamethods[] = {
 static int addrproxy_getfrom(lua_State *L, void *data, LuaForeignType *ft)
 {
     LuaAddressType *at = (LuaAddressType *)ft;
-    void *ptr = *(void **)data; /* data is the address of a pointer */
+    void *ptr = *(void **)ss_translate(data); /* data is the address of a pointer */
 
     if (!ptr)
     {

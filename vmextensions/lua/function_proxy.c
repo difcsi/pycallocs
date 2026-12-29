@@ -281,6 +281,7 @@ static int closureproxy_gc(lua_State *L)
     if (cp->ctx)
     {
         luaL_unref(L, LUA_REGISTRYINDEX, cp->ctx->fn_ref);
+        ss_remove_handle_callee(cp->base.p_ptr);
         ffi_closure_free(cp->ctx->closure);
         free(cp->ctx);
         cp->ctx = NULL;
@@ -337,6 +338,7 @@ static int closureproxy_ctor(lua_State *L, int first_arg, LuaForeignType *f)
         lua_pushstring(L, "failed to create closure for callable");
         return -1;
     }
+    ss_add_handle_callee(code);
 
     /* Register like any base proxy (mirrors the Python port); what actually
      * keeps a stored closure pointer alive is LuaProxy_RetainStoredPtr, which

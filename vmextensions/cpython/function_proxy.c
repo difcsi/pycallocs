@@ -233,6 +233,7 @@ SS_SCRUBBED(PyObject *, funproxy_call, (ProxyObject *self, PyObject *args, PyObj
         if (sizeof(ffi_arg) > retsize) retsize = sizeof(ffi_arg);
         char retval[retsize];
 
+        for (int i = 0 ; i < narg ; ++i) ff_args[i] = ss_translate(ff_args[i]);
         ffi_call(type->ff_cif, self->p_ptr, retval, ff_args);
 
         // libffi widens *integral* return values (ints, enums, pointers) smaller
@@ -378,6 +379,7 @@ static PyObject *closureproxy_ctor(PyObject *args, PyObject *kwds, ForeignTypeOb
             return NULL;
         }
 
+        ss_add_handle_callee(obj->ff_base.p_ptr);
         // Register the proxy
         Proxy_Register_To_Dict((ProxyObject *) obj);
         // Do not release the manual allocation because our deallocation is
@@ -393,6 +395,7 @@ SS_SCRUBBED_VOID(closureproxy_dealloc, (ClosureProxyObject *self), (self))
 {
     Proxy_Unregister_From_Dict((ProxyObject *) self);
 
+    ss_remove_handle_callee(self->ff_base.p_ptr);
     ffi_closure_free(self->fc_closure);
     Py_DECREF(self->fc_callable);
     Py_TYPE(self)->tp_free((PyObject *) self);

@@ -113,3 +113,46 @@ unsigned long ints_addr(int *arr)
 {
     return (unsigned long) alaska_translate(arr);
 }
+
+
+// A struct of structs, moved: a proxy of a field, made before the move, must
+// follow the object to its new backing.
+struct line { struct point a, b; };
+
+struct line *make_line(int ax, int ay, int bx, int by)
+{
+    struct line *l = malloc(sizeof *l);
+    l->a.x = ax;
+    l->a.y = ay;
+    l->b.x = bx;
+    l->b.y = by;
+    return l;
+}
+
+void relocate_line(struct line *l)
+{
+    hrealloc(l, 1024);
+}
+
+int sum_point(struct point p)
+{
+    return p.x + p.y;
+}
+
+int sum_line(struct line l)
+{
+    return sum_point(l.a) + sum_point(l.b);
+}
+
+// Python functions called with a handle, if this Alaska can pass them one.
+extern void alaska_add_handle_callee(void *fn) __attribute__((weak));
+
+int passes_handles(void)
+{
+    return alaska_add_handle_callee != 0;
+}
+
+void call_with(struct line *l, void (*cb)(struct line *))
+{
+    cb(l);
+}

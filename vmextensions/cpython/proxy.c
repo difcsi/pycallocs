@@ -372,12 +372,10 @@ ProxyObject *Proxy_GetOrCreateBase(void *addr)
 
 SS_SCRUBBED_VOID(proxy_dealloc, (ProxyObject *self), (self))
 {
-    // Drop the Alaska reference this proxy took when it adopted its handle
-    // A  *registered base* proxy took it in Proxy_Register_To_Dict and drops it in
-    // Proxy_Unregister_From_Dict (below), so skip those here
-    // Any *other* proxy that holds the handle 
-    // is not seen by Unregister
-    if (lookup_proxydict(self->p_ptr) != self)
+    // Drop the Alaska reference this proxy took for itself. A registered base
+    // proxy's own is dropped by Proxy_Unregister_From_Dict (below); an inner
+    // proxy took none, its base proxy holds the object.
+    if (self->p_counted)
         ss_dec_refcount(self->p_ptr);
 
     Proxy_Unregister_From_Dict(self);
@@ -431,6 +429,7 @@ PyObject *Proxy_GetFrom(void *data, ForeignTypeObject *type)
     {
         if (base_proxy) Proxy_AddRefTo(base_proxy, (const void **) &obj->p_ptr);
         obj->p_ptr = data;
+        obj->p_counted = 0;
     }
     Py_XDECREF(base_proxy);
     return (PyObject *) obj;
@@ -443,6 +442,7 @@ PyObject *Proxy_CopyFrom(void *src, ForeignTypeObject *type)
     if (obj)
     {
         obj->p_ptr = totally_malloc(UNIQTYPE_SIZE_IN_BYTES(type->ft_type));
+        obj->p_counted = 0;
         __liballocs_set_alloc_type(obj->p_ptr, type->ft_type);
         // Should memcpy copy type information ?
         // Re-derive raw backing from the handle(s) for the libc memcpy (not Alaska-

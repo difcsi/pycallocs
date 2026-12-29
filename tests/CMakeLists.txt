@@ -186,7 +186,8 @@ foreach(script ${TEST_SCRIPTS})
     # holds under the full Alaska handle transform: without it, a realloc move would
     # invalidate the proxy's pointer. Skip registering it in non-Alaska builds.
     # (_ALASKA_ENABLED is set by the top-level CMakeLists before add_subdirectory.)
-    if(name STREQUAL "relocate" AND NOT _ALASKA_ENABLED)
+    # closure_handle uses the same fixture.
+    if(name MATCHES "^(relocate|closure_handle)$" AND NOT _ALASKA_ENABLED)
         continue()
     endif()
 
@@ -219,6 +220,7 @@ foreach(script ${TEST_SCRIPTS})
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
         FIXTURES_REQUIRED testlibs
         TIMEOUT 300
+        SKIP_REGULAR_EXPRESSION "test skipped: "
         # GLIBC_TUNABLES: the liballocs preload uses initial-exec TLS for its
         # malloc-hook reentrancy guard (so reading it never calls __tls_get_addr,
         # which would recurse into malloc during DTV allocation). That forces the

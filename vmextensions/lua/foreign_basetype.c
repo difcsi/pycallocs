@@ -21,7 +21,7 @@
 static int bool_getfrom(lua_State *L, void *data, LuaForeignType *ft)
 {
     (void)ft;
-    lua_pushboolean(L, *(uint8_t *)data != 0);
+    lua_pushboolean(L, *(uint8_t *)ss_translate(data) != 0);
     return 0;
 }
 static int bool_storeinto(lua_State *L, int idx, void *dest, LuaForeignType *ft)
@@ -52,7 +52,7 @@ static bool tointeger_arg(lua_State *L, int idx, bool accept_char, lua_Integer *
 static int uint##size##_getfrom(lua_State *L, void *data, LuaForeignType *ft)\
 {\
     (void)ft;\
-    uint##size##_t u = *(uint##size##_t *)data;\
+    uint##size##_t u = *(uint##size##_t *)ss_translate(data);\
     if ((uint64_t)u > (uint64_t)LUA_MAXINTEGER)\
         lua_pushnumber(L, (lua_Number)u);\
     else\
@@ -85,7 +85,7 @@ DEFINE_UINT_GETSTORE(64)
 static int int##size##_getfrom(lua_State *L, void *data, LuaForeignType *ft)\
 {\
     (void)ft;\
-    lua_pushinteger(L, (lua_Integer)*(int##size##_t *)data);\
+    lua_pushinteger(L, (lua_Integer)*(int##size##_t *)ss_translate(data));\
     return 0;\
 }\
 static int int##size##_storeinto(lua_State *L, int idx, void *dest, LuaForeignType *ft)\
@@ -116,7 +116,7 @@ DEFINE_INT_GETSTORE(64)
 static int char##size##_getfrom(lua_State *L, void *data, LuaForeignType *ft)\
 {\
     (void)ft;\
-    lua_pushlstring(L, (const char *)data, size / 8);\
+    lua_pushlstring(L, (const char *)ss_translate(data), size / 8);\
     return 0;\
 }\
 static int uchar##size##_storeinto(lua_State *L, int idx, void *dest, LuaForeignType *ft)\
@@ -150,7 +150,7 @@ DEFINE_CHAR_GETSTORE(64)
 static int t##_getfrom(lua_State *L, void *data, LuaForeignType *ft)\
 {\
     (void)ft;\
-    lua_pushnumber(L, (lua_Number)*(t *)data);\
+    lua_pushnumber(L, (lua_Number)*(t *)ss_translate(data));\
     return 0;\
 }\
 static int t##_storeinto(lua_State *L, int idx, void *dest, LuaForeignType *ft)\
@@ -192,7 +192,7 @@ static bool tocomplex_arg(lua_State *L, int idx, double *re, double *im)
 static int t##_getfrom(lua_State *L, void *data, LuaForeignType *ft)\
 {\
     (void)ft;\
-    complex double z = (complex double)*(t *)data;\
+    complex double z = (complex double)*(t *)ss_translate(data);\
     lua_createtable(L, 0, 2);\
     lua_pushnumber(L, creal(z));\
     lua_setfield(L, -2, "re");\
