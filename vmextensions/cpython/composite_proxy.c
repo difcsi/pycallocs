@@ -243,7 +243,6 @@ static PyObject *compositeproxy_ctor(PyObject *args, PyObject *kwds, ForeignType
     if (obj)
     {
         obj->p_ptr = totally_malloc(type->ft_proxy_type->tp_itemsize);
-        obj->p_counted = 0;
         __liballocs_set_alloc_type(ss_translate(obj->p_ptr), type->ft_type);
         Proxy_Register_To_Dict(obj);
         totally_free(obj->p_ptr);  // remains kept alive by proxy object

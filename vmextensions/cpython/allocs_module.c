@@ -10,14 +10,16 @@ SS_SCRUBBED(PyObject *, allocs_proxy_from_address, (PyObject *self, PyObject *ar
     void *addr = PyLong_AsVoidPtr(arg);
     if (addr == NULL && PyErr_Occurred()) return NULL;
 
-    PyObject *proxy = (PyObject *) Proxy_GetOrCreateBase(addr); // new ref or NULL
+    ProxyObject *proxy = Proxy_GetOrCreateTypedBase(addr); // new ref or NULL
+    if (!proxy && PyErr_Occurred()) return NULL;
+    if (proxy && proxy->p_untyped) Py_CLEAR(proxy);
     if (proxy == NULL)
     {
         PyErr_Format(PyExc_ValueError,
                      "proxy_from_address: no liballocs proxy type for address %p", addr);
         return NULL;
     }
-    return proxy;
+    return (PyObject *) proxy;
 }
 
 // Debug/verification introspection: expose a proxy's underlying pointer (an

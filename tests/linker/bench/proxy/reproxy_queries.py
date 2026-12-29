@@ -32,10 +32,8 @@ except KeyError:
     emit("exception kept across proxy death:", sys.exc_info()[0].__name__)
 
 # A heap object of pointer type (ADDRESS kind) holding NULL: a calloc'd cell
-# typed pointer-to-the-point's-type. Its getfrom gives None, which must not be
-# registered as a base proxy (that read and wrote past None, unseen in an NDEBUG
-# build; with asserts on, the second lookup would fail Proxy_Register_To_Dict's
-# check that the key is new).
+# typed pointer-to-the-point's-type. Its base proxy is the cell's own, an array
+# of one pointer, whose [0] is None; the same proxy while it is alive.
 g = ctypes.CDLL(None)
 for f, res, args in (("__liballocs_get_alloc_type", ctypes.c_void_p, [ctypes.c_void_p]),
                      ("__liballocs_get_or_create_address_type", ctypes.c_void_p, [ctypes.c_void_p]),
@@ -44,7 +42,8 @@ for f, res, args in (("__liballocs_get_alloc_type", ctypes.c_void_p, [ctypes.c_v
     getattr(g, f).restype = res; getattr(g, f).argtypes = args
 cell = g.calloc(1, ctypes.sizeof(ctypes.c_void_p))
 g.__liballocs_set_alloc_type(cell, g.__liballocs_get_or_create_address_type(g.__liballocs_get_alloc_type(addr)))
-emit("pointer cell holding NULL:", [allocs.proxy_from_address(cell) for _ in range(3)])
+emit("pointer cell holding NULL:", [allocs.proxy_from_address(cell)[0] for _ in range(3)])
+emit("pointer cell proxy is stable:", allocs.proxy_from_address(cell) is allocs.proxy_from_address(cell))
 p = allocs.proxy_from_address(addr)
 emit("point after:", p.x, p.y)
 

@@ -47,3 +47,13 @@ print(m.live(r))
 print(p.a, p.b)
 del p; collect_until(lambda: not m.live(r))
 print(m.live(r))
+
+# An object liballocs has no type for, reached only through a pointer: its base
+# proxy (a byte array) holds it.
+c = m.untyped_cell()[0]; r = m.raw_untyped()
+print(m.untyped_has_type())
+m.free_untyped(); collect_wait()
+print(m.live(r))
+print(m.through(c))
+del c; collect_until(lambda: not m.live(r))
+print(m.live(r))

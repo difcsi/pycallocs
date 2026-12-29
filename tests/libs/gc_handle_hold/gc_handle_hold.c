@@ -100,3 +100,51 @@ unsigned long raw_pair(struct pair *p)
 {
     return (unsigned long) alaska_translate(p);
 }
+
+// An object from an allocation site liballocs does not know (Alaska's own
+// halloc, not the wrapper that notes this file's sites), reached only through a
+// pointer cell, which C then clears.
+#ifdef ALASKA_PREFIXED_NAMES
+#define HALLOC "alaska_halloc"
+#else
+#define HALLOC "halloc"
+#endif
+extern void *dlsym(void *handle, const char *name);
+struct uniqtype;
+extern struct uniqtype *__liballocs_get_alloc_type(void *obj);
+
+static void *untyped;
+static int **untyped_slot;
+
+int **untyped_cell(void)
+{
+    void *(*get_block)(__SIZE_TYPE__) = dlsym(0, HALLOC);
+    untyped = get_block(2 * sizeof (int));
+    int *q = (int *) untyped + 1;
+    *q = 42;
+    if (!untyped_slot) untyped_slot = malloc(sizeof *untyped_slot);
+    *untyped_slot = q;
+    return untyped_slot;
+}
+
+unsigned long raw_untyped(void)
+{
+    return (unsigned long) alaska_translate(untyped);
+}
+
+_Bool untyped_has_type(void)
+{
+    return __liballocs_get_alloc_type(alaska_translate(untyped)) != 0;
+}
+
+void free_untyped(void)
+{
+    *untyped_slot = 0;
+    free(untyped);
+    untyped = 0;
+}
+
+int through(int *q)
+{
+    return *q;
+}
