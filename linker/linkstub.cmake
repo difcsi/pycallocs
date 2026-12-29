@@ -266,12 +266,14 @@ function(linkpy_prelink name)
         list(APPEND args --no-check)
     endif()
 
+    # The generated source includes some that the prebuilt parts do not.
+    file(GLOB marshallers CONFIGURE_DEPENDS "${dir}/../common/*.h" "${dir}/../common/*.hpp")
     set(out "${A_OUTPUT_DIR}/libinit.so")
     file(MAKE_DIRECTORY "${A_OUTPUT_DIR}")
     add_custom_command(
         OUTPUT "${out}"
         COMMAND linkpygen ${args} --build-cmd "${cmd}" -o "${out}"
-        DEPENDS ${A_INIT} linkpygen ${templates} linkstub_prebuilt ${_linkstub_outputs}
+        DEPENDS ${A_INIT} linkpygen ${templates} linkstub_prebuilt ${_linkstub_outputs} ${marshallers}
         COMMENT "linkpy_prelink ${name}: building ${out}"
         VERBATIM)
     add_custom_target(${name} ALL DEPENDS "${out}")
