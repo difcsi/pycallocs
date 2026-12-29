@@ -202,15 +202,6 @@ SS_ALWAYS_INLINE void ss_dec_refcount(void *handle)
 #endif
 }
 
-/* Is a handle its allocation's base? Its registered proxy holds the object by
- * the lifetime policy then (ss_hold_handle), and by a count otherwise: a proxy
- * at an interior key would share the base proxy's policy bit. */
-SS_ALWAYS_INLINE _Bool ss_is_base_handle(void *handle)
-{
-	void *raw = ss_translate(handle);
-	return alloc_get_base(raw) == raw;
-}
-
 /* A base proxy's hold on a handle's object: its lifetime policy, as on any other
  * object, so that hfree() only lets go of it. Without Alaska's collector the
  * policy stays for good (ss_release_handle), as nothing would tell when C no

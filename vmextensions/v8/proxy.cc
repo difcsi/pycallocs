@@ -154,10 +154,8 @@ static void proxy_weak_second_pass(const v8::WeakCallbackInfo<V8Proxy> &data)
      * lp_delref for its tracked slots (map + Global ops only). */
     if (p->pr_registered && p->p_ptr && owner_drop(p))
     {
-        if (ss_is_handle(p->p_ptr) && p->pr_by_policy)
+        if (ss_is_handle(p->p_ptr))
             ss_release_handle(p->p_ptr, g_policy_id);
-        else if (ss_is_handle(p->p_ptr))
-            ss_dec_refcount(p->p_ptr);
         else
             __liballocs_detach_lifetime_policy(g_policy_id, ss_translate(p->p_ptr));
     }
@@ -211,14 +209,10 @@ static void register_base(V8Proxy *p)
     bool first = owner_take(p);
     p->pr_registered = true;
     p->pr_untyped = false;
-    if (ss_is_handle(p->p_ptr))
-        p->pr_by_policy = ss_is_base_handle(p->p_ptr);
     if (first)
     {
-        if (ss_is_handle(p->p_ptr) && p->pr_by_policy)
+        if (ss_is_handle(p->p_ptr))
             ss_hold_handle(p->p_ptr, g_policy_id);
-        else if (ss_is_handle(p->p_ptr))
-            ss_inc_refcount(p->p_ptr);
         else
             __liballocs_attach_lifetime_policy(g_policy_id, ss_translate(p->p_ptr));
     }
@@ -519,10 +513,8 @@ void Proxy_ReleaseCallback(const v8::FunctionCallbackInfo<v8::Value> &args)
     {
         if (owner_drop(p))
         {
-            if (ss_is_handle(p->p_ptr) && p->pr_by_policy)
+            if (ss_is_handle(p->p_ptr))
                 ss_release_handle(p->p_ptr, g_policy_id);
-            else if (ss_is_handle(p->p_ptr))
-                ss_dec_refcount(p->p_ptr);
             else
                 __liballocs_detach_lifetime_policy(g_policy_id, ss_translate(p->p_ptr));
         }
