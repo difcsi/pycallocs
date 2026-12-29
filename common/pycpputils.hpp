@@ -470,12 +470,34 @@ static void pack_argv(PyObject **out, const Args &... args)
     ((out[idx] = pack_arg(idx, args), ++idx), ...);
 }
 
+// Keeps the Python state of a thread of C's from its first call until it ends,
+// and so its threading.local data, which would go with every call otherwise.
+struct ThreadState
+{
+    ThreadState() { PyGILState_Ensure(); }
+    ~ThreadState()
+    {
+        if (!Py_IsInitialized() || PyGILState_GetThisThreadState() == nullptr)
+            return;
+        PyGILState_Ensure();
+        PyGILState_Release(PyGILState_LOCKED);
+        PyGILState_Release(PyGILState_UNLOCKED);
+    }
+    static void keep() { static thread_local ThreadState state; }
+};
+
 // Holds the GIL for one trampoline call. The linkstub parks the GIL once the
 // interpreter is up (template.cpp), so between calls other Python threads run.
 struct GilGuard
 {
     PyGILState_STATE state;
-    GilGuard() : state(PyGILState_Ensure()) {}
+    GilGuard()
+    {
+        const bool first = PyGILState_GetThisThreadState() == nullptr;
+        state = PyGILState_Ensure();
+        if (first)
+            ThreadState::keep();
+    }
     ~GilGuard() { PyGILState_Release(state); }
     GilGuard(const GilGuard &) = delete;
     GilGuard &operator=(const GilGuard &) = delete;

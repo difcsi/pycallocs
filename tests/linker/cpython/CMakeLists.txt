@@ -502,3 +502,9 @@ add_test(NAME python_object_messages
 set_tests_properties(python_object_messages PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/object"
     ENVIRONMENT "${_object_env}")
+
+# thread_local: a thread of C's keeps its threading.local data from call to
+# call, and drops it when it ends.
+add_linkpy_test(thread_local LANG python PRELINK)
+target_link_libraries(python_thread_local_main PRIVATE pthread)
+target_link_libraries(python_thread_local_prelinked_main PRIVATE pthread)

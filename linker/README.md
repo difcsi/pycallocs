@@ -653,6 +653,8 @@ and then configure things before calling into it:
   (`GilGuard` in `pycpputils.hpp`). A long-running C host therefore lets Python
   threads an application started keep running between calls
   (`python_gil_release`).
+  A thread that calls into Python keeps its `threading.local` data until it ends
+  (`python_thread_local`).
 * **Cache.** The compiled `liblinkstub.so` is cached under
   `$LINKPY_CACHE_DIR` (empty disables), else `$XDG_CACHE_HOME/linkpy`, else
   `~/.cache/linkpy`, else (no or unwritable `HOME`, as for a service)
