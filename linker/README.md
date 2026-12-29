@@ -454,10 +454,65 @@ arms, two arms for the same kind of value, a bit-field, a packed or
 over-aligned struct. The Lua side, VM hosts and the
 uniqtype mode do not support tagged structs.
 
-Function pointers need libffi: a `LINKSTUB_BUILD_CMD` written by hand must
+Function pointers from Python need libffi: a `LINKSTUB_BUILD_CMD` written by hand must
 link `-lffi`, or the program stops with `undefined symbol: ffi_...`. A linkstub
 without them does not load libffi. See the
 `python_tagged_return`, `python_iter_return` and `python_wsgi_return` tests.
+
+## Passing C functions to Python
+
+C can pass a function to Python as an argument. It is declared with the data it
+belongs to, as a struct of a function pointer and a `void *`, in that order. The
+function takes the `void *` as its first parameter:
+
+```c
+struct bytes { const unsigned char *data; size_t len; };
+struct writer {
+    void (*fn)(void *self, struct bytes data);
+    void *self;
+};
+extern int respond(int req, struct writer write);
+```
+
+In Python, `write` is an ordinary callable: `write(b"data")` calls
+`fn(self, data)`. Its name is the struct's. If `fn` is NULL, Python gets `None`.
+Python may keep the callable and call it later or from another thread, so
+whatever `self` points to must live as long as Python can call it.
+
+**Arguments** are positional. Their C type decides what Python may pass:
+
+| C parameter | Python value |
+|---|---|
+| integer or enum, floating-point number, `_Bool` | `int`, `float` or `int`, `bool` |
+| `const char *` | `str`, as UTF-8 without NUL characters, or `None` for NULL |
+| struct of a `const char *` or `const unsigned char *` and an integer | `bytes` |
+| the same with `const linkpy_latin1 *` | `str`, as Latin-1, or `bytes` |
+| struct of a pointer to structs and an integer | list or tuple of what each struct takes |
+| any other struct | tuple with one item per member, or object with the members as attributes |
+| `linkpy_object` | anything; NULL for `None` |
+
+`linkpy_latin1` and `linkpy_object` are in `linkpy.h`. `linkpy_object` arguments
+at the end may be left out, and are then NULL. What C gets is only valid until
+it returns, and is not C's to free.
+
+An argument of the wrong type is a `TypeError` that says where it is
+(`writer() argument 1: expected bytes, not str`), a number that does not fit an
+`OverflowError`, text that cannot be encoded a `UnicodeEncodeError`. C is not
+called then.
+
+**The result** becomes a Python value as an argument of a Python function does.
+It can also be another function with its `void *`.
+
+**Errors.** C reports one with `linkpy_raise("message")` and returns anything.
+Python gets a `RuntimeError` instead of the result.
+
+The GIL is held while the C function runs.
+
+**What is refused**, when the library is loaded or prelinked, with the reason: a
+function pointer without its `void *`, one inside a larger struct, one returned
+outside a tagged struct, a variadic one, and arguments and results of other
+types, among them tagged structs. The Lua side, VM hosts and the uniqtype mode do
+not support functions. See the `python_callback` and `python_wsgi_return` tests.
 
 ## Hosting in a long-running program
 

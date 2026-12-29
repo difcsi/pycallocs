@@ -1,7 +1,8 @@
+import sys
 import threading
 import time
 
-started = []
+late = []
 count = 0
 
 def tick():
@@ -15,11 +16,8 @@ threading.Thread(target=tick, daemon=True).start()
 def ticks():
     return count
 
-def start_response(status, headers, exc_info=None):
-    started.append(status)
-
 def plain_list(environ, start_response):
-    start_response("200 OK", [])
+    start_response("200 OK", [("Content-Type", "text/plain"), ("X-Name", "é")])
     return [b"hello ", b"world"]
 
 def generator(environ, start_response):
@@ -40,7 +38,35 @@ def cut_off(environ, start_response):
     yield b"part"
     raise ValueError("app failed midway")
 
-APPS = [plain_list, generator, whole, failing, cut_off]
+def writing(environ, start_response):
+    write = start_response("201 Created", [])
+    write(b"first ")
+    return [b"then this"]
 
-def py_call(req, meta):
+def bad_header(environ, start_response):
+    start_response("200 OK", [("Content-Length", 5)])
+    return [b"never"]
+
+def replaced(environ, start_response):
+    start_response("200 OK", [("X-Old", "1")])
+    try:
+        raise ValueError
+    except ValueError:
+        start_response("500 Oops", [], sys.exc_info())
+    return [b"sorry"]
+
+def keeping(environ, start_response):
+    late.append(start_response)
+    return whole(environ, start_response)
+
+APPS = [plain_list, generator, whole, failing, cut_off, writing, bad_header, replaced, keeping]
+
+def py_call(req, meta, start_response):
     return APPS[req]({"REQUEST_METHOD": meta.method, "PATH_INFO": meta.path}, start_response)
+
+def start_late():
+    try:
+        late[0]("200 OK", [])
+    except RuntimeError as e:
+        return str(e) == "start_response() is called outside of WSGI request processing"
+    return 0
