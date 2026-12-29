@@ -53,6 +53,13 @@ pass=0; fail=0; skip=0
 # C-driver tests (native mode only): <name>/<name>.c is compiled
 # against the fork's liblua.a and run instead of a Lua script.
 if [ $USE_NATIVE -eq 1 ]; then
+    # with Alaska the fork's liblua.a calls into libalaska
+    alaska_libs=()
+    cache="$PYCALLOCS_BUILD/CMakeCache.txt"
+    if grep -qiE '^USE_ALASKA:BOOL=(on|true|yes|1)$' "$cache" 2>/dev/null; then
+        alaska_lib="$(sed -n 's/^ALASKA_OPT_DIR:[A-Z]*=//p' "$cache")/$(sed -n 's/^ALASKA_OPT_TREE:[A-Z]*=//p' "$cache")/lib"
+        alaska_libs=(-L"$alaska_lib" -Wl,-rpath,"$alaska_lib" -lalaska)
+    fi
     for cdrv in "$LUA_TESTS_DIR"/*/*.c; do
         [ -e "$cdrv" ] || continue
         name="$(basename "${cdrv%.c}")"
@@ -68,7 +75,7 @@ if [ $USE_NATIVE -eq 1 ]; then
                 "$ROOT/contrib/lua/liblua.a" -Wl,-E \
                 "$LIBALLOCS/lib/liballocs_preload.so" \
                 "$LIBALLOCS/lib/liballocs_dummyweaks.so" \
-                "$BASETYPES_PROVIDER" \
+                "$BASETYPES_PROVIDER" "${alaska_libs[@]}" \
                 -lffi -lpthread -lm -ldl 2>"$errf"; then
             echo "FAIL $name (compile; stderr: $errf)"
             fail=$((fail+1)); continue
