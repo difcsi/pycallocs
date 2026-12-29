@@ -35,6 +35,12 @@ if(NOT rc EQUAL 0)
         "--- stderr (liballocs diagnostics + any traceback) ---\n${errtext}")
 endif()
 
+# A test that cannot run in this configuration says so instead of its output.
+if(actual MATCHES "^skipped: ")
+    message("test ${actual}")
+    return()
+endif()
+
 if(DEFINED EXPECTED AND NOT EXPECTED STREQUAL "")
     file(READ "${EXPECTED}" expected)
     if(NOT actual STREQUAL expected)

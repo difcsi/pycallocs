@@ -143,3 +143,16 @@ int sum_line(struct line l)
 {
     return sum_point(l.a) + sum_point(l.b);
 }
+
+// Python functions called with a handle, if this Alaska can pass them one.
+extern void alaska_add_handle_callee(void *fn) __attribute__((weak));
+
+int passes_handles(void)
+{
+    return alaska_add_handle_callee != 0;
+}
+
+void call_with(struct line *l, void (*cb)(struct line *))
+{
+    cb(l);
+}
