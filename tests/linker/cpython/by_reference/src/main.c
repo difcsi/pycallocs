@@ -1,9 +1,11 @@
 #include "../../memory.h"
 #include <pthread.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include "app.py.h"
 
 #define CHECK(cond) \
@@ -401,6 +403,90 @@ static int threads(void)
     return 0;
 }
 
+static int others(void)
+{
+    struct lengths *l = malloc(sizeof *l);
+    memset(l, 0x5a, sizeof *l);
+    l->body.data = (const unsigned char *) "abc";
+    l->body.len = 3;
+    l->text.data = "caf\xe9";
+    l->text.len = 4;
+    l->inners.items = calloc(2, sizeof(struct inner));
+    l->inners.items[1].b = 1;
+    l->inners.len = 2;
+    CHECK(linkpy_cast(dlsym(app, "lengths"), lengths)(l).kind == NUMBER);
+    l->body.data = memset(malloc(100), 0, 100);
+    l->body.len = -1;
+    CHECK(linkpy_cast(dlsym(app, "negative"), lengths)(l).kind == FAILED);
+
+    struct pointer_and_number *p = malloc(sizeof *p);
+    *p = (struct pointer_and_number) {&l->inners.items[1], 5};
+    CHECK(linkpy_cast(dlsym(app, "tuples"), tuples)(p).kind == NUMBER);
+
+    static const struct tagged_inner fixed = {INNER, {{1, 2}}};
+    static const struct pair fixed_pair = {1, {3, 4}};
+    struct tagged_inner *other = malloc(sizeof *other);
+    *other = fixed;
+    struct reply r = linkpy_cast(dlsym(app, "constants"), constants)(&fixed, &fixed_pair, other);
+    CHECK(r.kind == NUMBER && r.u.number == 2 && other->u.in.b == 9);
+    return 0;
+}
+
+/* Two texts that begin at the same byte, one of them empty. */
+static int same_address(void)
+{
+    struct environ *e = make_environ(make_point(1), NULL);
+    char *text = copy_of("one text of some length");
+    ((struct item *) e->items)[0].value.u.text = (linkpy_str) {text, 23};
+    ((struct item *) e->items)[1] = (struct item) {TEXT("empty"), {V_TEXT, {.text = {text, 0}}}};
+    status_of *f = linkpy_cast(dlsym(app, "status_of"), status_of);
+    struct status empty = f(e, 1), full = f(e, 0);
+    CHECK(empty.u.text.len == 0 && full.u.text.len == 23);
+    free(text);
+    for (int i = 0; i < 100; i++)
+        overwritten = memset(malloc(24), 'x', 24);
+    CHECK(memcmp(full.u.text.data, "one text of some length", 23) == 0);
+    linkpy_release(empty.u.text.data);
+    CHECK(memcmp(full.u.text.data, "one text of some length", 23) == 0);
+    linkpy_release(full.u.text.data);
+    return 0;
+}
+
+/* A text that an outer call lends, returned to C by an inner one. */
+static struct status from_inner;
+static struct reply call_give_text(void *self, linkpy_object environ)
+{
+    (void) self;
+    from_inner = linkpy_cast(dlsym(app, "give_text"), give_text)(environ);
+    return (struct reply) {NUMBER, {1}};
+}
+static int nested_text(void)
+{
+    char local[] = "local";
+    struct environ *e = make_environ(make_point(1), NULL);
+    ((struct item *) e->items)[0].value.u.text = (linkpy_str) {local, 5};
+    CHECK(linkpy_cast(dlsym(app, "calls_back"), calls_back)(e, (struct status_caller) {call_give_text, NULL}).kind == NUMBER);
+    memset(local, 'x', 5);
+    CHECK(from_inner.kind == STATUS && from_inner.u.text.len == 5 && memcmp(from_inner.u.text.data, "local", 5) == 0);
+    linkpy_release(from_inner.u.text.data);
+    return 0;
+}
+
+/* An extern does not take memory over: it stops the program, as it cannot have the member. */
+static int not_taken(void)
+{
+    const pid_t child = fork();
+    if (child == 0) {
+        close(STDERR_FILENO);
+        take((struct buffer) {malloc(100), 1, 2});
+        _exit(0);
+    }
+    int status;
+    waitpid(child, &status, 0);
+    CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT);
+    return 0;
+}
+
 int main(void)
 {
     app = dlopen("app.py", RTLD_NOW);
@@ -409,7 +495,8 @@ int main(void)
         CHECK(linkpy_cast(dlsym(app, "read_point"), read_point)(make_point(1)).kind == FAILED);
         return 0;
     }
-    if (structs() || members() || arguments() || calls() || gives() || given_back() || texts() || values() || threads())
+    if (structs() || members() || arguments() || calls() || gives() || given_back() || texts() || values() || others() || same_address() || nested_text() || threads()
+        || not_taken())
         return 1;
     printf("by_reference: ok\n");
     return 0;

@@ -14,11 +14,14 @@ inline const linkpy_proxies &proxies()
     static const linkpy_proxies *api = nullptr;
     if (api == nullptr)
     {
-        const auto *found = static_cast<const linkpy_proxies *>(PyCapsule_Import("allocs._linkpy", 0));
+        // By itself, as PyCapsule_Import does not say why it failed.
+        PyRef module(PyImport_ImportModule("allocs"));
+        const auto *found = module.get() == nullptr
+            ? nullptr : static_cast<const linkpy_proxies *>(PyCapsule_Import("allocs._linkpy", 0));
         if (found == nullptr)
         {
-            PyErr_Clear();
-            throw Unconvertible("by reference needs the allocs module of pycallocs, run under liballocs");
+            throw Unconvertible("by reference needs the allocs module of pycallocs, run under liballocs ("
+                                + take_exception(false) + ")");
         }
         if (found->version != LINKPY_PROXIES_VERSION)
             throw Unconvertible("the allocs module of pycallocs has version " + std::to_string(found->version)
@@ -55,6 +58,8 @@ public:
 
 inline PyObject *adopt(unsigned char *block)
 {
+    if (!Taking::active)
+        throw std::runtime_error("Unsupported type for T_to_PyObject");
     if (block == nullptr)
         Py_RETURN_NONE;
     return checked(proxies().adopt(block, -1));
@@ -80,7 +85,9 @@ constexpr bool is_struct_pointer = std::is_pointer_v<T> && std::is_class_v<std::
 template <typename T>
 consteval linkpy_kind kind_of()
 {
-    if constexpr (is_text<T>())
+    if constexpr (is_tuple<T>())
+        return LINKPY_VALUE;
+    else if constexpr (is_text<T>())
         return LINKPY_TEXT;
     else if constexpr (is_bytes<T>())
         return LINKPY_BYTES;
@@ -88,14 +95,14 @@ consteval linkpy_kind kind_of()
         return LINKPY_LIST;
     else if constexpr (is_dict<T>())
         return LINKPY_DICT;
-    else if constexpr (!std::is_class_v<T> || is_tagged<T>() || is_bound<T>() || is_object<T>() || is_tuple<T>())
+    else if constexpr (!std::is_class_v<T> || is_tagged<T>() || is_bound<T>() || is_object<T>())
         return LINKPY_VALUE;
     else
         return LINKPY_MEMBERS;
 }
 
 template <typename T>
-PyObject *lend_value(void *address, PyObject *call) noexcept;
+PyObject *lend_value(void *address, int flags, PyObject *call) noexcept;
 
 // What pycallocs has to know of a struct, or of another type that is converted here.
 template <typename T>
@@ -158,6 +165,15 @@ struct Items
     static constexpr std::array<linkpy_slot, 1> slots{slot_of<T>(nullptr, 0)};
 };
 
+template <typename Length>
+consteval int length_size()
+{
+    if constexpr (std::is_enum_v<Length>)
+        return length_size<std::underlying_type_t<Length>>();
+    else
+        return std::is_signed_v<Length> ? -static_cast<int>(sizeof(Length)) : static_cast<int>(sizeof(Length));
+}
+
 template <typename T>
 consteval linkpy_shape shape_of()
 {
@@ -180,6 +196,7 @@ consteval linkpy_shape shape_of()
         shape.flags = std::is_const_v<Item> ? LINKPY_READONLY : 0;
         shape.data = static_cast<std::size_t>(std::meta::offset_of(data).bytes);
         shape.len = static_cast<std::size_t>(std::meta::offset_of(members_of<T>()[1]).bytes);
+        shape.len_size = length_size<typename[:std::meta::type_of(members_of<T>()[1]):]>();
         if constexpr (kind == LINKPY_LIST || kind == LINKPY_DICT)
         {
             using Element = std::remove_const_t<Item>;
@@ -229,7 +246,7 @@ void *member_at(void *address)
 }
 
 template <typename T>
-PyObject *lend_tagged(void *address, PyObject *call)
+PyObject *lend_tagged(void *address, int flags, PyObject *call)
 {
     constexpr auto arms = members_of<T>()[1];
     using Arms = [:std::meta::type_of(arms):];
@@ -239,31 +256,31 @@ PyObject *lend_tagged(void *address, PyObject *call)
     std::size_t index = 0;
     template for (constexpr auto arm : members_of<Arms>())
         if (++index == which)
-            result = lend_at<typename[:std::meta::type_of(arm):]>(member_at<arm>(member_at<arms>(address)), 0, call);
+            result = lend_at<typename[:std::meta::type_of(arm):]>(member_at<arm>(member_at<arms>(address)), flags, call);
     // The error, no value or a wrong tag.
     return result != nullptr ? result : tagged_to_python(copy.get());
 }
 
 template <typename T>
-PyObject *lend_tuple(void *address, PyObject *call)
+PyObject *lend_tuple(void *address, int flags, PyObject *call)
 {
     PyRef result(checked(PyTuple_New(members_of<T>().size())));
     Py_ssize_t i = 0;
     template for (constexpr auto member : members_of<T>())
-        PyTuple_SET_ITEM(result.get(), i++, lend_at<typename[:std::meta::type_of(member):]>(member_at<member>(address), 0, call));
+        PyTuple_SET_ITEM(result.get(), i++, lend_at<typename[:std::meta::type_of(member):]>(member_at<member>(address), flags, call));
     return Py_NewRef(result.get());
 }
 
 // For pycallocs: nullptr with an exception set where another function here throws.
 template <typename T>
-PyObject *lend_value(void *address, PyObject *call) noexcept
+PyObject *lend_value(void *address, int flags, PyObject *call) noexcept
 {
     try
     {
         if constexpr (is_tagged<T>())
-            return lend_tagged<T>(address, call);
+            return lend_tagged<T>(address, flags, call);
         else if constexpr (is_tuple<T>())
-            return lend_tuple<T>(address, call);
+            return lend_tuple<T>(address, flags, call);
         else
             return checked(T_to_PyObject(CopyOf<T>(address).get()));
     }

@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include "pytagged.hpp"
 
 namespace linkpy::py {
@@ -47,6 +48,17 @@ consteval const char *struct_name()
 {
     return std::define_static_string(std::meta::has_identifier(^^T) ? std::string(std::meta::identifier_of(^^T)) : "unnamed");
 }
+
+// While the result of a C function is converted, which gives its memory away.
+struct Taking
+{
+    static inline thread_local bool active = false;
+    const bool outer = std::exchange(active, true);
+    Taking() = default;
+    ~Taking() { active = outer; }
+    Taking(const Taking &) = delete;
+    Taking &operator=(const Taking &) = delete;
+};
 
 // A block of bytes that C gives away, as a body that is Python's (pyproxy.hpp).
 PyObject *adopt(unsigned char *block);
@@ -344,9 +356,9 @@ void free_arm(const T &tagged) noexcept
 template <typename T>
 void free_given(const T &value) noexcept
 {
-    if constexpr (is_text<T>() || is_bytes<T>())
+    if constexpr ((is_text<T>() || is_bytes<T>()) && !is_tuple<T>())
         free_data(value);
-    else if constexpr (is_list<T>() || is_dict<T>())
+    else if constexpr ((is_list<T>() || is_dict<T>()) && !is_tuple<T>())
         free_items(value);
     else if constexpr (is_tagged<T>())
         free_arm(value);

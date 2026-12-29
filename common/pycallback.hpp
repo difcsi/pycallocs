@@ -387,6 +387,7 @@ PyObject *result_to_python(const R &result, const char *name)
     else
         try
         {
+            const Taking taking;
             return T_to_PyObject(result);
         }
         catch (const std::exception &e)

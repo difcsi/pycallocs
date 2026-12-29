@@ -256,3 +256,42 @@ def by_value_in_thread(g, texts, n):
             assert g.read(60000) == want
             assert g.lines(2, 60000) == [want] * 2
     return in_threads(work)
+
+
+def lengths(l):
+    assert l.body == b"abc" and l.text == "caf\xe9" and [i.b for i in l.inners] == [0, 1]
+    return 1
+
+
+def negative(l):
+    return len(l.body)
+
+
+def tuples(p):
+    inner, n = p
+    assert type(p) is tuple and inner.b == 1 and n == 5
+    return 1
+
+
+def constants(t, p, other):
+    for constant in (t, p[1]):
+        try:
+            constant.b = 9
+        except TypeError:
+            continue
+        raise AssertionError("written")
+    other.b = 9
+    return t.b
+
+
+def give_text(environ):
+    return environ["text"]
+
+
+def calls_back(environ, c):
+    assert c(environ) == 1
+    return 1
+
+
+def take(b):
+    return 1

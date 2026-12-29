@@ -10,6 +10,7 @@
 #include <string>
 #include <type_traits>
 #include <unordered_map>
+#include <linkpy_proxies.h>
 
 struct linkpy_object;
 
@@ -205,8 +206,8 @@ bool fits_integer(PyObject *value, T &out)
     return fits;
 }
 
-// The bytes of a proxy that is a text or a body of C's (linkpy_proxies.h), set by
-// pyproxy.hpp once there can be some: 0 if the object is none.
+// data_of of linkpy_proxies.h, for a proxy that is a text or a body of C's, set by
+// pyproxy.hpp once there can be some.
 inline int (*proxy_data)(PyObject *object, void **data, std::size_t *len) = nullptr;
 
 // The bytes in a value of Python's.
@@ -214,6 +215,7 @@ struct Bytes
 {
     const char *data = nullptr;
     std::size_t len = 0;
+    bool stays = true;   // as long as the object: not C's memory that is only lent
 };
 
 inline bool is_text_proxy(PyObject *value)
@@ -246,12 +248,12 @@ inline bool has_bytes(PyObject *value, bool text, Bytes &out, PyRef &encoded)
     {
         void *data;
         std::size_t len;
-        if (proxy_data == nullptr || !proxy_data(value, &data, &len)
-            || (!text && is_text_proxy(value)))
+        const int found = proxy_data == nullptr ? LINKPY_NO_DATA : proxy_data(value, &data, &len);
+        if (found == LINKPY_NO_DATA || (!text && is_text_proxy(value)))
             return false;
         if (data == nullptr && len != 0)
             PyErr_SetString(PyExc_ReferenceError, "C's memory is gone");
-        out = {static_cast<const char *>(data), len};
+        out = {static_cast<const char *>(data), len, found == LINKPY_STAYS};
     }
     return true;
 }
@@ -268,9 +270,14 @@ inline std::unordered_map<const void *, LentBytes> &lent_bytes()
     return *lent;
 }
 
+// What C gets without bytes: another object may have its data at an empty one's address.
+inline constexpr char no_bytes[1] = "";
+
 // linkpy_release of such data; false if C has none at the address.
 inline bool release_bytes(const void *address)
 {
+    if (address == no_bytes)
+        return true;
     const auto lent = lent_bytes().find(address);
     if (lent == lent_bytes().end())
         return false;
@@ -308,8 +315,17 @@ bool give_bytes(PyObject *value, Buffer &out)
     }
     if constexpr (std::is_const_v<std::remove_pointer_t<Data>>)
     {
-        if (bytes.data != nullptr)
+        if (n == 0)
+            bytes.data = no_bytes;
+        else
         {
+            if (!bytes.stays)
+            {
+                if ((encoded.p = PyBytes_FromStringAndSize(nullptr, static_cast<Py_ssize_t>(n))) == nullptr)
+                    return false;
+                copy_from_c(PyBytes_AS_STRING(encoded.p), bytes.data, n);
+                bytes.data = PyBytes_AS_STRING(encoded.p);
+            }
             const auto [lent, first] = lent_bytes().try_emplace(bytes.data, LentBytes{encoded.p != nullptr ? encoded.p : value, 0});
             ++lent->second.times;
             if (first)

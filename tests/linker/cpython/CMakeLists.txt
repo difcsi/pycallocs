@@ -179,10 +179,11 @@ foreach(_case no_dwarf compile_failure usage_error output_is_input no_template n
 endforeach()
 
 # refused_types: the tagged structs, unions and functions a stub header may not use.
+linkstub_build_cmd(_refused_types_cmd CALLEE python)
 add_test(NAME linkpygen_refused_types
     COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_refused_types.sh"
             $<TARGET_FILE:pystubgen> $<TARGET_FILE:linkpygen> "${LINKPY_TEMPLATE}" "${CMAKE_C_COMPILER}"
-            "${LINKPY_ROOT}/lua/template_host_lua.cpp" "${LINKPY_ROOT}/include")
+            "${LINKPY_ROOT}/lua/template_host_lua.cpp" "${LINKPY_ROOT}/include" "${_refused_types_cmd}")
 
 # prelink_missing_function: linkpygen checks the Python functions as the
 # auditor does, unless --no-check.
@@ -504,7 +505,7 @@ if(LINKPY_FFI_LIB)
         add_linkpy_alaska_twin(by_reference ALLOCS)
         get_test_property(python_by_reference ENVIRONMENT _ref_env)
         set(_ref_env "${_ref_env};BY_REFERENCE_FAILS=1")
-        set(_no_allocs "by reference needs the allocs module of pycallocs, run under liballocs$")
+        set(_no_allocs "by reference needs the allocs module of pycallocs, run under liballocs (ModuleNotFoundError: ")
         set(_no_types "ValueError: liballocs has no type 'struct point'$")
         foreach(_case allocs types)
             add_test(NAME python_by_reference_no_${_case}

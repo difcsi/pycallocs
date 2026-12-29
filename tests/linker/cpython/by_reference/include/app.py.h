@@ -85,3 +85,22 @@ typedef struct reply by_value(struct giver g, struct texts t, long size);
 
 typedef struct reply steady(const struct environ *environ, struct point *p, struct texts t, const unsigned char *data, linkpy_len len, const char *name, int n);
 typedef struct reply in_thread(const struct reader *r, const struct writer *w, int n);
+
+/* Lengths of other sizes, a tuple that could be a list, and const above other structs. */
+struct int_bytes { const unsigned char *data; int len; };
+struct byte_text { const linkpy_latin1 *data; unsigned char len; };
+struct short_inners { struct inner *items; short len; };
+struct lengths { struct int_bytes body; struct byte_text text; struct short_inners inners; };
+struct pointer_and_number { struct inner *_0; int _1; };
+struct tagged_inner { enum { NO_INNER, INNER } kind; union { struct inner in; } u; };
+struct pair { int _0; struct inner _1; };
+typedef struct reply lengths(const struct lengths *l);
+typedef struct reply tuples(const struct pointer_and_number *p);
+typedef struct reply constants(const struct tagged_inner *t, const struct pair *p, struct tagged_inner *other);
+
+struct status_caller { struct reply (*fn)(void *self, linkpy_object environ); void *self; };
+typedef struct status give_text(linkpy_object environ);
+typedef struct reply calls_back(const struct environ *environ, struct status_caller c);
+
+struct buffer { unsigned char *data; int n; int m; };
+extern int take(struct buffer b);

@@ -619,12 +619,15 @@ What each struct is to Python is the same as by value:
 | tagged struct, tuple, function, object of functions | the value, tuple, callable or object | the same; structs in them are proxies |
 
 In memory that is lent, pointers to structs are followed at any depth, and NULL is
-`None`. A pointer to `const` cannot be written through. Numbers can be assigned, other
-members cannot. A pointer with its `linkpy_len` as parameters is by reference too.
+`None`. Integers, floating-point numbers and `_Bool`s can be assigned; enums and all other
+members cannot. Nothing can be written through a pointer to `const`, but `const` on a
+member itself has no effect. A pointer with its `linkpy_len` as parameters is by reference
+too.
 
 **What proxies are refused by.** Python code can use them as the real thing. Python's own
 C code often wants a real `str`: `",".join([text])`, `re.match(pattern, text)`,
-`json.dumps(text)` and `text in "a real str"` raise `TypeError`, and need `str(text)`.
+`json.dumps(text)` and `text in "a real str"` raise `TypeError`, and need `str(text)`. A C
+function that takes a list needs `list(items)`.
 
 **How long memory lives.** During the call Python reads C's memory. If Python still has a
 proxy when the call returns, the memory it is on stays, even if C frees it: heap memory is
@@ -651,8 +654,10 @@ Programs without such pointers need none of this. A pointer to a struct in an or
 `extern` function is the older proxy of pycallocs, as before.
 
 **What is refused**, when the library is loaded or prelinked, with the reason: a pointer to
-a struct that is not defined or has a member Python cannot take, a pointer to a struct as
-the result of a C function, and one inside a struct passed by value. The Lua side, VM hosts
+a struct that is not defined, has no name (`typedef struct { ... } request;`), comes from a
+system header or has a member Python cannot take; a pointer to a `volatile` struct; a
+pointer to a struct as the result of a C function, and one inside a struct passed by value.
+In a function that Python returns, such a pointer is an address instead, as before. The Lua side, VM hosts
 and the uniqtype mode do not support this. See the `python_by_reference` test.
 
 ### C compiled by Alaska

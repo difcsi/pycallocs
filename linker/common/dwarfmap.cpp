@@ -354,20 +354,23 @@ bool has_len(std::vector<Dwarf_Die> &owners, std::size_t at)
 
 const char *const LONE_LEN = "a linkpy_len has to follow a pointer to its data";
 
-// Whether a pointer type points to something const.
-bool points_to_const(Dwarf_Die *pointer)
+// Whether a pointer type points to something with that qualifier.
+bool points_to_qualified(Dwarf_Die *pointer, int qualifier)
 {
     Dwarf_Attribute attr;
     Dwarf_Die t = *pointer;
     while (dwarf_attr(&t, DW_AT_type, &attr) != nullptr && dwarf_formref_die(&attr, &t) != nullptr)
     {
-        if (dwarf_tag(&t) == DW_TAG_const_type)
+        const int tag = dwarf_tag(&t);
+        if (tag == qualifier)
             return true;
-        if (dwarf_tag(&t) != DW_TAG_typedef && dwarf_tag(&t) != DW_TAG_volatile_type)
+        if (tag != DW_TAG_typedef && tag != DW_TAG_const_type && tag != DW_TAG_volatile_type)
             break;
     }
     return false;
 }
+
+bool points_to_const(Dwarf_Die *pointer) { return points_to_qualified(pointer, DW_TAG_const_type); }
 
 // The declaration of `name` with `owner`'s type, as (all before the name, the
 // name and all after it). Enums, unions and structs are written out in place.
@@ -702,11 +705,26 @@ struct Problem
     std::string text() const { return what + (member.empty() ? "" : " (member '" + member + "')"); }
 };
 
+bool cxx_keyword(const std::string &name)
+{
+    static const std::set<std::string> words = {
+        "alignas", "alignof", "and", "and_eq", "asm", "bitand", "bitor", "bool", "catch", "char8_t", "char16_t", "char32_t", "class",
+        "compl", "concept", "const_cast", "consteval", "constexpr", "constinit", "co_await", "co_return", "co_yield", "decltype",
+        "delete", "dynamic_cast", "explicit", "export", "false", "friend", "mutable", "namespace", "new", "noexcept", "not", "not_eq",
+        "nullptr", "operator", "or", "or_eq", "private", "protected", "public", "reinterpret_cast", "requires", "static_assert",
+        "static_cast", "template", "this", "thread_local", "throw", "true", "try", "typeid", "typename", "using", "virtual",
+        "wchar_t", "xor", "xor_eq"};
+    return words.contains(name);
+}
+
 Problem layout_problem(Dwarf_Die *type)
 {
     Dwarf_Word size, align;
     if (const std::string field = bit_field(type); !field.empty())
         return {"'" + field + "' is a bit-field", ""};
+    for (Dwarf_Die &m : children(type, DW_TAG_member))
+        if (cxx_keyword(die_name(&m)))
+            return {"'" + die_name(&m) + "' is a keyword of C++", ""};
     if (!default_layout(type, size, align))
         return {"its layout is not C's default one (is it packed or aligned?)", ""};
     return {};
@@ -932,6 +950,27 @@ bool block_of_bytes(Dwarf_Die *owner)
         && !points_to_const(&t) && peeled_type(&t, &pointee) && die_name(&pointee) == "unsigned char";
 }
 
+const Problem UNNAMED{"is an unnamed struct; give it a name", ""};
+
+// Why the linkstub's struct of that name, and so a proxy, would not be C's.
+Problem lent_problem(Dwarf_Die *type)
+{
+    const char *file = dwarf_decl_file(type);
+    const std::string from = file != nullptr ? file : "";
+    if (!die_name(type).starts_with("linkpy_") && (from.starts_with("/usr/include/") || from.starts_with("/usr/lib/")))
+        return {"'" + type_name(type) + "' is defined by a system header", ""};
+    for (Dwarf_Die &m : children(type, DW_TAG_member))
+    {
+        Dwarf_Die t;
+        Dwarf_Word size;
+        if (die_name(&m).empty())
+            return {"has a member without a name", ""};
+        if (peeled_type(&m, &t) && (dwarf_aggregate_size(&t, &size) != 0 || size == 0))
+            return {"'" + die_name(&m) + "' has no size", ""};
+    }
+    return {};
+}
+
 // Whether the types of a signature can become Python values.
 struct ToPython
 {
@@ -970,8 +1009,14 @@ Problem ToPython::value(Dwarf_Die *owner)
         if (how == GIVEN && block_of_bytes(owner))
             return {};
         if (how == LENT && points_to_struct(owner))
-            return die_name(&pointee).empty() && referenced_type(&t).ends_with("void")
-                ? Problem{"is an unnamed struct; give it a name", ""} : value(&t);
+        {
+            if (points_to_qualified(&t, DW_TAG_volatile_type))
+                return none;
+            Dwarf_Die tag, arms;
+            const bool named = !die_name(&pointee).empty()
+                || (tagged_parts(&pointee, &tag, &arms) && !referenced_type(&t).ends_with("void"));
+            return named ? value(&t) : UNNAMED;
+        }
         return peeled_type(&t, &pointee) && die_name(&pointee) == "char" && !named_type(&t, "linkpy_latin1")
             ? Problem{} : none;
     case DW_TAG_array_type:
@@ -995,6 +1040,8 @@ Problem ToPython::counted(Dwarf_Die *owner)
         return die_name(&item).empty() ? Problem{"is an unnamed struct; give it a name", ""} : structure(&item);
     if (kind == "bytes" && peeled_type(owner, &t) && (named_type(&t, "linkpy_latin1") || die_name(&item) == "unsigned char"))
         return {};
+    if (kind == "bytes" && die_name(&item) == "char")
+        return {"a char * with a linkpy_len has to be a linkpy_latin1 * or unsigned char *", ""};
     return {LONE_LEN, ""};
 }
 
@@ -1005,6 +1052,8 @@ Problem ToPython::structure(Dwarf_Die *type)
     if (!seen.insert({dwarf_dieoffset(type), how}).second)
         return {};
     if (const Problem p = layout_problem(type))
+        return p;
+    if (const Problem p = how == LENT ? lent_problem(type) : Problem{})
         return p;
     std::vector<Dwarf_Die> members = children(type, DW_TAG_member);
     const auto each_member = [&]() -> Problem {
@@ -1034,6 +1083,8 @@ Problem ToPython::structure(Dwarf_Die *type)
         if (named_type(&members[1], "linkpy_dict_len")
             && (pair.size() != 2 || die_name(&pair[0]) != "key" || die_name(&pair[1]) != "value"))
             return Problem{"the items of a dict must be structs of key and value", ""}.in(&members[0]);
+        if (how == LENT && die_name(type).empty() && named_type(&members[1], "linkpy_dict_len"))
+            return UNNAMED;
         const Problem p = structure(&item);
         return p ? p.in(&members[0]) : p;
     }
@@ -1061,7 +1112,7 @@ Problem ToPython::structure(Dwarf_Die *type)
     }
 
     if (how == LENT && die_name(type).empty())
-        return {"is an unnamed struct; give it a name", ""};
+        return UNNAMED;
     return each_member();
 }
 
