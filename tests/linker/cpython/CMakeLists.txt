@@ -425,7 +425,7 @@ add_test(NAME python_tagged_messages
             "^linkpy: ERROR: mytest\\.get: no arm of its return type takes a Python str$"
             "^linkpy: ERROR: mytest\\.get_tiny: no arm of its return type takes a Python NoneType$"
             "^ValueError: boom$" "^SystemExit: 3$" "^OverflowError: "
-            "^linkpy: ERROR: linkpy_release: not a function LinkPy returned$"
+            "^linkpy: ERROR: linkpy_release: not something LinkPy returned$"
             "^AttributeError: module 'mytest' has no attribute 'gone'")
 set_tests_properties(python_tagged_messages PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tagged_return"
@@ -443,7 +443,7 @@ if(LINKPY_FFI_LIB)
     get_test_property(python_iter_return ENVIRONMENT _iter_return_env)
     add_test(NAME python_iter_messages
         COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_tagged_messages.sh" $<TARGET_FILE:python_iter_return_main>
-                "^linkpy: ERROR: linkpy_release: not a function LinkPy returned$"
+                "^linkpy: ERROR: linkpy_release: not something LinkPy returned$"
                 "^linkpy: ERROR: streams\\.open_stream: an item is None$"
                 "^linkpy: ERROR: streams\\.open_stream: no arm of its return type takes a Python str$"
                 "^linkpy: ERROR: streams\\.get_op: no arm of its return type takes a Python list$"
@@ -520,6 +520,17 @@ set_tests_properties(python_values_messages PROPERTIES
 # str_len: linkpy_str, and a pointer and its linkpy_len as one value among members
 # and parameters.
 add_linkpy_test(str_len LANG python PRELINK)
+
+# lent_bytes: const data in a result is that of Python's bytes object itself.
+add_linkpy_test(lent_bytes LANG python PRELINK)
+get_test_property(python_lent_bytes ENVIRONMENT _lent_env)
+add_test(NAME python_lent_bytes_messages
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_tagged_messages.sh" $<TARGET_FILE:python_lent_bytes_main>
+            "^linkpy: ERROR: linkpy_release: not something LinkPy returned$"
+            "^linkpy: ERROR: lent\\.body: no arm of its return type takes a Python int$")
+set_tests_properties(python_lent_bytes_messages PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/lent_bytes"
+    ENVIRONMENT "${_lent_env}")
 
 # object: a struct of C functions and their void *self as a Python object.
 add_linkpy_test(object LANG python PRELINK)

@@ -25,9 +25,9 @@ typedef struct linkpy_any *linkpy_object;
 extern "C" {
 #endif
 
-/* Give back a function pointer or linkpy_object that a function written in Python
- * returned, or what linkpy_cast made. Call it once for each, when done with it;
- * NULL is ignored. */
+/* Give back a function pointer, linkpy_object or const data that a function written in
+ * Python returned, or what linkpy_cast made. Call it once for each, when done with it;
+ * NULL is ignored. (Data that is not const is a copy, for free().) */
 void linkpy_release(void (*fn)(void));
 #define linkpy_release(fn) linkpy_release((void (*)(void)) (fn))
 

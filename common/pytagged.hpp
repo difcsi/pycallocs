@@ -8,6 +8,7 @@
 #include <limits>
 #include <string>
 #include <type_traits>
+#include <unordered_map>
 
 struct linkpy_object;
 
@@ -155,9 +156,36 @@ bool fits_integer(PyObject *value, T &out)
     return fits;
 }
 
-// Bytes copied to a malloc()ed buffer that is C's to free, with their length.
+// The bytes objects whose data C has, by its address, and how often it was given it.
+struct LentBytes
+{
+    PyObject *object;
+    std::size_t times;
+};
+inline std::unordered_map<const void *, LentBytes> &lent_bytes()
+{
+    static auto *lent = new std::unordered_map<const void *, LentBytes>; // for atexit too
+    return *lent;
+}
+
+// linkpy_release of such data; false if C has none at the address.
+inline bool release_bytes(const void *address)
+{
+    const auto lent = lent_bytes().find(address);
+    if (lent == lent_bytes().end())
+        return false;
+    PyObject *object = lent->second.object;
+    if (--lent->second.times == 0)
+        lent_bytes().erase(lent);
+    if (Py_IsInitialized())
+        Py_DECREF(object);
+    return true;
+}
+
+// Bytes and their length: the object's own if C has them as const, until linkpy_release,
+// else copied to a malloc()ed buffer that is C's to free.
 template <typename Buffer>
-bool copy_bytes(PyObject *value, Buffer &out)
+bool give_bytes(PyObject *value, Buffer &out)
 {
     constexpr auto data = members_of<Buffer>()[0];
     constexpr auto len = members_of<Buffer>()[1];
@@ -168,6 +196,16 @@ bool copy_bytes(PyObject *value, Buffer &out)
         PyErr_Format(PyExc_OverflowError, "the length of %zu bytes does not fit a C integer of %zu bytes",
                      n, sizeof(Length));
         return false;
+    }
+    using Data = [:std::meta::type_of(data):];
+    if constexpr (std::is_const_v<std::remove_pointer_t<Data>>)
+    {
+        const char *own = PyBytes_AS_STRING(value);
+        ++lent_bytes().try_emplace(own, LentBytes{value, 0}).first->second.times;
+        Py_INCREF(value);
+        out.[:data:] = reinterpret_cast<Data>(own);
+        out.[:len:] = static_cast<Length>(n);
+        return true;
     }
     void *copy = std::malloc(n ? n : 1);
     if (copy == nullptr)
@@ -236,7 +274,7 @@ bool fill_arm(PyObject *value, Origin from, Arm &out)
         }
     }
     else if constexpr (std::is_class_v<Arm>)
-        return copy_bytes(value, out);
+        return give_bytes(value, out);
     return true;
 }
 

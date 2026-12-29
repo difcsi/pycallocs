@@ -269,6 +269,8 @@ F make_closure(PyObject *value, Origin from)
 // linkpy_release; false for an address C did not get to release.
 inline bool release(void *address)
 {
+    if (release_bytes(address))
+        return true;
     const auto it = closures().find(address);
     if (it == closures().end())
         return handles != nullptr && handles->release(address);
@@ -293,5 +295,5 @@ extern "C" void linkpy_release(void (*fn)(void))
     if (Py_IsInitialized())
         gil.emplace();
     if (!release(reinterpret_cast<void *>(fn)))
-        std::fprintf(stderr, "linkpy: ERROR: linkpy_release: not a function LinkPy returned\n");
+        std::fprintf(stderr, "linkpy: ERROR: linkpy_release: not something LinkPy returned\n");
 }

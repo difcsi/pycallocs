@@ -61,6 +61,8 @@ refused bad_arm "$(tagged 'E, A' 'int *p;') $f" \
     "return type 'struct s': arm 'p' of type 'int \*' takes no Python value"
 refused same_kind "$(tagged 'E, A, B' 'int i; long l;') $f" \
     "return type 'struct s': arms 'i' and 'l' both take a Python int"
+refused const_and_copy "$(tagged 'E, A, B' 'struct { const unsigned char *data; unsigned long len; } own; struct { unsigned char *data; unsigned long len; } copy;') $f" \
+    "return type 'struct s': arms 'own' and 'copy' both take a Python bytes"
 refused no_end "$(tagged 'E, A' 'int (*next)(void);') $f" \
     "return type 'struct s': arm 'next' takes no parameters, so it must return a tagged struct with a no-value tag"
 refused fn_parameter "struct v { union { int i; float f; } u; }; $(tagged 'E, A' 'int (*g)(struct v x);') $f" \

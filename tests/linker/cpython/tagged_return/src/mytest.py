@@ -15,6 +15,10 @@ def get(which):
 def get_tiny(which):
     return VALUES[which]
 
+OWN = b"own bytes"
+def get_own(): return OWN
+def own_address(): return id(OWN) + bytes.__basicsize__ - 1
+
 def get_narrow(which):
     return [65, 1.5, 1e300, float("inf"), 256][which]
 
