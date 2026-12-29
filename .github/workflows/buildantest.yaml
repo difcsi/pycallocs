@@ -109,3 +109,18 @@ jobs:
       # The tests are independent processes: in parallel they take seconds, not minutes.
       - name: Test
         run: ctest --test-dir build --output-on-failure -j 16
+      # The Lua fork's native mode includes vmextensions/common/handle_query.h, and nothing above
+      # builds it. The fork is removed again: linkpy would take its interpreter in the next run.
+      - name: Native Lua
+        if: matrix.alaska == 'main-rc'
+        run: |
+          trap 'git submodule deinit -q -f contrib/lua' EXIT
+          git submodule update --init --depth 1 contrib/lua
+          stackscan=$RUNNER_TEMP/stackscan; mkdir -p "$stackscan"
+          ln -sfn "$GITHUB_WORKSPACE/vmextensions/common" "$stackscan/include"
+          export PYCALLOCS_BUILD=$GITHUB_WORKSPACE/build/pycallocs LIBALLOCS=$LIBALLOCS_SRC
+          make -C contrib/lua -j $(nproc) LIBALLOCS_CONFIG=1 LIBALLOCS_HOME="$LIBALLOCS_SRC" \
+            STACKSCAN_HOME="$stackscan" ALASKA_HOME="$ALASKA_SRC/opt/alaska-refcount-gc-anchorage" \
+            BASETYPES_PROVIDER="$PYCALLOCS_BUILD/basetypes/libbasetypes_provider.so"
+          # gc_handle_hold tells by raw address whether an object is still there. stderr is liballocs' tracing.
+          ALASKA_NO_COMPACT=1 tests/vmextensions/lua/run_tests.sh --native 2>/dev/null
