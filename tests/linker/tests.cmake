@@ -441,8 +441,9 @@ function(add_linkpy_byref_test name)
     set(main_exe "${work_dir}/${test_name}_main")
     add_custom_command(
         OUTPUT "${main_exe}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${work_dir}/meta"
         COMMAND ${CMAKE_COMMAND} -E env "LIBALLOCS=${LINKPY_LIBALLOCS_DIR}"
-                "LIBALLOCS_OCAML_PREFIX=${LINKPY_OCAML_PREFIX}"
+                "LIBALLOCS_OCAML_PREFIX=${LINKPY_OCAML_PREFIX}" "META_BASE=${work_dir}/meta"
                 "${LINKPY_ALLOCSCC}" -std=gnu11 -g
                 "-I${include_dir}" "${test_dir}/src/main.c"
                 -o "${main_exe}" "-L${work_dir}" -linit "-Wl,-rpath,${work_dir}"
@@ -456,7 +457,7 @@ function(add_linkpy_byref_test name)
     add_test(NAME ${test_name} COMMAND "${main_exe}")
     set_tests_properties(${test_name} PROPERTIES
         WORKING_DIRECTORY "${work_dir}"
-        ENVIRONMENT "LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache;LD_AUDIT=$<TARGET_FILE:${audit_lib}>;TEMPLATE_PATH=${template};LINKSTUB_BUILD_CMD=${linkstub_cmd};INIT_DWARF_PATH=${work_dir}/libinit.so;LD_PRELOAD=${LINKPY_LIBALLOCS_PRELOAD}:${LINKPY_BASETYPES_PROVIDER};${vm_env};LD_LIBRARY_PATH=${LINKPY_LIBALLOCS_DIR}/lib;GLIBC_TUNABLES=glibc.rtld.optional_static_tls=524288")
+        ENVIRONMENT "LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache;LD_AUDIT=$<TARGET_FILE:${audit_lib}>;TEMPLATE_PATH=${template};LINKSTUB_BUILD_CMD=${linkstub_cmd};INIT_DWARF_PATH=${work_dir}/libinit.so;META_BASE=${work_dir}/meta;LD_PRELOAD=${LINKPY_LIBALLOCS_PRELOAD}:${LINKPY_BASETYPES_PROVIDER};${vm_env};LD_LIBRARY_PATH=${LINKPY_LIBALLOCS_DIR}/lib;GLIBC_TUNABLES=glibc.rtld.optional_static_tls=524288")
 
     if(NOT (ARG_UNIQTYPE AND LINKPY_UNIQTYPE))
         return()
@@ -483,6 +484,27 @@ function(add_linkpy_byref_test name)
     set_tests_properties(${uq_name} PROPERTIES
         WORKING_DIRECTORY "${uq_dir}"
         ENVIRONMENT "LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache-uq;${LINKPY_UQ_ENV};${vm_env};META_BASE=${uq_dir}/meta")
+endfunction()
+
+# ---------------------------------------------------------------------------
+# linkpy_run_with_allocs(<test>)
+#
+# Runs a test of add_linkpy_test under liballocs, with the allocs extension on
+# Python's path and the types of <test>_main, which has debugging information, under
+# the META_BASE it runs with.
+# ---------------------------------------------------------------------------
+function(linkpy_run_with_allocs test)
+    set(meta "${CMAKE_CURRENT_BINARY_DIR}/${test}_meta")
+    add_custom_command(TARGET ${test}_main POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E rm -rf "${meta}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${meta}"
+        COMMAND make -s -f "${LINKPY_LIBALLOCS_DIR}/tools/Makefile.meta" "META_BASE=${meta}"
+                "${meta}$<TARGET_FILE:${test}_main>-meta.so" > "${meta}/log" 2>&1
+        COMMENT "linkpy ${test}: liballocs' types"
+        VERBATIM)
+    get_test_property(${test} ENVIRONMENT env)
+    set_tests_properties(${test} PROPERTIES ENVIRONMENT
+        "${env};META_BASE=${meta};PYTHONPATH=${LINKPY_ALLOCS_PYTHONPATH};LD_PRELOAD=${LINKPY_LIBALLOCS_PRELOAD}:${LINKPY_BASETYPES_PROVIDER};LD_LIBRARY_PATH=${LINKPY_LIBALLOCS_DIR}/lib;GLIBC_TUNABLES=glibc.rtld.optional_static_tls=524288")
 endfunction()
 
 # ---------------------------------------------------------------------------

@@ -489,6 +489,33 @@ if(LINKPY_FFI_LIB)
                 "${CMAKE_CURRENT_SOURCE_DIR}/dlfcn/lib/header.cpp")
     # dlfcn_types: a stub library with types and no functions.
     add_linkpy_test(dlfcn_types LANG python PRELINK)
+
+    # by_reference: pointers to structs in casts and in functions that are returned
+    # lend C's memory. The program is built by the plain compiler; liballocs has its
+    # types from its debugging information. by_reference_no_allocs and _no_types: what
+    # stderr says without the extension, and without those types.
+    if(LINKPY_BYREF_TESTS)
+        add_linkpy_test(by_reference LANG python PRELINK)
+        foreach(_test python_by_reference python_by_reference_prelinked)
+            target_compile_options(${_test}_main PRIVATE -g)
+            linkpy_run_with_allocs(${_test})
+        endforeach()
+        get_test_property(python_by_reference ENVIRONMENT _ref_env)
+        set(_ref_env "${_ref_env};BY_REFERENCE_FAILS=1")
+        set(_no_allocs "by reference needs the allocs module of pycallocs, run under liballocs$")
+        set(_no_types "ValueError: liballocs has no type 'struct point'$")
+        foreach(_case allocs types)
+            add_test(NAME python_by_reference_no_${_case}
+                COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_tagged_messages.sh" $<TARGET_FILE:python_by_reference_main>
+                        "^linkpy: ERROR: app\\.read_point: argument 1: ${_no_${_case}}")
+        endforeach()
+        list(FILTER _ref_env EXCLUDE REGEX "^META_BASE=")
+        set_tests_properties(python_by_reference_no_types PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/by_reference" ENVIRONMENT "${_ref_env};META_BASE=/nonexistent")
+        list(FILTER _ref_env EXCLUDE REGEX "^(PYTHONPATH|LD_PRELOAD)=")
+        set_tests_properties(python_by_reference_no_allocs PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/by_reference" ENVIRONMENT "${_ref_env}")
+    endif()
 endif()
 
 # callback: C functions passed to Python as callables, their arguments, results

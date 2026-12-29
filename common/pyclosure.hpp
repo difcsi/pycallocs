@@ -8,6 +8,7 @@
 #include <unordered_map>
 #include <vector>
 #include "pycpputils.hpp"
+#include "pyproxy.hpp"
 
 namespace linkpy::py {
 
@@ -194,11 +195,13 @@ void closure_call(Closure &c, void *ret, void **args, std::index_sequence<I...>)
     // C may release the function while it runs.
     PyRef target(Py_NewRef(c.target));
     const std::shared_ptr<const OwnOrigin> from = c.from;
+    [[maybe_unused]] static constexpr auto kept = arguments_of<Args...>();
+    [[maybe_unused]] Lending lending;
     if constexpr (std::is_void_v<R>)
-        call_void(target.get(), *static_cast<Args *>(args[I])...);
+        call_void(target.get(), argument<kept[I], Args...>(args, lending)...);
     else
     {
-        R result = enter<R>(c, target.get(), from->get(), *static_cast<Args *>(args[I])...);
+        R result = enter<R>(c, target.get(), from->get(), argument<kept[I], Args...>(args, lending)...);
         // libffi wants a small integer widened to a register.
         if constexpr ((std::is_integral_v<R> || std::is_enum_v<R>) && sizeof(R) < sizeof(ffi_arg))
             *static_cast<ffi_arg *>(ret) = static_cast<ffi_arg>(result);
@@ -211,7 +214,8 @@ template <typename R, typename... Args>
 void closure_entry(ffi_cif *, void *ret, void **args, void *user) noexcept
 {
     GilGuard gil;
-    closure_call<R, Args...>(*static_cast<Closure *>(user), ret, args, std::index_sequence_for<Args...>());
+    closure_call<R, Args...>(*static_cast<Closure *>(user), ret, args,
+                             std::make_index_sequence<arguments_of<Args...>().size()>());
 }
 
 inline void destroy(Closure *c)
