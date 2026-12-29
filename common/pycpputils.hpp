@@ -327,6 +327,8 @@ PyObject *T_to_PyObject(const T &value)
         }
         return function;
     }
+    else if constexpr (is_object<T>())
+        return object_to_python(value);
     else if constexpr (is_text<T>())
         return text_to_python(value);
     else if constexpr (is_bytes<T>())

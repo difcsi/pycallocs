@@ -218,7 +218,7 @@ struct every {
 extern int f(int req, struct wsgi_start_response start_response, struct every every);' \
     --keep-source "$tmp/stub.cpp"
 source=$(tr -s ' \n' '  ' < "$tmp/stub.cpp" | sed 's/\* /*/g')
-has '#include <pycallback.hpp>'
+has '#include <pyobject.hpp>'
 has 'struct wsgi_str { const linkpy::py::latin1 *data; long unsigned int len; };'
 has 'struct wsgi_header { struct wsgi_str name; struct wsgi_str value; };'
 has 'struct wsgi_headers { const struct wsgi_header *items; long unsigned int len; };'

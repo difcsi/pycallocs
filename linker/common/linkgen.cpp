@@ -243,7 +243,7 @@ std::string generate(const std::vector<FunLinkEntry> &linkmap, const Options &op
     in.close();
     out << std::endl;
     if (std::ranges::any_of(linkmap, &FunLinkEntry::takes_functions))
-        out << "#include <pycallback.hpp>\n";
+        out << "#include <pyobject.hpp>\n";
     if (std::ranges::any_of(linkmap, &FunLinkEntry::returns_closure))
         out << "#include <pyclosure.hpp>\n";
     else if (opts.callee == Callee::Python)

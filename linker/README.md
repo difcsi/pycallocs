@@ -518,6 +518,22 @@ In Python, `write` is an ordinary callable: `write(b"data")` calls
 Python may keep the callable and call it later or from another thread, so
 whatever `self` points to must live as long as Python can call it.
 
+**Several functions** before one `void *self` arrive as an object with methods of
+the members' names:
+
+```c
+struct input {
+    struct data (*read)(void *self, const ssize_t *size);
+    struct line (*next)(void *self);
+    void *self;
+};
+```
+
+`input.read()` and `input.read(10)` both work. A function named `next` that takes
+only `self` and returns a tagged struct with a no-value tag is not a method: it
+makes the object an iterator, which ends when there is no value. None of the
+functions may be NULL.
+
 **Arguments** are positional. Their C type decides what Python may pass:
 
 | C parameter | Python value |
@@ -528,11 +544,13 @@ whatever `self` points to must live as long as Python can call it.
 | the same with `const linkpy_latin1 *` | `str`, as Latin-1, or `bytes` |
 | struct of a pointer to structs and an integer | list or tuple of what each struct takes |
 | any other struct | tuple with one item per member, or object with the members as attributes |
+| pointer to a `const` number of more than one byte, or to a `const _Bool` | as the number |
 | `linkpy_object` | anything; NULL for `None` |
 
-`linkpy_latin1` and `linkpy_object` are in `linkpy.h`, and only for arguments of
-such functions. `linkpy_object` arguments at the end may be left out, and are
-then NULL. What C gets is only valid until it returns, and is not C's to free.
+`linkpy_latin1` and `linkpy_object` are in `linkpy.h`; `linkpy_object` is only
+for these arguments. `linkpy_object` arguments and pointers to numbers may be
+left out at the end, and are then NULL. What C gets is only valid until it
+returns, and is not C's to free.
 
 An argument of the wrong type is a `TypeError` that says where it is
 (`writer() argument 1: expected bytes, not str`), a number that does not fit an
@@ -553,7 +571,7 @@ The GIL is held while the C function runs.
 function pointer without its `void *`, one returned outside a tagged struct, a
 variadic one, and arguments and results of other types, among them dicts and
 tagged structs as arguments. The Lua side, VM hosts and the uniqtype mode do
-not support functions. See the `python_callback` and `python_wsgi_return` tests.
+not support functions. See the `python_callback`, `python_object` and `python_wsgi_return` tests.
 
 ## Hosting in a long-running program
 

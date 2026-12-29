@@ -117,6 +117,11 @@ consteval bool is_array()
         return false;
 }
 
+// A pointer to a const number: NULL if Python leaves the argument out.
+template <typename T>
+constexpr bool is_optional_number = std::is_pointer_v<T> && !std::is_same_v<T, const char *>
+    && std::is_const_v<std::remove_pointer_t<T>> && std::is_arithmetic_v<std::remove_pointer_t<T>>;
+
 template <typename T>
 bool from_python(PyObject *value, T &out, Arguments &held, const Place &at);
 
@@ -282,6 +287,13 @@ bool from_python(PyObject *value, T &out, Arguments &held, const Place &at)
         }
         return true;
     }
+    else if constexpr (is_optional_number<T>)
+    {
+        using Number = std::remove_const_t<std::remove_pointer_t<T>>;
+        auto *number = static_cast<Number *>(held.zeroed(1, sizeof(Number)));
+        out = number;
+        return number != nullptr && from_python(value, *number, held, at);
+    }
     else if constexpr (std::is_same_v<T, const char *>)
     {
         if (value == Py_None)
@@ -367,16 +379,26 @@ PyObject *result_to_python(const R &result, const char *name)
 }
 
 template <typename F>
+struct FunctionType;
+
+template <typename R, typename... Args>
+struct FunctionType<R (*)(void *, Args...)>
+{
+    using Result = R;
+    static constexpr std::size_t arguments = sizeof...(Args);
+};
+
+template <typename F>
 struct BoundCall;
 
 template <typename R, typename... Args>
 struct BoundCall<R (*)(void *, Args...)>
 {
     static constexpr Py_ssize_t most = sizeof...(Args);
-    // All but the linkpy_object arguments at the end.
+    // All but the linkpy_object arguments and optional numbers at the end.
     static constexpr Py_ssize_t least = [] {
         Py_ssize_t i = 0, last = 0;
-        ((++i, last = std::is_same_v<Args, ::linkpy_object *> ? last : i), ...);
+        ((++i, last = std::is_same_v<Args, ::linkpy_object *> || is_optional_number<Args> ? last : i), ...);
         return last;
     }();
 
@@ -420,6 +442,19 @@ struct BoundCall<R (*)(void *, Args...)>
             free_given(result);
             return value;
         }
+    }
+
+    // The next item from a function without arguments; nullptr without an
+    // exception when it has no value.
+    static PyObject *next(R (*fn)(void *, Args...), void *self, const char *name)
+    {
+        RaiseScope scope;
+        const R result = fn(self);
+        if (scope.raised() || is_no_value(result))
+            return nullptr;
+        PyObject *item = result_to_python(result, name);
+        free_given(result);
+        return item;
     }
 
     static PyObject *call(R (*fn)(void *, Args...), void *self, const char *name, PyObject *const *args, Py_ssize_t given)

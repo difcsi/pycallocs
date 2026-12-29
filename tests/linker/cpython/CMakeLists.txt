@@ -492,3 +492,13 @@ add_test(NAME python_values_messages
 set_tests_properties(python_values_messages PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/values"
     ENVIRONMENT "${_values_env}")
+
+# object: a struct of C functions and their void *self as a Python object.
+add_linkpy_test(object LANG python PRELINK)
+get_test_property(python_object ENVIRONMENT _object_env)
+add_test(NAME python_object_messages
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_tagged_messages.sh" $<TARGET_FILE:python_object_main>
+            "^linkpy: ERROR: objects\\.run: argument 2: its function 'readline' is NULL$")
+set_tests_properties(python_object_messages PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/object"
+    ENVIRONMENT "${_object_env}")

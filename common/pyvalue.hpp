@@ -69,6 +69,29 @@ consteval bool is_dict()
     return points_to_structs<T>() && std::is_same_v<Length, dict_len>;
 }
 
+// A struct of two or more functions and the void *self they take, which is last.
+template <typename T>
+consteval bool is_object()
+{
+    if constexpr (std::is_class_v<T> && std::is_aggregate_v<T>)
+    {
+        const auto m = std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::current());
+        if (m.size() < 3 || std::meta::type_of(m.back()) != ^^void *)
+            return false;
+        for (std::size_t i = 0; i + 1 < m.size(); ++i)
+            if (!std::meta::is_pointer_type(std::meta::type_of(m[i]))
+                || !std::meta::is_function_type(std::meta::remove_pointer(std::meta::type_of(m[i]))))
+                return false;
+        return true;
+    }
+    else
+        return false;
+}
+
+// It as a Python object with those methods (pyobject.hpp).
+template <typename T>
+PyObject *object_to_python(const T &functions);
+
 // A value of C's that cannot be a Python value, and where in an argument it is.
 struct Unconvertible : std::runtime_error
 {
@@ -173,19 +196,28 @@ PyObject *dict_to_python(const T &dict)
     return Py_NewRef(result.get());
 }
 
+// Whether a tagged struct declares the tag for no value, and has it.
+template <typename T>
+bool is_no_value(const T &tagged)
+{
+    constexpr auto tag = members_of<T>()[0];
+    using Tag = [:std::meta::type_of(tag):];
+    using Arms = [:std::meta::type_of(members_of<T>()[1]):];
+    constexpr std::size_t none = members_of<Arms>().size() + 1;
+    constexpr bool declared = std::meta::enumerators_of(^^Tag).size() == none + 1;
+    return declared && static_cast<unsigned long long>(tagged.[:tag:]) == none;
+}
+
 template <typename T>
 PyObject *tagged_to_python(const T &tagged)
 {
     constexpr auto tag = members_of<T>()[0];
     constexpr auto arms = members_of<T>()[1];
-    using Tag = [:std::meta::type_of(tag):];
     using Arms = [:std::meta::type_of(arms):];
-    constexpr std::size_t count = members_of<Arms>().size();
-    constexpr bool has_none = std::meta::enumerators_of(^^Tag).size() == count + 2;
     const auto which = static_cast<unsigned long long>(tagged.[:tag:]);
     if (which == 0)
         throw Unconvertible("its tag is the error");
-    if (has_none && which == count + 1)
+    if (is_no_value(tagged))
         return Py_NewRef(Py_None);
     PyObject *result = nullptr;
     std::size_t index = 0;
