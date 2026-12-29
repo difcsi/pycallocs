@@ -1,0 +1,22 @@
+version: 2
+
+# Dependabot reads this file on the default branch, master, and opens its pull requests against dev:
+# keep the two branches' copies the same.
+updates:
+  # Keeps the contrib/ submodule pins current, each with the branch .gitmodules names
+  - package-ecosystem: "gitsubmodule"
+    directory: "/"
+    target-branch: "dev"
+    schedule:
+      interval: "daily"
+    groups:
+      # libalaska is built against liballocs: the two move together
+      alaska-liballocs:
+        patterns: ["contrib/alaska", "contrib/liballocs"]
+
+  # Keeps the actions/* pins in .github/workflows/ current
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "dev"
+    schedule:
+      interval: "weekly"
