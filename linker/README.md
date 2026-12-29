@@ -427,12 +427,15 @@ iteration ended).
 | Arm | Python value |
 |---|---|
 | struct of a `char` / `unsigned char` pointer and an integer, in that order | `bytes` |
+| the same with a `linkpy_latin1` pointer, such as `linkpy_str` | `str`, as Latin-1, or `bytes` |
 | function pointer without parameters | an iterable, else a callable |
 | function pointer with parameters | a callable |
 | integer or enum, floating-point number, `_Bool` | `int`, `float`, `bool` |
 
-**Bytes** are copied to a `malloc()`ed buffer, which C must `free()`, also when
-the length is 0.
+**Bytes and text** are copied to a `malloc()`ed buffer, which C must `free()`, also when
+the length is 0. With a pointer to `const` nothing is copied: C reads the data in
+Python's own object, which stays until C gives the pointer to `linkpy_release`, once for
+each time it got it. That address is inside the object, so it is not for `free()`.
 
 **A function pointer** made from an iterable gives one item per call, then "no
 value" for good, so its return type must be a tagged struct that declares that
@@ -466,7 +469,7 @@ a Python function and as results of a C function called from Python:
 
 | C | Python |
 |---|---|
-| struct of a `linkpy_latin1 *` and an integer | `str`, from Latin-1 |
+| struct of a `linkpy_latin1 *` and an integer; `linkpy_str` in `linkpy.h` is one | `str`, from Latin-1 |
 | struct of an `unsigned char *` and an integer | `bytes` |
 | struct of a pointer to structs and an integer | `list` |
 | the same with a `linkpy_dict_len`, the structs being of exactly `key` and `value` | `dict` |
@@ -483,7 +486,17 @@ struct table { const struct entry *items; linkpy_dict_len len; };
 extern int configure(struct table options);      /* def configure(options): options["a"] */
 ```
 
-They can be in each other and in other structs. Python gets copies. If a key comes
+They can be in each other and in other structs. **A pointer and its length** need no
+struct of their own: with a length of the type `linkpy_len` right after the pointer, two
+members of a struct, or two parameters of a C function, are one value in Python. The
+value has the pointer's name.
+
+```c
+struct message { int id; const unsigned char *body; linkpy_len len; };     /* message.body, bytes */
+long (*write)(void *self, const unsigned char *data, linkpy_len len);      /* write(data) */
+```
+
+Python gets copies. If a key comes
 twice, the last one counts. A NULL pointer is fine if the length is 0. In this
 direction the arms of a tagged struct may be of any type Python can take, also
 several of the same.
@@ -497,8 +510,6 @@ process.
 Python, `const` decides: data that is not `const` is given to LinkPy, which calls
 `free()` on it, on the items' data first and then on the array; `const` data is
 only copied. A `char *` is never freed.
-
-Programs compiled by Alaska cannot use these types yet.
 
 ## Passing C functions to Python
 
@@ -574,6 +585,89 @@ function pointer without its `void *`, one returned outside a tagged struct, a
 variadic one, and arguments and results of other types, among them dicts and
 tagged structs as arguments. The Lua side, VM hosts and the uniqtype mode do
 not support functions. See the `python_callback`, `python_object` and `python_wsgi_return` tests.
+
+## Passing structs by reference
+
+A struct in a declaration is copied. A *pointer* to one gives Python the struct itself,
+as a proxy on C's memory: nothing is copied, and Python can change C's numbers. This
+works for the functions that `linkpy_cast` makes (below) and for those that Python
+returns:
+
+```c
+struct item    { linkpy_str key; linkpy_str value; };
+struct environ { const struct item *items; linkpy_dict_len len; };
+struct request { int status; const struct environ *environ; };
+
+typedef struct reply handler(struct request *request);
+```
+
+```python
+def application(request):
+    if request.environ["METHOD"] == "GET":
+        request.status = 200            # C sees it
+```
+
+What each struct is to Python is the same as by value:
+
+| C | by value | by reference |
+|---|---|---|
+| text | `str` | a proxy that is a `str` to `isinstance` |
+| bytes | `bytes` | a proxy that is `bytes` to `isinstance`, with a `memoryview` of its own |
+| list | `list` | a proxy that reads C's array |
+| dict | `dict` | a proxy that is a `dict` to `isinstance`; what Python adds, replaces or deletes is its own, and C does not see it |
+| any other struct | object with attributes | a proxy with its members as attributes and in square brackets: `p.x`, `p["x"]` |
+| tagged struct, tuple, function, object of functions | the value, tuple, callable or object | the same; structs in them are proxies |
+
+In memory that is lent, pointers to structs are followed at any depth, and NULL is
+`None`. A pointer to `const` cannot be written through. Numbers can be assigned, other
+members cannot. A pointer with its `linkpy_len` as parameters is by reference too.
+
+**What proxies are refused by.** Python code can use them as the real thing. Python's own
+C code often wants a real `str`: `",".join([text])`, `re.match(pattern, text)`,
+`json.dumps(text)` and `text in "a real str"` raise `TypeError`, and need `str(text)`.
+
+**How long memory lives.** During the call Python reads C's memory. If Python still has a
+proxy when the call returns, the memory it is on stays, even if C frees it: heap memory is
+held, and other memory, on C's stack say, is copied. Nothing is copied or held for a call
+of which Python keeps nothing.
+
+**C gives memory away.** A C function called from Python may return a plain
+`unsigned char *`, also as an item of a list or an arm. That block is Python's then: C must
+not free it. Its length is the size that was allocated, and NULL is `None`.
+
+```c
+unsigned char *(*read)(void *self, const long *size);       /* input.read(10) */
+```
+
+**And gets it back.** Where Python may pass or return `bytes` or `str`, it can also give
+such a proxy. C then gets the address of its own memory, until `linkpy_release` if Python
+returned it.
+
+**Needs** the `allocs` extension of pycallocs on Python's path, the program run under
+liballocs, and for plain structs and dicts liballocs' metadata of the program, which is
+built from its debugging information. Without them the call fails:
+`argument 1: by reference needs the allocs module of pycallocs, run under liballocs`.
+Programs without such pointers need none of this. A pointer to a struct in an ordinary
+`extern` function is the older proxy of pycallocs, as before.
+
+**What is refused**, when the library is loaded or prelinked, with the reason: a pointer to
+a struct that is not defined or has a member Python cannot take, a pointer to a struct as
+the result of a C function, and one inside a struct passed by value. The Lua side, VM hosts
+and the uniqtype mode do not support this. See the `python_by_reference` test.
+
+### C compiled by Alaska
+
+Alaska's compiler makes pointers to the heap *handles*, and moves and frees the objects
+itself. LinkPy then works with the handles, by value and by reference; what Python keeps
+follows the object. Three things are to be known:
+
+* In a library loaded with `dlopen`, `pthread_create` is the C library's, and Alaska does
+  not see the thread start. It must call `alaska_join_thread()` before it calls Python.
+  LinkPy does this for Python's own threads.
+* An `extern` function that is given structs from the heap should be declared
+  `LINKPY_TAKES_HANDLES`, as described for generated headers.
+* A block of 65 535 bytes or more is no handle and is not collected. A body that large is
+  freed with its proxy. An array of structs that large is not freed.
 
 ## Opening Python modules with `dlopen`
 
