@@ -466,3 +466,14 @@ if(LINKPY_FFI_LIB)
     target_link_libraries(python_wsgi_return_prelinked_main PRIVATE pthread)
     add_linkpy_test(bench_iter LANG python)
 endif()
+
+# callback: C functions passed to Python as callables, their arguments, results
+# and errors. callback_messages: linkpy_raise with nothing to raise in.
+add_linkpy_test(callback LANG python PRELINK)
+get_test_property(python_callback ENVIRONMENT _callback_env)
+add_test(NAME python_callback_messages
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_tagged_messages.sh" $<TARGET_FILE:python_callback_main>
+            "^linkpy: ERROR: linkpy_raise: not in a function called from Python$")
+set_tests_properties(python_callback_messages PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/callback"
+    ENVIRONMENT "${_callback_env}")

@@ -1,4 +1,5 @@
 #include <pycpputils.hpp>
+#include <pycallback.hpp>
 #include <filesystem>
 #include <stdexcept>
 #include <string>
@@ -72,6 +73,34 @@ void close_object(PyObject *object) noexcept
         PyErr_Clear();
     else if (PyRef done(close.get() == nullptr ? nullptr : PyObject_CallNoArgs(close.get())); done.get() == nullptr)
         print_exception();
+}
+
+static thread_local RaiseScope *raise_scope = nullptr;
+
+RaiseScope::RaiseScope() noexcept : outer(raise_scope) { raise_scope = this; }
+
+RaiseScope::~RaiseScope()
+{
+    raise_scope = outer;
+    std::free(message);
+}
+
+bool RaiseScope::set(const char *message) noexcept
+{
+    if (raise_scope == nullptr)
+        return false;
+    std::free(raise_scope->message);
+    raise_scope->message = strdup(c_address(message));
+    return true;
+}
+
+bool RaiseScope::raised() const noexcept
+{
+    if (message == nullptr)
+        return false;
+    if (PyRef text(PyUnicode_DecodeUTF8(message, std::strlen(message), "replace")); text.get() != nullptr)
+        PyErr_SetObject(PyExc_RuntimeError, text.get());
+    return true;
 }
 
 PyObject *resolve_callable(CallSite &site, PyObject **module_out)
@@ -223,3 +252,9 @@ void *ptr_from_proxy(PyObject *obj)
 }
 
 } // namespace linkpy::py
+
+extern "C" void linkpy_raise(const char *message)
+{
+    if (!linkpy::py::RaiseScope::set(message))
+        std::fprintf(stderr, "linkpy: ERROR: linkpy_raise: not in a function called from Python\n");
+}

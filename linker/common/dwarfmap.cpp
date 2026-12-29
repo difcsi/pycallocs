@@ -469,7 +469,8 @@ bool array_item(Dwarf_Die *type, Dwarf_Die *item)
 {
     std::vector<Dwarf_Die> members = children(type, DW_TAG_member);
     Dwarf_Die items, len;
-    return dwarf_tag(type) == DW_TAG_structure_type && members.size() == 2 && peeled_type(&members[0], &items)
+    return dwarf_tag(type) == DW_TAG_structure_type && members.size() == 2
+        && !named_type(&members[0], "linkpy_object") && peeled_type(&members[0], &items)
         && dwarf_tag(&items) == DW_TAG_pointer_type && peeled_type(&items, item)
         && dwarf_tag(item) == DW_TAG_structure_type && peeled_type(&members[1], &len)
         && dwarf_tag(&len) == DW_TAG_base_type && arm_kind(&len) == "int";
