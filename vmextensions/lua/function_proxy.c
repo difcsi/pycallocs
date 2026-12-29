@@ -327,6 +327,7 @@ static int closureproxy_ctor(lua_State *L, int first_arg, LuaForeignType *f)
     cp->base.p_ptr = code;
     cp->base.pr_type = &ft->ft;
     cp->base.ap_length = 0;
+    cp->base.ap_follows_alloc = false;
     cp->base.pr_registered = false;
     cp->ctx = ctx;
     luaL_setmetatable(L, ft->ff_closure_mtname);
