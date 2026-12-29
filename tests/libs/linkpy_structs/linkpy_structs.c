@@ -79,6 +79,20 @@ static const struct linkpy_slot all_slots[] = {
 static const struct linkpy_shape all_shape = {
     .type = "shape_all", .size = sizeof(struct shape_all), .kind = LINKPY_MEMBERS, .slots = all_slots, .slot_count = 8 };
 
+// A pointer to structs and its length among other members: the list has no type of its own
+struct shape_loose { int id; struct shape_count *items; size_t len; };
+static const struct linkpy_slot count_members[] = {
+    { "id", offsetof(struct shape_count, id) }, { "count", offsetof(struct shape_count, count) } };
+static const struct linkpy_shape count_shape = {
+    .type = "shape_count", .size = sizeof(struct shape_count), .kind = LINKPY_MEMBERS, .slots = count_members, .slot_count = 2 };
+static const struct linkpy_slot loose_item = { .shape = &count_shape };
+static const struct linkpy_shape loose_list = {
+    .kind = LINKPY_LIST, .data = offsetof(struct shape_loose, items), .len = offsetof(struct shape_loose, len),
+    .item_size = sizeof(struct shape_count), .slots = &loose_item, .slot_count = 1 };
+static const struct linkpy_slot loose_slots[] = { { "id", offsetof(struct shape_loose, id) }, { "items", 0, 0, &loose_list } };
+static const struct linkpy_shape loose_shape = {
+    .type = "shape_loose", .size = sizeof(struct shape_loose), .kind = LINKPY_MEMBERS, .slots = loose_slots, .slot_count = 2 };
+
 static PyObject *read_value(void *address, PyObject *call)
 {
     struct shape_value *v = address;
@@ -174,6 +188,17 @@ void *lend_const(void *call)
     static const struct shape_all fixed = { .number = 3, .inner = { .a = 4 } };
     return api->lend((void *) &fixed, &all_shape, LINKPY_READONLY, call);
 }
+static struct shape_loose *loose;
+void *lend_loose(void *call)
+{
+    loose = malloc(sizeof(struct shape_loose));
+    loose->id = 1;
+    loose->items = malloc(2 * sizeof(struct shape_count));
+    for (int i = 0; i < 2; i++) { loose->items[i].id = i; loose->items[i].count = 100 * i; }
+    loose->len = 2;
+    return api->lend(loose, &loose_shape, 0, call);
+}
+long loose_count(int i) { return loose->items[i].count; }
 int number(void) { return all->number; }
 void set_all_number(int n) { all->number = n; }
 int int_at(int i) { return all->ints.items[i]; }

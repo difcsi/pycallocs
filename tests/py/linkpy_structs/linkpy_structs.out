@@ -23,6 +23,7 @@ TypeError C's memory is constant
 16 checked
 2 checked
 5 checked
+5 checked
 (shape_all){number: 71, real: 0.5, name: 'a name', lines: ['one', 'two', 'six'], ints: [0, 11, 20, 30], inner: (shape_inner){a: 9, data: 'inner'}, next: (shape_all){...}, counts: {5: 50, 6: 60}}
 IndexError list index out of range
 TypeError list indices must be integers or slices, not str

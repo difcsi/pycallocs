@@ -10,7 +10,7 @@ m = ctypes.PyDLL(os.path.join(os.environ["PYCALLOCS_TEST_LIBS"], "linkpy_structs
 address = capsule(allocs._linkpy, b"allocs._linkpy")
 m.setup(ctypes.c_void_p(address))
 api = ctypes.cast(address, ctypes.POINTER(Proxies)).contents
-for name in ("lend_dict", "lend_long_dict", "lend_all", "lend_const"):
+for name in ("lend_dict", "lend_long_dict", "lend_all", "lend_const", "lend_loose"):
     getattr(m, name).restype, getattr(m, name).argtypes = obj, [obj]
 m.add_text.argtypes, m.add_number.argtypes, m.add_object.argtypes = [chars, chars], [chars, long_], [chars, obj]
 m.point_to.argtypes = [ctypes.c_size_t, chars]
@@ -117,6 +117,9 @@ check(len(l) == 3, l[0] == "one", l[-1] == "six", l[1:] == ["two", "six"], type(
 n[1] = 11
 check(m.int_at(1) == 11, n[1] == 11)
 check(s.counts[5] == 50, s.counts == {5: 50, 6: 60}, 7 not in s.counts, len(s.counts) == 2, s.counts.get(6) == 60)
+o = m.lend_loose(call)
+o["items"][1].count = 7
+check(o.id == 1, len(o["items"]) == 2, [i.id for i in o["items"]] == [0, 1], m.loose_count(1) == 7, "items: [(shape_count){id: 0" in repr(o))
 print(s)
 for f in (lambda: l[3], lambda: l["a"], lambda: operator.setitem(l, 0, "x"), lambda: s.nope, lambda: s["nope"], lambda: s[0], lambda: setattr(s, "name", "x"), lambda: operator.setitem(s, "name", "x"),
           lambda: setattr(s, "nope", 1), lambda: setattr(s, "number", "x"), lambda: operator.delitem(s, "number"), lambda: delattr(s, "number"), lambda: s.counts[7], lambda: n.append(1)): refused(f)

@@ -26,7 +26,8 @@ struct linkpy_slot {                    /* a member, an item, a key or a value *
     const struct linkpy_shape *shape;   /* NULL: a number, read as pycallocs reads the type */
 };
 struct linkpy_shape {                   /* static data */
-    const char *type;                   /* the struct's name; NULL for text and bytes that are two members of another struct */
+    const char *type;                   /* the struct's name; NULL for a VALUE, and for two members of another struct
+                                         * that are text, bytes or a list of items with shapes */
     size_t size;
     enum linkpy_kind kind;
     int flags;

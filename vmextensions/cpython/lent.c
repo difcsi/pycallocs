@@ -345,9 +345,9 @@ SS_SCRUBBED(PyObject *, lent_struct, (void *address, const struct linkpy_shape *
     if (shape->kind == LINKPY_TEXT || shape->kind == LINKPY_BYTES)
         return lent_data(data, len, shape->kind, shape->flags, call);
 
-    const struct uniqtype *items = type_at(type, shape->data);
+    const struct uniqtype *items = type ? type_at(type, shape->data) : NULL;
     items = items ? UNIQTYPE_POINTEE_TYPE(items) : NULL;
-    if (!items || UNIQTYPE_SIZE_IN_BYTES(items) != shape->item_size)
+    if (type && (!items || UNIQTYPE_SIZE_IN_BYTES(items) != shape->item_size))
     {
         PyErr_Format(PyExc_ValueError, "liballocs has other items in 'struct %s'", shape->type);
         return NULL;
