@@ -8,7 +8,54 @@
 struct answer { char head[64]; char body[64]; size_t len; int failed; };
 
 /* What start_response and write get as self. */
-struct context { struct answer *a; };
+struct context { struct answer *a; const char *input; };
+
+static struct wsgi_data take(struct context *context, size_t len)
+{
+    struct wsgi_data d = {malloc(len + 1), len};
+    memcpy(d.data, context->input, len);
+    context->input += len;
+    return d;
+}
+
+static size_t line(struct context *context)
+{
+    const char *end = strchr(context->input, '\n');
+    return end != NULL ? (size_t) (end + 1 - context->input) : strlen(context->input);
+}
+
+static struct wsgi_data input_read(void *self, const ssize_t *size)
+{
+    size_t left = strlen(((struct context *) self)->input);
+    return take(self, size != NULL && *size >= 0 && (size_t) *size < left ? (size_t) *size : left);
+}
+
+static struct wsgi_data input_readline(void *self, const ssize_t *size)
+{
+    size_t len = line(self);
+    return take(self, size != NULL && *size >= 0 && (size_t) *size < len ? (size_t) *size : len);
+}
+
+static struct wsgi_lines input_readlines(void *self, linkpy_object hint)
+{
+    struct wsgi_lines lines = {malloc(8 * sizeof *lines.items), 0};
+    (void) hint;
+    for (size_t len; (len = line(self)) > 0; lines.len++)
+        lines.items[lines.len] = take(self, len);
+    return lines;
+}
+
+static struct wsgi_line input_next(void *self)
+{
+    size_t len = line(self);
+    struct wsgi_line l = {LINE_END, {{NULL, 0}}};
+    if (len > 0)
+    {
+        l.kind = LINE_DATA;
+        l.u.data = take(self, len);
+    }
+    return l;
+}
 
 static void append(struct answer *a, const unsigned char *data, size_t len)
 {
@@ -48,9 +95,15 @@ static struct answer serve(int app)
 {
     static _Thread_local struct context context;
     struct answer a = {{0}, {0}, 0, 0};
-    struct unit_wsgi_meta meta = {"GET", "/index"};
     context.a = &a;
-    struct unit_wsgi_response r = py_call(app, meta, (struct wsgi_start_response) {start_response, &context});
+    context.input = "one\ntwo\nthree\n";
+    const struct environ_item items[] = {
+        {{"REQUEST_METHOD", 14}, {VALUE_STR, {.str = {"GET", 3}}}},
+        {{"PATH_INFO", 9}, {VALUE_STR, {.str = {"/index", 6}}}},
+        {{"wsgi.input", 10}, {VALUE_INPUT, {.input = {input_read, input_readline, input_readlines, input_next, &context}}}},
+    };
+    struct unit_wsgi_response r = py_call(app, (struct wsgi_environ) {items, 3},
+                                          (struct wsgi_start_response) {start_response, &context});
 
     if (r.kind == WSGI_BYTES)
     {
@@ -108,6 +161,7 @@ int main(void)
     int ok = hello() & gives(1, "200 OK", "GET /index", 0) & gives(2, "200 OK", "plain", 0)
              & gives(3, "", "", 1) & gives(4, "200 OK", "part", 1) & gives(5, "201 Created", "first then this", 0)
              & gives(6, "", "", 1) & gives(7, "500 Oops|exc_info", "sorry", 0) & gives(8, "200 OK", "plain", 0)
+             & gives(9, "200 OK", "ONE\ntw|o\nthree\n", 0)
              & start_late();
 
     int thread_ok[3] = {0, 0, 0};

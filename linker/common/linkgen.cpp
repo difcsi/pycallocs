@@ -143,8 +143,8 @@ std::string validate(const std::vector<FunLinkEntry> &linkmap, const Options &op
         std::string why = entry.refusal;
         if (why.empty() && entry.returns_tagged && (opts.callee != Callee::Python || opts.host != Host::C))
             why = "return type '" + entry.return_type + "': tagged structs are only supported from Python to C";
-        if (why.empty() && !entry.bound_param.empty() && (opts.callee != Callee::Python || opts.host != Host::C))
-            why = "parameter '" + entry.bound_param + "': functions are only passed from C to Python";
+        if (why.empty() && !entry.new_value.empty() && (opts.callee != Callee::Python || opts.host != Host::C))
+            why = entry.new_value + " is only passed from C to Python";
         if (why.empty())
             continue;
         err << "linkpy: ERROR: " << entry.module_name << "." << entry.name << ": " << why << std::endl;
@@ -242,8 +242,8 @@ std::string generate(const std::vector<FunLinkEntry> &linkmap, const Options &op
     out << in.rdbuf();
     in.close();
     out << std::endl;
-    if (std::ranges::any_of(linkmap, [](const auto &entry) { return !entry.bound_param.empty(); }))
-        out << "#include <pycallback.hpp>\n";
+    if (std::ranges::any_of(linkmap, &FunLinkEntry::takes_functions))
+        out << "#include <pyobject.hpp>\n";
     if (std::ranges::any_of(linkmap, &FunLinkEntry::returns_closure))
         out << "#include <pyclosure.hpp>\n";
     else if (opts.callee == Callee::Python)

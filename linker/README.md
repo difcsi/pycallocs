@@ -449,8 +449,8 @@ Other functions behave as before: an exception in a non-void one ends the
 process.
 
 **What is refused**, when the library is loaded or prelinked, with the reason:
-a union anywhere but in a returned tagged struct, a tag that does not match the
-arms, two arms for the same kind of value, a bit-field, a packed or
+a union outside a tagged struct, a tag that does not match the
+arms, two arms for the same kind of value in a returned one, a bit-field, a packed or
 over-aligned struct. The Lua side, VM hosts and the
 uniqtype mode do not support tagged structs.
 
@@ -458,6 +458,45 @@ Function pointers from Python need libffi: a `LINKSTUB_BUILD_CMD` written by han
 link `-lffi`, or the program stops with `undefined symbol: ffi_...`. A linkstub
 without them does not load libffi. See the
 `python_tagged_return`, `python_iter_return` and `python_wsgi_return` tests.
+
+## Passing text, lists, dicts and tagged structs to Python
+
+Besides numbers, strings and structs, C can pass these by value, as arguments of
+a Python function and as results of a C function called from Python:
+
+| C | Python |
+|---|---|
+| struct of a `linkpy_latin1 *` and an integer | `str`, from Latin-1 |
+| struct of an `unsigned char *` and an integer | `bytes` |
+| struct of a pointer to structs and an integer | `list` |
+| the same with a `linkpy_dict_len`, the structs being of exactly `key` and `value` | `dict` |
+| tagged struct (above) | the arm its tag names; `None` for no value |
+
+```c
+#include "linkpy.h"      /* linker/include */
+
+struct text  { const linkpy_latin1 *data; size_t len; };
+struct entry { struct text key; struct text value; };
+struct table { const struct entry *items; linkpy_dict_len len; };
+extern int configure(struct table options);      /* def configure(options): options["a"] */
+```
+
+They can be in each other and in other structs. Python gets copies. If a key comes
+twice, the last one counts. A NULL pointer is fine if the length is 0. In this
+direction the arms of a tagged struct may be of any type Python can take, also
+several of the same.
+
+A value that cannot be converted, such as a tag that is the error, is reported
+with its place (`argument 1, item 3, member 'value': its tag is the error`). A
+function that returns a tagged struct then gives the error tag; others end the
+process.
+
+**Memory** of an argument stays C's. In the *result* of a C function called from
+Python, `const` decides: data that is not `const` is given to LinkPy, which calls
+`free()` on it, on the items' data first and then on the array; `const` data is
+only copied. A `char *` is never freed.
+
+Programs compiled by Alaska cannot use these types yet.
 
 ## Passing C functions to Python
 
@@ -479,6 +518,22 @@ In Python, `write` is an ordinary callable: `write(b"data")` calls
 Python may keep the callable and call it later or from another thread, so
 whatever `self` points to must live as long as Python can call it.
 
+**Several functions** before one `void *self` arrive as an object with methods of
+the members' names:
+
+```c
+struct input {
+    struct data (*read)(void *self, const ssize_t *size);
+    struct line (*next)(void *self);
+    void *self;
+};
+```
+
+`input.read()` and `input.read(10)` both work. A function named `next` that takes
+only `self` and returns a tagged struct with a no-value tag is not a method: it
+makes the object an iterator, which ends when there is no value. None of the
+functions may be NULL.
+
 **Arguments** are positional. Their C type decides what Python may pass:
 
 | C parameter | Python value |
@@ -489,30 +544,34 @@ whatever `self` points to must live as long as Python can call it.
 | the same with `const linkpy_latin1 *` | `str`, as Latin-1, or `bytes` |
 | struct of a pointer to structs and an integer | list or tuple of what each struct takes |
 | any other struct | tuple with one item per member, or object with the members as attributes |
+| pointer to a `const` number of more than one byte, or to a `const _Bool` | as the number |
 | `linkpy_object` | anything; NULL for `None` |
 
-`linkpy_latin1` and `linkpy_object` are in `linkpy.h`, and only for arguments of
-such functions. `linkpy_object` arguments at the end may be left out, and are
-then NULL. What C gets is only valid until it returns, and is not C's to free.
+`linkpy_latin1` and `linkpy_object` are in `linkpy.h`; `linkpy_object` is only
+for these arguments. `linkpy_object` arguments and pointers to numbers may be
+left out at the end, and are then NULL. What C gets is only valid until it
+returns, and is not C's to free.
 
 An argument of the wrong type is a `TypeError` that says where it is
 (`writer() argument 1: expected bytes, not str`), a number that does not fit an
 `OverflowError`, text that cannot be encoded a `UnicodeEncodeError`, and a `str`
 with a NUL character for a `const char *` a `ValueError`. C is not called then.
 
-**The result** becomes a Python value as an argument of a Python function does.
-It can also be another function with its `void *`.
+**The result** becomes a Python value as an argument of a Python function does,
+also a list, a dict or another function with its `void *`.
 
 **Errors.** C reports one with `linkpy_raise("message")` and returns anything.
-Python gets a `RuntimeError` instead of the result.
+Python gets a `RuntimeError` instead of the result, which is dropped unread: C
+frees what it allocated before raising. A tagged result with the error tag is a
+`RuntimeError` too.
 
 The GIL is held while the C function runs.
 
 **What is refused**, when the library is loaded or prelinked, with the reason: a
-function pointer without its `void *`, one inside a larger struct, one returned
-outside a tagged struct, a variadic one, and arguments and results of other
-types, among them tagged structs. The Lua side, VM hosts and the uniqtype mode do
-not support functions. See the `python_callback` and `python_wsgi_return` tests.
+function pointer without its `void *`, one returned outside a tagged struct, a
+variadic one, and arguments and results of other types, among them dicts and
+tagged structs as arguments. The Lua side, VM hosts and the uniqtype mode do
+not support functions. See the `python_callback`, `python_object` and `python_wsgi_return` tests.
 
 ## Hosting in a long-running program
 
@@ -594,6 +653,8 @@ and then configure things before calling into it:
   (`GilGuard` in `pycpputils.hpp`). A long-running C host therefore lets Python
   threads an application started keep running between calls
   (`python_gil_release`).
+  A thread that calls into Python keeps its `threading.local` data until it ends
+  (`python_thread_local`).
 * **Cache.** The compiled `liblinkstub.so` is cached under
   `$LINKPY_CACHE_DIR` (empty disables), else `$XDG_CACHE_HOME/linkpy`, else
   `~/.cache/linkpy`, else (no or unwritable `HOME`, as for a service)

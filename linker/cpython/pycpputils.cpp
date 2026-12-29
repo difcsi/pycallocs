@@ -66,6 +66,28 @@ void print_exception() noexcept
     PyErr_Clear();
 }
 
+void python_failed()
+{
+    std::string text = "a Python error";
+#if PY_VERSION_HEX >= 0x030C0000
+    PyRef exc(PyErr_GetRaisedException());
+#else
+    PyObject *type, *value, *tb;
+    PyErr_Fetch(&type, &value, &tb);
+    PyErr_NormalizeException(&type, &value, &tb);
+    PyRef exc(value), type_ref(type), tb_ref(tb);
+#endif
+    if (exc.get() != nullptr)
+    {
+        text = Py_TYPE(exc.get())->tp_name;
+        PyRef str(PyObject_Str(exc.get()));
+        if (const char *s = str.get() == nullptr ? nullptr : PyUnicode_AsUTF8(str.get()))
+            text = text + ": " + s;
+        PyErr_Clear();
+    }
+    throw Unconvertible(text);
+}
+
 void close_object(PyObject *object) noexcept
 {
     PyRef close(PyObject_GetAttrString(object, "close"));

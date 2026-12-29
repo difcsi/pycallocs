@@ -36,8 +36,10 @@ struct FunLinkEntry
     std::string refusal;
     bool returns_tagged = false;
     bool returns_closure = false;
-    // A parameter that is a C function and its void *self, "" if there is none.
-    std::string bound_param;
+    // The first parameter only Python takes from C (text, lists, functions, ...),
+    // for messages, "" if there is none; and whether C functions are among them.
+    std::string new_value;
+    bool takes_functions = false;
 
     bool is_loaded;
     FunLinkEntry(const std::string &module, const std::string &name, const std::string &return_type,

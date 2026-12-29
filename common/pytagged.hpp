@@ -8,12 +8,27 @@
 #include <limits>
 #include <type_traits>
 
+struct linkpy_object;
+
 // Tagged structs: { enum tag; union arms } returned by a Python function. The
 // type of the Python value picks the arm, and an exception is the error tag.
 // The linker has checked the declaration (check_signature in dwarfmap.cpp): the
 // tags are 0 the error, 1 to N the arms in order and, if there, N+1 no value;
 // no two arms take the same Python type.
 namespace linkpy::py {
+
+// Owns one Python reference for a scope: the marshalling templates hold the
+// module, the callable and the result across code that can throw (a
+// conversion, a raising function), and every path must give them back.
+struct PyRef
+{
+    PyObject *p;
+    explicit PyRef(PyObject *o = nullptr) : p(o) {}
+    ~PyRef() { Py_XDECREF(p); }
+    PyRef(const PyRef &) = delete;
+    PyRef &operator=(const PyRef &) = delete;
+    PyObject *get() const { return p; }
+};
 
 // The Python function a value came from, for messages.
 struct Origin

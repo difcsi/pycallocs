@@ -272,9 +272,9 @@ void process_lmap(const std::vector<FunLinkEntry> &linkmap, const std::string &p
         exit(1);
     }
     for (const auto &entry : linkmap)
-        if (entry.returns_tagged || !entry.bound_param.empty())
+        if (entry.returns_tagged || !entry.new_value.empty())
         {
-            std::cerr << "linkpy: ERROR: LINKPY_INJECT_STUBS does not support tagged structs or C functions" << std::endl;
+            std::cerr << "linkpy: ERROR: LINKPY_INJECT_STUBS does not support tagged structs, C functions, lists and dicts" << std::endl;
             exit(1);
         }
     std::vector<StructDef> structs;

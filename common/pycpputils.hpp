@@ -12,6 +12,7 @@
 #include <utility>
 #include <dlfcn.h>
 #include "pytagged.hpp"
+#include "pyvalue.hpp"
 
 // Everything lives in linkpy::py so a cross-language linkstub TU can include
 // this header together with luacpputils.hpp (linkpy::lua) without the
@@ -326,6 +327,18 @@ PyObject *T_to_PyObject(const T &value)
         }
         return function;
     }
+    else if constexpr (is_object<T>())
+        return object_to_python(value);
+    else if constexpr (is_text<T>())
+        return text_to_python(value);
+    else if constexpr (is_bytes<T>())
+        return bytes_to_python(value);
+    else if constexpr (is_list<T>())
+        return list_to_python(value);
+    else if constexpr (is_dict<T>())
+        return dict_to_python(value);
+    else if constexpr (is_tagged<T>())
+        return tagged_to_python(value);
     else if constexpr (std::is_aggregate_v<T>)
     {
         // types.SimpleNamespace, looked up once per struct type and kept for
@@ -348,8 +361,8 @@ PyObject *T_to_PyObject(const T &value)
                 throw std::runtime_error("T_to_PyObject: no types.SimpleNamespace");
             }
         }
-        PyObject *obj = PyObject_CallNoArgs(ns_cls);
-        if (obj == NULL)
+        PyRef obj(PyObject_CallNoArgs(ns_cls));
+        if (obj.get() == NULL)
         {
             PyErr_Print();
             throw std::runtime_error("T_to_PyObject: cannot create namespace");
@@ -361,17 +374,14 @@ PyObject *T_to_PyObject(const T &value)
         {
             constexpr const char *field =
                 std::define_static_string(std::meta::identifier_of(member));
-            PyObject *attr = T_to_PyObject(value.[:member:]);
-            if (PyObject_SetAttr(obj, field_name<member>(), attr) < 0)
+            PyRef attr(part_to_python(value.[:member:], field));
+            if (PyObject_SetAttr(obj.get(), field_name<member>(), attr.get()) < 0)
             {
-                Py_XDECREF(attr);
-                Py_DECREF(obj);
                 PyErr_Print();
                 throw std::runtime_error(std::string("T_to_PyObject: cannot set attribute '") + field + "'");
             }
-            Py_DECREF(attr);
         }
-        return obj;
+        return Py_NewRef(obj.get());
     }
     else
     {
@@ -440,24 +450,40 @@ struct ArgArray
 // reflection-aware T_to_PyObject. The arguments travel by reference from the
 // trampoline's own by-value parameters (the C ABI's copy) down to the
 // conversion: a 64 KiB struct is not copied again on the way.
+template <typename T>
+PyObject *pack_arg(std::size_t index, const T &arg)
+{
+    try
+    {
+        return arg_to_PyObject(arg);
+    }
+    catch (const Unconvertible &e)
+    {
+        throw e.in("argument " + std::to_string(index + 1));
+    }
+}
+
 template <typename... Args>
 static void pack_argv(PyObject **out, const Args &... args)
 {
     [[maybe_unused]] std::size_t idx = 0;
-    ((out[idx++] = arg_to_PyObject(args)), ...);
+    ((out[idx] = pack_arg(idx, args), ++idx), ...);
 }
 
-// Owns one Python reference for a scope: the marshalling templates hold the
-// module, the callable and the result across code that can throw (a
-// conversion, a raising function), and every path must give them back.
-struct PyRef
+// Keeps the Python state of a thread of C's from its first call until it ends,
+// and so its threading.local data, which would go with every call otherwise.
+struct ThreadState
 {
-    PyObject *p;
-    explicit PyRef(PyObject *o = nullptr) : p(o) {}
-    ~PyRef() { Py_XDECREF(p); }
-    PyRef(const PyRef &) = delete;
-    PyRef &operator=(const PyRef &) = delete;
-    PyObject *get() const { return p; }
+    ThreadState() { PyGILState_Ensure(); }
+    ~ThreadState()
+    {
+        if (!Py_IsInitialized() || PyGILState_GetThisThreadState() == nullptr)
+            return;
+        PyGILState_Ensure();
+        PyGILState_Release(PyGILState_LOCKED);
+        PyGILState_Release(PyGILState_UNLOCKED);
+    }
+    static void keep() { static thread_local ThreadState state; }
 };
 
 // Holds the GIL for one trampoline call. The linkstub parks the GIL once the
@@ -465,7 +491,13 @@ struct PyRef
 struct GilGuard
 {
     PyGILState_STATE state;
-    GilGuard() : state(PyGILState_Ensure()) {}
+    GilGuard()
+    {
+        const bool first = PyGILState_GetThisThreadState() == nullptr;
+        state = PyGILState_Ensure();
+        if (first)
+            ThreadState::keep();
+    }
     ~GilGuard() { PyGILState_Release(state); }
     GilGuard(const GilGuard &) = delete;
     GilGuard &operator=(const GilGuard &) = delete;

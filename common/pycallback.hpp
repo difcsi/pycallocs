@@ -7,12 +7,7 @@
 #include <vector>
 #include "pycpputils.hpp"
 
-// linkpy.h's types: any Python object, and the characters of Latin-1 text.
-struct linkpy_object;
-
 namespace linkpy::py {
-
-enum class latin1 : char {};
 
 // What the arguments of one call borrow, until C has returned.
 class Arguments
@@ -87,9 +82,6 @@ inline bool failed_at(const Place &at)
     return false;
 }
 
-template <typename T>
-constexpr bool is_length = std::is_integral_v<T> && !std::is_same_v<T, bool>;
-
 // A struct of a pointer to const bytes or characters and their number.
 template <typename T>
 consteval bool is_buffer()
@@ -124,6 +116,11 @@ consteval bool is_array()
     else
         return false;
 }
+
+// A pointer to a const number: NULL if Python leaves the argument out.
+template <typename T>
+constexpr bool is_optional_number = std::is_pointer_v<T> && !std::is_same_v<T, const char *>
+    && std::is_const_v<std::remove_pointer_t<T>> && std::is_arithmetic_v<std::remove_pointer_t<T>>;
 
 template <typename T>
 bool from_python(PyObject *value, T &out, Arguments &held, const Place &at);
@@ -290,6 +287,13 @@ bool from_python(PyObject *value, T &out, Arguments &held, const Place &at)
         }
         return true;
     }
+    else if constexpr (is_optional_number<T>)
+    {
+        using Number = std::remove_const_t<std::remove_pointer_t<T>>;
+        auto *number = static_cast<Number *>(held.zeroed(1, sizeof(Number)));
+        out = number;
+        return number != nullptr && from_python(value, *number, held, at);
+    }
     else if constexpr (std::is_same_v<T, const char *>)
     {
         if (value == Py_None)
@@ -340,10 +344,21 @@ public:
     bool raised() const noexcept;
 };
 
-// The Python value of a C function's result, or nullptr with an exception set.
 template <typename R>
-PyObject *result_to_python(const R &result)
+bool is_error(const R &result)
 {
+    if constexpr (is_tagged<R>())
+        return static_cast<unsigned long long>(result.[:members_of<R>()[0]:]) == 0;
+    else
+        return false;
+}
+
+// The Python value of the result of the C function `name`, or nullptr with an exception set.
+template <typename R>
+PyObject *result_to_python(const R &result, const char *name)
+{
+    if (is_error(result))
+        return PyErr_Format(PyExc_RuntimeError, "%s() failed", name);
     if constexpr (is_bound<R>())
         return callable(result);
     else if constexpr (std::is_same_v<R, const char *>)
@@ -359,10 +374,19 @@ PyObject *result_to_python(const R &result)
         }
         catch (const std::exception &e)
         {
-            PyErr_SetString(PyExc_RuntimeError, e.what());
-            return nullptr;
+            return PyErr_Format(PyExc_RuntimeError, "the result of %s(): %s", name, e.what());
         }
 }
+
+template <typename F>
+struct FunctionType;
+
+template <typename R, typename... Args>
+struct FunctionType<R (*)(void *, Args...)>
+{
+    using Result = R;
+    static constexpr std::size_t arguments = sizeof...(Args);
+};
 
 template <typename F>
 struct BoundCall;
@@ -371,10 +395,10 @@ template <typename R, typename... Args>
 struct BoundCall<R (*)(void *, Args...)>
 {
     static constexpr Py_ssize_t most = sizeof...(Args);
-    // All but the linkpy_object arguments at the end.
+    // All but the linkpy_object arguments and optional numbers at the end.
     static constexpr Py_ssize_t least = [] {
         Py_ssize_t i = 0, last = 0;
-        ((++i, last = std::is_same_v<Args, ::linkpy_object *> ? last : i), ...);
+        ((++i, last = std::is_same_v<Args, ::linkpy_object *> || is_optional_number<Args> ? last : i), ...);
         return last;
     }();
 
@@ -412,8 +436,25 @@ struct BoundCall<R (*)(void *, Args...)>
         else
         {
             const R result = fn(self, std::get<I>(values)...);
-            return scope.raised() ? nullptr : result_to_python(result);
+            if (scope.raised())
+                return nullptr;
+            PyObject *value = result_to_python(result, name);
+            free_given(result);
+            return value;
         }
+    }
+
+    // The next item from a function without arguments; nullptr without an
+    // exception when it has no value.
+    static PyObject *next(R (*fn)(void *, Args...), void *self, const char *name)
+    {
+        RaiseScope scope;
+        const R result = fn(self);
+        if (scope.raised() || is_no_value(result))
+            return nullptr;
+        PyObject *item = result_to_python(result, name);
+        free_given(result);
+        return item;
     }
 
     static PyObject *call(R (*fn)(void *, Args...), void *self, const char *name, PyObject *const *args, Py_ssize_t given)
@@ -425,7 +466,7 @@ struct BoundCall<R (*)(void *, Args...)>
 template <typename T>
 struct Callable
 {
-    static constexpr const char *name = std::define_static_string(std::meta::identifier_of(^^T));
+    static constexpr const char *name = struct_name<T>();
 
     static PyObject *call(PyObject *self, PyObject *const *args, Py_ssize_t given) noexcept
     {

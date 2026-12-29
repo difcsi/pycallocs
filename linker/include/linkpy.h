@@ -1,9 +1,15 @@
 #ifndef LINKPY_H
 #define LINKPY_H
 
-/* Text in Latin-1. Python passes a struct of a const linkpy_latin1 * and a length
- * as a str or bytes; const char * is UTF-8. */
+#include <stddef.h>
+
+/* Text in Latin-1: a struct of a linkpy_latin1 * and a length is a str in Python;
+ * char * is UTF-8. */
 typedef char linkpy_latin1;
+
+/* The length of a dict: a struct of a pointer to structs of key and value, and
+ * this. With any other integer it is a list. */
+typedef size_t linkpy_dict_len;
 
 /* Any Python object, which C can only compare with NULL: None, or left out. */
 typedef struct linkpy_object *linkpy_object;
