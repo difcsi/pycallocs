@@ -271,6 +271,12 @@ void process_lmap(const std::vector<FunLinkEntry> &linkmap, const std::string &p
                      "host-language bindings (LINKPY_HOST_LANG != c)" << std::endl;
         exit(1);
     }
+    for (const auto &entry : linkmap)
+        if (entry.returns_tagged)
+        {
+            std::cerr << "linkpy: ERROR: LINKPY_INJECT_STUBS does not support tagged structs" << std::endl;
+            exit(1);
+        }
     std::vector<StructDef> structs;
     std::error_code ec;
     if (dwarf_path != NULL && std::filesystem::exists(dwarf_path, ec))

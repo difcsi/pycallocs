@@ -1,0 +1,233 @@
+#pragma once
+#include <Python.h>
+#include <meta>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <type_traits>
+
+// Tagged structs: { enum tag; union arms } returned by a Python function. The
+// type of the Python value picks the arm, and an exception is the error tag.
+// The linker has checked the declaration (check_unions in dwarfmap.cpp): the
+// tags are 0 the error, 1 to N the arms in order and, if there, N+1 no value;
+// no two arms take the same Python type.
+namespace linkpy::py {
+
+// The Python function a value came from, for messages.
+struct Origin
+{
+    const char *module;
+    const char *function;
+};
+
+// Print and clear the current exception. Unlike PyErr_Print, SystemExit too.
+void print_exception() noexcept;
+
+// A C function pointer calling `value`, or taking the next item of it: a new
+// closure (pyclosure.hpp), or nullptr with an exception set.
+template <typename F>
+F make_closure(PyObject *value, Origin from);
+
+template <typename T>
+consteval auto members_of()
+{
+    return std::define_static_array(
+        std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::current()));
+}
+
+template <typename T>
+consteval bool is_tagged()
+{
+    if constexpr (std::is_class_v<T> && std::is_aggregate_v<T>)
+    {
+        const auto m = std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::current());
+        return m.size() == 2 && std::meta::is_enum_type(std::meta::type_of(m[0]))
+            && std::meta::is_union_type(std::meta::type_of(m[1]));
+    }
+    else
+        return false;
+}
+
+template <typename T>
+T tagged_error() noexcept
+{
+    T result;
+    std::memset(&result, 0, sizeof result);
+    return result;
+}
+
+template <typename T>
+T tagged_no_value(Origin from) noexcept
+{
+    T result = tagged_error<T>();
+    constexpr auto tag = members_of<T>()[0];
+    using Tag = [:std::meta::type_of(tag):];
+    using Arms = [:std::meta::type_of(members_of<T>()[1]):];
+    constexpr std::size_t none = members_of<Arms>().size() + 1;
+    if constexpr (std::meta::enumerators_of(^^Tag).size() == none + 1)
+        result.[:tag:] = static_cast<Tag>(none);
+    else
+        std::fprintf(stderr, "linkpy: ERROR: %s.%s: no arm of its return type takes a Python NoneType\n",
+                     from.module, from.function);
+    return result;
+}
+
+// `value` as the integer type T: false with OverflowError set if it does not fit.
+template <typename T>
+bool fits_integer(PyObject *value, T &out)
+{
+    using Limits = std::numeric_limits<T>;
+    bool fits;
+    if constexpr (std::is_signed_v<T>)
+    {
+        const long long v = PyLong_AsLongLong(value);
+        if (v == -1 && PyErr_Occurred())
+            return false;
+        fits = v >= Limits::min() && v <= Limits::max();
+        out = static_cast<T>(v);
+    }
+    else
+    {
+        const unsigned long long v = PyLong_AsUnsignedLongLong(value);
+        if (v == static_cast<unsigned long long>(-1) && PyErr_Occurred())
+            return false;
+        fits = v <= Limits::max();
+        out = static_cast<T>(v);
+    }
+    if (!fits)
+        PyErr_Format(PyExc_OverflowError, "Python int %S does not fit a C integer of %zu bytes", value, sizeof(T));
+    return fits;
+}
+
+// Bytes copied to a malloc()ed buffer that is C's to free, with their length.
+template <typename Buffer>
+bool copy_bytes(PyObject *value, Buffer &out)
+{
+    constexpr auto data = members_of<Buffer>()[0];
+    constexpr auto len = members_of<Buffer>()[1];
+    using Length = [:std::meta::type_of(len):];
+    const std::size_t n = static_cast<std::size_t>(PyBytes_GET_SIZE(value));
+    if (n > static_cast<unsigned long long>(std::numeric_limits<Length>::max()))
+    {
+        PyErr_Format(PyExc_OverflowError, "the length of %zu bytes does not fit a C integer of %zu bytes",
+                     n, sizeof(Length));
+        return false;
+    }
+    void *copy = std::malloc(n ? n : 1);
+    if (copy == nullptr)
+    {
+        PyErr_NoMemory();
+        return false;
+    }
+    std::memcpy(copy, PyBytes_AS_STRING(value), n);
+    out.[:data:] = static_cast<[:std::meta::type_of(data):]>(copy);
+    out.[:len:] = static_cast<Length>(n);
+    return true;
+}
+
+inline bool is_iterable(PyObject *value)
+{
+    return Py_TYPE(value)->tp_iter != nullptr || PySequence_Check(value);
+}
+
+template <typename F>
+struct takes_nothing : std::false_type {};
+template <typename R>
+struct takes_nothing<R (*)()> : std::true_type {};
+
+template <typename Arm>
+bool arm_takes(PyObject *value)
+{
+    if constexpr (std::is_pointer_v<Arm>)
+        return PyCallable_Check(value) || (takes_nothing<Arm>::value && is_iterable(value));
+    else if constexpr (std::is_same_v<Arm, bool>)
+        return PyBool_Check(value);
+    else if constexpr (std::is_integral_v<Arm> || std::is_enum_v<Arm>)
+        return PyLong_Check(value) && !PyBool_Check(value);
+    else if constexpr (std::is_floating_point_v<Arm>)
+        return PyFloat_Check(value);
+    else if constexpr (std::is_class_v<Arm>)
+        return PyBytes_Check(value);
+    else
+        return false;
+}
+
+// Fill the arm from a value it takes; false with an exception set.
+template <typename Arm>
+bool fill_arm(PyObject *value, Origin from, Arm &out)
+{
+    if constexpr (std::is_pointer_v<Arm>)
+        return (out = make_closure<Arm>(value, from)) != nullptr;
+    else if constexpr (std::is_same_v<Arm, bool>)
+        out = value == Py_True;
+    else if constexpr (std::is_enum_v<Arm>)
+    {
+        std::underlying_type_t<Arm> v;
+        if (!fits_integer(value, v))
+            return false;
+        out = static_cast<Arm>(v);
+    }
+    else if constexpr (std::is_integral_v<Arm>)
+        return fits_integer(value, out);
+    else if constexpr (std::is_floating_point_v<Arm>)
+    {
+        const double v = PyFloat_AS_DOUBLE(value);
+        out = static_cast<Arm>(v);
+        if (std::isinf(out) && !std::isinf(v))
+        {
+            PyErr_Format(PyExc_OverflowError, "Python float %R does not fit a C float", value);
+            return false;
+        }
+    }
+    else if constexpr (std::is_class_v<Arm>)
+        return copy_bytes(value, out);
+    return true;
+}
+
+// Fill the arm of `result` that takes `value`, if there is one: among the
+// function pointers or among the others. A conversion that fails leaves the error tag.
+template <bool Functions, typename T>
+bool take(PyObject *value, Origin from, T &result)
+{
+    constexpr auto tag = members_of<T>()[0];
+    constexpr auto arms = members_of<T>()[1];
+    using Tag = [:std::meta::type_of(tag):];
+    using Arms = [:std::meta::type_of(arms):];
+    int index = 0;
+    bool taken = false;
+    template for (constexpr auto arm : members_of<Arms>())
+    {
+        using Arm = [:std::meta::type_of(arm):];
+        ++index;
+        if constexpr (std::is_pointer_v<Arm> == Functions)
+        {
+            if (taken || !arm_takes<Arm>(value))
+                continue;
+            taken = true;
+            if (fill_arm<Arm>(value, from, result.[:arms:].[:arm:]))
+                result.[:tag:] = static_cast<Tag>(index);
+            else
+                print_exception();
+        }
+    }
+    return taken;
+}
+
+// The Python value (borrowed) as T, under the GIL.
+template <typename T>
+T to_tagged(PyObject *value, Origin from) noexcept
+{
+    if (value == Py_None)
+        return tagged_no_value<T>(from);
+
+    T result = tagged_error<T>();
+    // bytes are iterable too, but go to their own arm.
+    if (!take<false>(value, from, result) && !take<true>(value, from, result))
+        std::fprintf(stderr, "linkpy: ERROR: %s.%s: no arm of its return type takes a Python %s\n",
+                     from.module, from.function, Py_TYPE(value)->tp_name);
+    return result;
+}
+
+} // namespace linkpy::py

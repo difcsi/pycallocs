@@ -134,10 +134,10 @@ function(add_linkpy_test name)
         OUTPUT_NAME init
         LIBRARY_OUTPUT_DIRECTORY "${work_dir}")
     target_compile_options(${test_name}_init PRIVATE -g -O0)
-    target_include_directories(${test_name}_init PRIVATE "${include_dir}")
+    target_include_directories(${test_name}_init PRIVATE "${include_dir}" "${LINKPY_ROOT}/include")
 
     add_executable(${test_name}_main "${test_dir}/src/main.c")
-    target_include_directories(${test_name}_main PRIVATE "${include_dir}")
+    target_include_directories(${test_name}_main PRIVATE "${include_dir}" "${LINKPY_ROOT}/include")
     if(ARG_DLOPEN)
         # dlopen path: main resolves the foreign functions at RUNTIME via
         # dlopen("libinit.so") + dlsym, which the auditor's la_objsearch redirects
@@ -190,7 +190,7 @@ function(add_linkpy_test name)
         CHECK_PATH "${prelinked_dir}/src")
 
     add_executable(${test_name}_prelinked_main "${test_dir}/src/main.c")
-    target_include_directories(${test_name}_prelinked_main PRIVATE "${include_dir}")
+    target_include_directories(${test_name}_prelinked_main PRIVATE "${include_dir}" "${LINKPY_ROOT}/include")
     if(ARG_DLOPEN)
         target_link_libraries(${test_name}_prelinked_main PRIVATE ${CMAKE_DL_LIBS})
         add_dependencies(${test_name}_prelinked_main ${test_name}_prelink)

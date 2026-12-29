@@ -30,6 +30,13 @@ struct FunLinkEntry
     std::string decl_file;
     int decl_line = 0;
 
+    // From the DWARF, in-memory only: why the signature cannot be linked ("" if it
+    // can), whether it returns a tagged struct (an enum and a union, filled from
+    // the Python value's type) and whether that has a function pointer arm.
+    std::string refusal;
+    bool returns_tagged = false;
+    bool returns_closure = false;
+
     bool is_loaded;
     FunLinkEntry(const std::string &module, const std::string &name, const std::string &return_type,
                  const std::vector<std::pair<std::string, std::string>> &params)

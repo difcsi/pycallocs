@@ -391,6 +391,72 @@ This is what lets variable-length data (an HTTP body, a block of headers) cross
 a by-value boundary: a struct with an array of a fixed capacity plus a length.
 See the `python_bytes_array` and `python_str_field` tests.
 
+## Returning unions and functions
+
+A Python function can return one of several kinds of value to C. C declares
+them as a *tagged struct*, an enum and a union, and LinkPy fills it from the
+type of the Python value:
+
+```c
+#include <stddef.h>
+#include "linkpy.h"      /* linker/include */
+
+struct chunk {
+    enum { CHUNK_ERROR, CHUNK_DATA, CHUNK_END } kind;
+    union { struct { unsigned char *data; size_t len; } data; } u;
+};
+struct response {
+    enum { RESPONSE_ERROR, RESPONSE_BYTES, RESPONSE_ITER } kind;
+    union {
+        struct { unsigned char *data; size_t len; } body;
+        struct chunk (*next)(void);
+    } u;
+};
+extern struct response respond(int req);
+```
+
+`respond` may return `bytes`, or a list, a generator or any other iterable of
+`bytes`, with nothing converted in Python.
+
+**The tag** goes by position, not by name: 0 is the error, 1 to N are the arms
+in order, and N+1, if declared, means no value (Python returned `None`, or an
+iteration ended).
+
+**The arms**, at most one of each kind:
+
+| Arm | Python value |
+|---|---|
+| struct of a `char` / `unsigned char` pointer and an integer, in that order | `bytes` |
+| function pointer without parameters | an iterable, else a callable |
+| function pointer with parameters | a callable |
+| integer or enum, floating-point number, `_Bool` | `int`, `float`, `bool` |
+
+**Bytes** are copied to a `malloc()`ed buffer, which C must `free()`, also when
+the length is 0.
+
+**A function pointer** made from an iterable gives one item per call, then "no
+value" for good, so its return type must be a tagged struct that declares that
+tag. An item that is `None` is an error, not the end. C calls
+`linkpy_release(pointer)` once when done with it, early or not: that calls the
+Python object's `close()` if it has one, and drops it. The pointer can be called
+from any thread.
+
+**Errors.** For a function that returns a tagged struct, any exception
+(`SystemExit` too), a value no arm takes and a number that does not fit are
+printed on stderr and give the error tag. Other functions behave as before: an
+exception in a non-void one ends the process.
+
+**What is refused**, when the library is loaded or prelinked, with the reason:
+a union anywhere but in a returned tagged struct, a tag that does not match the
+arms, two arms for the same kind of value, a bit-field, a packed or
+over-aligned struct. The Lua side, VM hosts and the
+uniqtype mode do not support tagged structs.
+
+Function pointers need libffi: a `LINKSTUB_BUILD_CMD` written by hand must
+link `-lffi`, or the program stops with `undefined symbol: ffi_...`. A linkstub
+without them does not load libffi. See the
+`python_tagged_return`, `python_iter_return` and `python_wsgi_return` tests.
+
 ## Hosting in a long-running program
 
 Three behaviours exist for hosts such as servers that load an init library

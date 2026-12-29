@@ -101,6 +101,16 @@ void gen_stubs(const std::string &filepath, const std::string &header, std::vect
 )",
                            sig.return_type, name, sig.params_decl());
     }
+    // linkpy.h's. Weak: every module of a stub library has one.
+    if (header.ends_with(".py.h"))
+        out << R"(#undef linkpy_release
+__attribute__((weak, noinline)) void linkpy_release(void (*fn)(void))
+{
+    (void) fn;
+    fprintf(stderr, "OOPS: forgot to load auditor!\n");
+    abort();
+}
+)";
 }
 
 // Uniqtype mode: one naked function per declaration whose whole body jumps

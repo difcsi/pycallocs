@@ -178,6 +178,12 @@ foreach(_case no_dwarf compile_failure usage_error output_is_input no_template n
                 "${LINKPY_TEMPLATE}" "${_simple_divide_cmd}")
 endforeach()
 
+# refused_types: the tagged structs and unions a stub header may not use.
+add_test(NAME linkpygen_refused_types
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_refused_types.sh"
+            $<TARGET_FILE:pystubgen> $<TARGET_FILE:linkpygen> "${LINKPY_TEMPLATE}" "${CMAKE_C_COMPILER}"
+            "${LINKPY_ROOT}/lua/template_host_lua.cpp")
+
 # prelink_missing_function: linkpygen checks the Python functions as the
 # auditor does, unless --no-check.
 add_test(NAME python_prelink_missing_function
@@ -408,4 +414,55 @@ if(LINKPY_UNIQTYPE)
     file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/no_src_dir_uniqtype/elsewhere")
     set_tests_properties(python_no_src_dir_uniqtype PROPERTIES
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/no_src_dir_uniqtype/elsewhere")
+endif()
+
+# tagged_return: a tagged struct (an enum and a union) filled from the type of
+# the Python value; an exception is its error tag. tagged_messages: what stderr says.
+add_linkpy_test(tagged_return LANG python PRELINK)
+get_test_property(python_tagged_return ENVIRONMENT _tagged_return_env)
+add_test(NAME python_tagged_messages
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_tagged_messages.sh" $<TARGET_FILE:python_tagged_return_main>
+            "^linkpy: ERROR: mytest\\.get: no arm of its return type takes a Python str$"
+            "^linkpy: ERROR: mytest\\.get_tiny: no arm of its return type takes a Python NoneType$"
+            "^ValueError: boom$" "^SystemExit: 3$" "^OverflowError: "
+            "^linkpy: ERROR: linkpy_release: not a function LinkPy returned$"
+            "^AttributeError: module 'mytest' has no attribute 'gone'")
+set_tests_properties(python_tagged_messages PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tagged_return"
+    ENVIRONMENT "${_tagged_return_env}")
+
+# tagged_libffi_unneeded: only a linkstub with a function pointer loads libffi.
+add_test(NAME python_tagged_libffi_unneeded
+    COMMAND sh -c "readelf -d \"$1\" | grep NEEDED && ! readelf -d \"$1\" | grep libffi" sh
+            "${CMAKE_CURRENT_BINARY_DIR}/tagged_return_prelinked/libinit.so")
+
+# iter_return: a Python iterable or callable returned as a C function pointer,
+# until linkpy_release. tagged_no_libffi: a linkstub without one needs no libffi.
+if(LINKPY_FFI_LIB)
+    add_linkpy_test(iter_return LANG python PRELINK)
+    get_test_property(python_iter_return ENVIRONMENT _iter_return_env)
+    add_test(NAME python_iter_messages
+        COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_tagged_messages.sh" $<TARGET_FILE:python_iter_return_main>
+                "^linkpy: ERROR: linkpy_release: not a function LinkPy returned$"
+                "^linkpy: ERROR: streams\\.open_stream: an item is None$"
+                "^linkpy: ERROR: streams\\.open_stream: no arm of its return type takes a Python str$"
+                "^linkpy: ERROR: streams\\.get_op: no arm of its return type takes a Python list$"
+                "^ValueError: midway$" "^SystemExit: 3$" "^RuntimeError: close failed$")
+    set_tests_properties(python_iter_messages PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/iter_return"
+        ENVIRONMENT "${_iter_return_env}")
+
+    string(REPLACE " ${LINKSTUB_FFI_LIBS}" "" _no_libffi_env "${_tagged_return_env}")
+    list(FILTER _no_libffi_env EXCLUDE REGEX "^LINKPY_CACHE_DIR=")
+    add_test(NAME python_tagged_no_libffi COMMAND python_tagged_return_main)
+    set_tests_properties(python_tagged_no_libffi PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tagged_return"
+        ENVIRONMENT "LINKPY_CACHE_DIR=${CMAKE_CURRENT_BINARY_DIR}/no_libffi_cache;${_no_libffi_env}")
+
+    # wsgi_return: a WSGI application's return value handed to C as it is, and
+    # pumped there; also from several threads.
+    add_linkpy_test(wsgi_return LANG python PRELINK)
+    target_link_libraries(python_wsgi_return_main PRIVATE pthread)
+    target_link_libraries(python_wsgi_return_prelinked_main PRIVATE pthread)
+    add_linkpy_test(bench_iter LANG python)
 endif()

@@ -30,6 +30,11 @@
 
 set(LINKSTUB_CXXFLAGS -std=c++26 -freflection -O2 -g -fPIC)
 string(JOIN " " LINKSTUB_CXXFLAGS_STR ${LINKSTUB_CXXFLAGS})
+# Loaded at run time only by a linkstub that makes function pointers.
+set(LINKSTUB_FFI_LIBS "")
+if(LINKPY_FFI_LIB)
+    set(LINKSTUB_FFI_LIBS "-Wl,--push-state,--as-needed ${LINKPY_FFI_LIB} -Wl,--pop-state")
+endif()
 set(LINKSTUB_PREBUILT_DIR "${CMAKE_CURRENT_BINARY_DIR}/linkstub")
 
 set(_linkstub_common_includes
@@ -164,7 +169,10 @@ function(linkstub_build_cmd out)
     list(REMOVE_DUPLICATES vm_cflags)
 
     if(A_CALLEE STREQUAL python)
-        set(libs "${PYTHON_LIB}" ${PY_SYSLIBS})
+        set(libs "${PYTHON_LIB}" ${PY_SYSLIBS} ${LINKSTUB_FFI_LIBS})
+        if(LINKPY_FFI_LIB AND NOT LINKPY_FFI_INCLUDE_DIR MATCHES "^/usr/include")
+            list(APPEND incs "-I${LINKPY_FFI_INCLUDE_DIR}")
+        endif()
     else()
         set(libs ${LUA_LDFLAGS})
     endif()

@@ -11,6 +11,7 @@
 #include <optional>
 #include <utility>
 #include <dlfcn.h>
+#include "pytagged.hpp"
 
 // Everything lives in linkpy::py so a cross-language linkstub TU can include
 // this header together with luacpputils.hpp (linkpy::lua) without the
@@ -46,6 +47,9 @@ struct CallSite
 // sys.modules is what the next call gets. Prints the Python error and throws
 // std::runtime_error when the module or the function is missing.
 PyObject *resolve_callable(CallSite &site, PyObject **module_out);
+
+// The same, but nullptr with the Python exception set instead of printing it.
+PyObject *find_callable(CallSite &site, PyObject **module_out);
 
 // The interned Python string for a struct member's name, one per member for
 // the life of the process, made on first use (under the GIL, which every
@@ -434,6 +438,58 @@ struct GilGuard
     GilGuard &operator=(const GilGuard &) = delete;
 };
 
+// Call `function` with C arguments, under the GIL: the last step of a
+// trampoline (run_function) and of a function pointer Python returned.
+template <typename... Args>
+PyObject *call(PyObject *function, const Args &... args)
+{
+    ArgArray<sizeof...(Args)> argv;
+    pack_argv(argv.args(), args...);
+    return PyObject_Vectorcall(function, argv.args(), sizeof...(Args) | PY_VECTORCALL_ARGUMENTS_OFFSET, nullptr);
+}
+
+template <typename... Args>
+void call_void(PyObject *function, const Args &... args)
+{
+    PyRef value(call(function, args...));
+    if (value.get() == NULL)
+        PyErr_Print();
+}
+
+template <typename T, typename... Args>
+T call_function(PyObject *function, const Args &... args)
+{
+    static_assert(!is_tagged<T>(), "a tagged struct goes through call_tagged");
+    PyRef value(call(function, args...));
+    if (value.get() == NULL)
+    {
+        PyErr_Print();
+        throw std::runtime_error("Failed to call function");
+    }
+    return PyObject_to_T<T>(value.get());
+}
+
+// For a tagged struct: whatever goes wrong, a null `function` with its
+// exception set included, is the error tag.
+template <typename T, typename... Args>
+T call_tagged(PyObject *function, Origin from, const Args &... args) noexcept
+{
+    try
+    {
+        PyRef value(function == nullptr ? nullptr : call(function, args...));
+        if (value.get() != nullptr)
+            return to_tagged<T>(value.get(), from);
+        print_exception();
+    }
+    catch (const std::exception &e)
+    {
+        if (PyErr_Occurred())
+            print_exception();
+        std::fprintf(stderr, "linkpy: ERROR: %s.%s: %s\n", from.module, from.function, e.what());
+    }
+    return tagged_error<T>();
+}
+
 template <typename... Args>
 void run_function_void(CallSite &site, int argc, const Args &... args)
 {
@@ -446,13 +502,7 @@ void run_function_void(CallSite &site, int argc, const Args &... args)
     PyObject *module = nullptr;
     PyRef function(resolve_callable(site, &module));
     PyRef module_ref(module);
-
-    ArgArray<sizeof...(Args)> argv;
-    pack_argv(argv.args(), args...);
-    PyRef value(PyObject_Vectorcall(function.get(), argv.args(),
-                                    sizeof...(Args) | PY_VECTORCALL_ARGUMENTS_OFFSET, nullptr));
-    if (value.get() == NULL)
-        PyErr_Print();
+    call_void(function.get(), args...);
 }
 
 template <typename T, typename... Args>
@@ -465,19 +515,18 @@ T run_function(CallSite &site, int argc, const Args &... args)
     std::cout << "Running function " << site.function << " from module " << site.module << " with " << argc << " arguments" << std::endl;
 #endif
     PyObject *module = nullptr;
-    PyRef function(resolve_callable(site, &module));
-    PyRef module_ref(module);
-
-    ArgArray<sizeof...(Args)> argv;
-    pack_argv(argv.args(), args...);
-    PyRef value(PyObject_Vectorcall(function.get(), argv.args(),
-                                    sizeof...(Args) | PY_VECTORCALL_ARGUMENTS_OFFSET, nullptr));
-    if (value.get() == NULL)
+    if constexpr (is_tagged<T>())
     {
-        PyErr_Print();
-        throw std::runtime_error("Failed to call function");
+        PyRef function(find_callable(site, &module));
+        PyRef module_ref(module);
+        return call_tagged<T>(function.get(), {site.module, site.function}, args...);
     }
-    return PyObject_to_T<T>(value.get());
+    else
+    {
+        PyRef function(resolve_callable(site, &module));
+        PyRef module_ref(module);
+        return call_function<T>(function.get(), args...);
+    }
 }
 
 // ---- calls from a Python host into native code ------------------------------
