@@ -88,6 +88,13 @@ static struct lent_points lend(void *self, int which)
     return (struct lent_points) {points, which};
 }
 
+static linkpy_object keep(void *self, linkpy_object object)
+{
+    if (!note(object, object))
+        linkpy_raise("not the same");
+    return self == NULL ? object : NULL;
+}
+
 int main(void)
 {
     CHECK(says(show_text(TEXT("\xe9t\0x")), "'\303\251t\\x00x'"));
@@ -154,6 +161,14 @@ int main(void)
     const size_t used = mallinfo2().uordblks;
     CHECK(many(giver, lister));
     CHECK(mallinfo2().uordblks < used + (1 << 20));
+
+    const struct pair pairs[] = {{1, "one"}, {2, NULL}};
+    CHECK(says(show_tuples(pairs[0], (struct single) {0.5}, (struct pairs) {pairs, 2}, (struct either) {EITHER_PAIR, {{3, 1}}}),
+               "((1, 'one'), (0.5,), [(1, 'one'), (2, None)], (3, True))"));
+    CHECK(says(show_namespaces((struct gap) {1, 2}, (struct swapped) {1, 2}), "(namespace(_0=1, _2=2), namespace(_1=1, _0=2))"));
+    const struct sizes swapped = swap((struct sizes) {1, 1L << 20});
+    CHECK(swapped._0 == 1 << 20 && swapped._1 == 1);
+    CHECK(keeps((struct keeper) {keep, NULL}));
     printf("values: ok\n");
     return 0;
 }

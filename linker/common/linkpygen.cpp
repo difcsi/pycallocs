@@ -38,6 +38,7 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#include "dwarfmap.hpp"
 #include "linkgen.hpp"
 #include "linkstub_cache.hpp"
 #include "pycheck.hpp"
@@ -288,7 +289,7 @@ int main(int argc, char **argv)
         }
 
     std::vector<FunLinkEntry> linkmap = gen::load_linkmap(init);
-    if (linkmap.empty())
+    if (linkmap.empty() && !load_dwarf_casts(init))
     {
         std::cerr << "linkpy: ERROR: no stub functions in the DWARF of " << init << "\n";
         return 1;
@@ -298,7 +299,7 @@ int main(int argc, char **argv)
     const std::string out_dir = fs::absolute(out, ec).parent_path().lexically_normal().string();
     // Where the linkstub looks for modules at run time, so where the check does.
     const std::string init_dir_path = init_dir == "runtime" ? out_dir : fs::absolute(init_dir, ec).lexically_normal().string();
-    if (!no_check)
+    if (!no_check && !linkmap.empty())
     {
         linkpy::check::CheckReport report;
         std::string hint = "--no-check skips the check";

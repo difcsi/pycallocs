@@ -471,6 +471,8 @@ a Python function and as results of a C function called from Python:
 | struct of a pointer to structs and an integer | `list` |
 | the same with a `linkpy_dict_len`, the structs being of exactly `key` and `value` | `dict` |
 | tagged struct (above) | the arm its tag names; `None` for no value |
+| struct of members named `_0`, `_1`, ... in order | `tuple`, also as the result of a Python function |
+| `linkpy_object` | the object; `None` for NULL |
 
 ```c
 #include "linkpy.h"      /* linker/include */
@@ -547,8 +549,8 @@ functions may be NULL.
 | pointer to a `const` number of more than one byte, or to a `const _Bool` | as the number |
 | `linkpy_object` | anything; NULL for `None` |
 
-`linkpy_latin1` and `linkpy_object` are in `linkpy.h`; `linkpy_object` is only
-for these arguments. `linkpy_object` arguments and pointers to numbers may be
+`linkpy_latin1` and `linkpy_object` are in `linkpy.h`. C can give a
+`linkpy_object` back to Python while it has it. `linkpy_object` arguments and pointers to numbers may be
 left out at the end, and are then NULL. What C gets is only valid until it
 returns, and is not C's to free.
 
@@ -572,6 +574,68 @@ function pointer without its `void *`, one returned outside a tagged struct, a
 variadic one, and arguments and results of other types, among them dicts and
 tagged structs as arguments. The Lua side, VM hosts and the uniqtype mode do
 not support functions. See the `python_callback`, `python_object` and `python_wsgi_return` tests.
+
+## Opening Python modules with `dlopen`
+
+The functions above are fixed when the program is built. A module or function
+whose name is only known at run time, from a configuration file say, is opened as
+a library is:
+
+```c
+/* server.py.h, a stub header */
+#include "linkpy_dlfcn.h"        /* linker/include; instead of <dlfcn.h> */
+typedef struct reply handler(struct request r);
+
+/* server.c */
+void *module = dlopen("wsgi.py", RTLD_NOW);
+void *symbol = dlsym(module, "application");
+handler *application = linkpy_cast(symbol, handler);
+
+if (application == NULL)
+    fprintf(stderr, "%s\n", dlerror());
+```
+
+| | |
+|---|---|
+| `dlopen("shop.web.py", flags)` | imports the module `shop.web`, starting Python if needed; the flags have no meaning |
+| `dlsym(handle, name)` | the attribute `name` of a module, or of anything else LinkPy gave C |
+| `linkpy_cast(symbol, type)` | a C function of that type that calls the symbol |
+| `dlclose(module)` | gives the module back; it stays imported |
+| `dlerror()` | why the last of these failed on this thread, such as `ModuleNotFoundError: No module named 'wsgi'`; NULL the second time |
+
+Names that do not end in `.py` and handles that are not LinkPy's go to the C
+library's functions as before. A Python module is named as in `import`, not by a
+path, and is looked up on `sys.path`.
+
+**The type comes from the cast.** It is a typedef of a function type in a stub
+header. For something callable `dlsym` returns the address of a function that
+says `linkpy: ERROR: wsgi.application was called without linkpy_cast` and aborts:
+a symbol cannot be called without a cast. One symbol can be cast to several types.
+The parameters can be all that C can pass to Python (above and below). The result
+is what a function pointer returned by Python can have, or a `linkpy_object`, which
+is NULL after an exception.
+
+**Other values** are a `linkpy_object`: `dlsym(module, "settings")`. C can look up
+their attributes with `dlsym`, cast them if they can be called, and pass them to
+Python. So `dlsym(dlsym(sys, "path"), "insert")` is `sys.path.insert`. `None` is an
+object too, not NULL.
+
+**A failure carries on.** Until `dlerror` is called, `dlsym` and `linkpy_cast` of
+the NULL that a failed one returned fail as well, and keep its error. One check at
+the end is enough. An exception raised by a module being imported is also printed,
+with its traceback.
+
+**Lifetimes.** What `dlsym` found is valid as long as what it was looked up in:
+a module until its `dlclose` (one for each `dlopen`), an object that a function
+returned until its `linkpy_release`, an argument of a C function until that returns.
+A function made by `linkpy_cast` is valid until its own `linkpy_release`, even if the
+module is closed. That does not call the Python function's `close()`.
+
+A stub header may have only typedefs. When the library is loaded or prelinked,
+LinkPy refuses a typedef with a type it cannot pass, and two of the same name for
+different types. Headers that do not include `linkpy_dlfcn.h` are not affected.
+This needs libffi, as above. Lua, VM hosts and the uniqtype mode do not support it.
+See the `python_dlfcn` test.
 
 ## Hosting in a long-running program
 

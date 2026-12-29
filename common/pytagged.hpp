@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <string>
 #include <type_traits>
 
 struct linkpy_object;
@@ -37,8 +38,25 @@ struct Origin
     const char *function;
 };
 
+// What pydlfcn.hpp adds in a linkstub that includes it: the handles C has of
+// Python objects. All under the GIL but `release`, which C may call at exit.
+struct HandleTable
+{
+    // The object a symbol from dlsym stands for (borrowed), or nullptr if the address is none.
+    PyObject *(*behind)(void *address);
+    // Give C an object for one call of a C function; `call` starts as nullptr.
+    void (*lend)(void *&call, PyObject *object);
+    void (*end)(void *call);
+    // linkpy_release of an object; false if C has none at the address.
+    bool (*release)(void *address);
+};
+inline const HandleTable *handles = nullptr;
+
 // Print and clear the current exception. Unlike PyErr_Print, SystemExit too.
 void print_exception() noexcept;
+
+// Clear the current exception, print it if asked to, and return it as "ValueError: text".
+std::string take_exception(bool print);
 
 // Call object.close() if there is one, printing what it raises.
 void close_object(PyObject *object) noexcept;

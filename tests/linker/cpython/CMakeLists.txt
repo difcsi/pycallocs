@@ -465,6 +465,30 @@ if(LINKPY_FFI_LIB)
     target_link_libraries(python_wsgi_return_main PRIVATE pthread)
     target_link_libraries(python_wsgi_return_prelinked_main PRIVATE pthread)
     add_linkpy_test(bench_iter LANG python)
+
+    # dlfcn: Python modules through dlopen, dlsym and dlclose, and ordinary
+    # libraries beside them. dlfcn_messages: what stderr says.
+    add_linkpy_test(dlfcn LANG python PRELINK)
+    add_library(dlfcn_helper SHARED dlfcn/lib/helper.c)
+    set_target_properties(dlfcn_helper PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/dlfcn_lib")
+    foreach(_main python_dlfcn_main python_dlfcn_prelinked_main)
+        target_link_libraries(${_main} PRIVATE pthread ${CMAKE_DL_LIBS})
+        target_link_options(${_main} PRIVATE "-Wl,--enable-new-dtags,-rpath,${CMAKE_CURRENT_BINARY_DIR}/dlfcn_lib")
+        add_dependencies(${_main} dlfcn_helper)
+    endforeach()
+    get_test_property(python_dlfcn ENVIRONMENT _dlfcn_env)
+    add_test(NAME python_dlfcn_messages
+        COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_tagged_messages.sh" $<TARGET_FILE:python_dlfcn_main>
+                "^ModuleNotFoundError: No module named 'missing'$" "^ValueError: not today$" "^ValueError: boom$")
+    set_tests_properties(python_dlfcn_messages PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/dlfcn"
+        ENVIRONMENT "${_dlfcn_env}")
+    # dlfcn_cxx: the headers in C++.
+    add_test(NAME python_dlfcn_cxx
+        COMMAND ${CMAKE_CXX_COMPILER} -std=c++17 -Wall -Wextra -Werror -fsyntax-only "-I${LINKPY_ROOT}/include"
+                "${CMAKE_CURRENT_SOURCE_DIR}/dlfcn/lib/header.cpp")
+    # dlfcn_types: a stub library with types and no functions.
+    add_linkpy_test(dlfcn_types LANG python PRELINK)
 endif()
 
 # callback: C functions passed to Python as callables, their arguments, results

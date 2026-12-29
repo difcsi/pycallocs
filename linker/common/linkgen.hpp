@@ -43,7 +43,7 @@ std::vector<FunLinkEntry> load_linkmap(const std::string &dwarf_path);
 std::string init_lib_dir(const std::string &dwarf_path);
 
 // The checks generate() starts with: mixed-language entries, a same-language
-// host, cross-language signatures that cannot cross. "" when all pass, else
+// host, signatures and types for linkpy_cast that cannot cross. "" when all pass, else
 // the diagnostic lines, each ending in a newline.
 std::string validate(const std::vector<FunLinkEntry> &linkmap, const Options &opts);
 // Write the linkstub source to `outpath`. "" on success, else the diagnostics

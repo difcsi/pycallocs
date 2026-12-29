@@ -31,17 +31,14 @@ static std::string stub_module_name(const std::string &filename)
     return "";
 }
 
-std::vector<std::string> extractSignatures(const std::string &filepath)
+// A stub header's text on one line, without comments.
+static std::string header_text(const std::string &filepath)
 {
-    std::vector<std::string> signatures;
     std::ifstream file(filepath);
-    if (!file.is_open())
-    {
 #ifdef DEBUG
+    if (!file.is_open())
         std::cerr << "Failed to open file: " << filepath << std::endl;
 #endif
-        return signatures;
-    }
 
     std::string content((std::istreambuf_iterator<char>(file)),
                         std::istreambuf_iterator<char>());
@@ -51,6 +48,12 @@ std::vector<std::string> extractSignatures(const std::string &filepath)
     content = std::regex_replace(content, std::regex("//.*"), "");
     content = std::regex_replace(content, std::regex("\\)\\s*LINKPY_TAKES_HANDLES\\b"), ")");
     std::replace(content.begin(), content.end(), '\n', ' ');
+    return content;
+}
+
+std::vector<std::string> extractSignatures(const std::string &content)
+{
+    std::vector<std::string> signatures;
 
     // Match function declarations
     std::regex funcPattern(R"((extern)\s+[\w\*&:<>\s]+\s+[\w:]+\s*\([^;{]*\)\s*;)");
@@ -70,7 +73,18 @@ std::vector<std::string> extractSignatures(const std::string &filepath)
     return signatures;
 }
 
-void gen_stubs(const std::string &filepath, const std::string &header, std::vector<FunLinkEntry> &signatures)
+// The names of a header's function typedefs: typedef <type> <name>(<parameters>);
+static std::vector<std::string> function_types(const std::string &content)
+{
+    static const std::regex pattern(R"(\btypedef\s+[\w\*\s]*[\s\*](\w+)\s*\(\s*(?![\s\*])[^;{]*\)\s*;)");
+    std::vector<std::string> names;
+    for (std::sregex_iterator i(content.begin(), content.end(), pattern), end; i != end; ++i)
+        names.push_back((*i)[1]);
+    return names;
+}
+
+void gen_stubs(const std::string &filepath, const std::string &header, std::vector<FunLinkEntry> &signatures,
+               const std::vector<std::string> &types)
 {
     std::ofstream out(filepath);
     if (!out.is_open())
@@ -117,6 +131,22 @@ __attribute__((weak, noinline)) void linkpy_raise(const char *message)
     abort();
 }
 )";
+    if (!header.ends_with(".py.h"))
+        return;
+    // linkpy_dlfcn.h's. The variables keep the types in the DWARF.
+    out << "#ifdef LINKPY_DLFCN_H\n";
+    for (const char *function : {"void *linkpy_module_open(const char *name)", "int linkpy_module_close(void *handle)",
+                                 "int linkpy_is_handle(void *handle)", "void *linkpy_symbol(void *handle, const char *name)",
+                                 "void *linkpy_cast_symbol(void *symbol, const char *type)", "char *linkpy_error(void)"})
+        out << "__attribute__((weak, noinline)) " << function << R"(
+{
+    fprintf(stderr, "OOPS: forgot to load auditor!\n");
+    abort();
+}
+)";
+    for (const std::string &type : types)
+        out << std::format("static __attribute__((used)) {0} *linkpy_type_{0};\n", type);
+    out << "#endif\n";
 }
 
 // Uniqtype mode: one naked function per declaration whose whole body jumps
@@ -364,7 +394,8 @@ int main(int argc, char *argv[])
                 std::string module = stub_module_name(filename);
                 if (!module.empty())
                 {
-                    auto modlmap = gen_lmap(module, extractSignatures(entry.path().string()));
+                    const std::string content = header_text(entry.path().string());
+                    auto modlmap = gen_lmap(module, extractSignatures(content));
                     // Strip the trailing ".h" and append ".c": <mod>.py.h -> <mod>.py.c,
                     // <mod>.lua.h -> <mod>.lua.c.
                     const std::string out = genPath + filename.substr(0, filename.size() - 2) + ".c";
@@ -375,7 +406,7 @@ int main(int argc, char *argv[])
                         uq_headers.push_back(filename);
                     }
                     else
-                        gen_stubs(out, filename, modlmap);
+                        gen_stubs(out, filename, modlmap, function_types(content));
                     auto escaping = escaping_functions(modlmap);
                     heap_hints.insert(escaping.begin(), escaping.end());
 

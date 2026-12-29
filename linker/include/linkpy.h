@@ -12,14 +12,15 @@ typedef char linkpy_latin1;
 typedef size_t linkpy_dict_len;
 
 /* Any Python object, which C can only compare with NULL: None, or left out. */
-typedef struct linkpy_object *linkpy_object;
+typedef struct linkpy_any *linkpy_object;
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* Give back a function pointer that a function written in Python returned. Call
- * it once, when done with the pointer; NULL is ignored. */
+/* Give back a function pointer or linkpy_object that a function written in Python
+ * returned, or what linkpy_cast made. Call it once for each, when done with it;
+ * NULL is ignored. */
 void linkpy_release(void (*fn)(void));
 #define linkpy_release(fn) linkpy_release((void (*)(void)) (fn))
 

@@ -66,7 +66,7 @@ void print_exception() noexcept
     PyErr_Clear();
 }
 
-void python_failed()
+std::string take_exception(bool print)
 {
     std::string text = "a Python error";
 #if PY_VERSION_HEX >= 0x030C0000
@@ -77,15 +77,28 @@ void python_failed()
     PyErr_NormalizeException(&type, &value, &tb);
     PyRef exc(value), type_ref(type), tb_ref(tb);
 #endif
-    if (exc.get() != nullptr)
+    if (exc.get() == nullptr)
+        return text;
+    text = Py_TYPE(exc.get())->tp_name;
+    PyRef str(PyObject_Str(exc.get()));
+    if (const char *s = str.get() == nullptr ? nullptr : PyUnicode_AsUTF8(str.get()); s != nullptr && *s != '\0')
+        text = text + ": " + s;
+    PyErr_Clear();
+    if (print)
     {
-        text = Py_TYPE(exc.get())->tp_name;
-        PyRef str(PyObject_Str(exc.get()));
-        if (const char *s = str.get() == nullptr ? nullptr : PyUnicode_AsUTF8(str.get()))
-            text = text + ": " + s;
-        PyErr_Clear();
+#if PY_VERSION_HEX >= 0x030C0000
+        PyErr_SetRaisedException(Py_NewRef(exc.get()));
+#else
+        PyErr_Restore(Py_XNewRef(type), Py_XNewRef(value), Py_XNewRef(tb));
+#endif
+        print_exception();
     }
-    throw Unconvertible(text);
+    return text;
+}
+
+void python_failed()
+{
+    throw Unconvertible(take_exception(false));
 }
 
 void close_object(PyObject *object) noexcept

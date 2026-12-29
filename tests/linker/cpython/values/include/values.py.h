@@ -80,3 +80,19 @@ extern int results(struct maker maker, struct texter texter, struct giver giver,
                    struct pointer pointer);
 extern int many(struct giver giver, struct lister lister);
 extern long blocks(void);
+
+/* Tuples, by their members' names. */
+struct pair    { int _0; const char *_1; };
+struct single  { double _0; };
+struct pairs   { const struct pair *items; size_t len; };
+struct either  { enum { EITHER_ERROR, EITHER_PAIR, EITHER_INT } kind; union { struct { int _0; _Bool _1; } pair; int i; } u; };
+struct gap     { int _0; int _2; };
+struct swapped { int _1; int _0; };
+struct sizes   { int _0; long _1; };
+extern struct reply show_tuples(struct pair p, struct single s, struct pairs ps, struct either e);
+extern struct reply show_namespaces(struct gap g, struct swapped s);
+extern struct sizes swap(struct sizes s);
+
+struct keeper { linkpy_object (*fn)(void *self, linkpy_object object); void *self; };
+extern int keeps(struct keeper keeper);
+extern int note(linkpy_object object, const linkpy_object same);

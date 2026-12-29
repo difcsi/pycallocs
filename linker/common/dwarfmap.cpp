@@ -25,6 +25,7 @@ namespace {
 // "float", "struct HelloWorld", "const char *"). Qualifiers and pointers are
 // peeled recursively via the DIE's own DW_AT_type.
 std::string type_name(Dwarf_Die *die);
+bool named_type(Dwarf_Die *owner, const std::string &name);
 bool peeled_type(Dwarf_Die *owner, Dwarf_Die *out);
 bool points_to_const(Dwarf_Die *pointer);
 
@@ -304,6 +305,8 @@ std::string enumerator_value(Dwarf_Die *enumerator)
 std::string cxx_type(Dwarf_Die *owner)
 {
     Dwarf_Die t, pointee;
+    if (named_type(owner, "linkpy_object"))
+        return "struct linkpy_object *";
     if (!peeled_type(owner, &t))
         return "void";
     switch (dwarf_tag(&t))
@@ -547,6 +550,15 @@ bool counted_bytes(Dwarf_Die *type)
         && (named_type(&data, "linkpy_latin1") || die_name(&pointee) == "unsigned char");
 }
 
+// Whether a struct is a tuple: its members are _0, _1, ... in order.
+bool is_tuple(Dwarf_Die *type)
+{
+    std::vector<Dwarf_Die> members = children(type, DW_TAG_member);
+    std::size_t i = 0;
+    return dwarf_tag(type) == DW_TAG_structure_type && !members.empty()
+        && std::ranges::all_of(members, [&](Dwarf_Die m) { return die_name(&m) == "_" + std::to_string(i++); });
+}
+
 // Whether a parameter needs more than struct and string conversion, and so to_python's check.
 bool new_value(Dwarf_Die *owner)
 {
@@ -555,7 +567,7 @@ bool new_value(Dwarf_Die *owner)
         return true;
     if (!peeled_type(owner, &t) || dwarf_tag(&t) != DW_TAG_structure_type)
         return false;
-    return counted_bytes(&t) || array_item(&t, &item)
+    return is_tuple(&t) || counted_bytes(&t) || array_item(&t, &item)
         || std::ranges::any_of(children(&t, DW_TAG_member), [](Dwarf_Die m) { return new_value(&m); });
 }
 
@@ -661,6 +673,93 @@ std::string tag_refusal(Dwarf_Die &tag, Dwarf_Die &arms_type)
 }
 
 std::string value_refusal(Dwarf_Die *owner, FunLinkEntry &entry);
+std::string tagged_refusal(Dwarf_Die *type, std::set<Dwarf_Off> &checking, FunLinkEntry &entry);
+
+// What is wrong with a type of a value between C and Python, and in which member.
+struct Problem
+{
+    std::string what;
+    std::string member;
+    explicit operator bool() const { return !what.empty(); }
+    Problem in(Dwarf_Die *outer) const { return {what, die_name(outer) + (member.empty() ? "" : "." + member)}; }
+    std::string text() const { return what + (member.empty() ? "" : " (member '" + member + "')"); }
+};
+
+Problem layout_problem(Dwarf_Die *type)
+{
+    Dwarf_Word size, align;
+    if (const std::string field = bit_field(type); !field.empty())
+        return {"'" + field + "' is a bit-field", ""};
+    if (!default_layout(type, size, align))
+        return {"its layout is not C's default one (is it packed or aligned?)", ""};
+    return {};
+}
+
+// Why PyObject_to_T cannot make a result of `owner`'s type, and in which member.
+Problem result_problem(Dwarf_Die *owner)
+{
+    const Problem none{"takes no Python value", ""};
+    Dwarf_Die t, element;
+    if (!peeled_type(owner, &t))
+        return none;
+    if (dwarf_tag(&t) == DW_TAG_array_type)
+        return peeled_type(&t, &element) && dwarf_tag(&element) == DW_TAG_base_type && dwarf_bytesize(&element) == 1
+                && arm_kind(&element) == "int" && children(&t, DW_TAG_subrange_type).size() == 1 ? Problem{} : none;
+    if (dwarf_tag(&t) != DW_TAG_structure_type)
+        return dwarf_tag(&t) != DW_TAG_pointer_type && !arm_kind(&t).empty() ? Problem{} : none;
+    if (const Problem p = layout_problem(&t))
+        return p;
+    for (Dwarf_Die &m : children(&t, DW_TAG_member))
+        if (const Problem p = result_problem(&m))
+            return p.in(&m);
+    return {};
+}
+
+// Why C cannot call a Python function through a pointer to the function type
+// `fn`, "" if it can. `arm`: the arm the pointer is, "" for a type of linkpy_cast's.
+std::string function_refusal(Dwarf_Die *fn, const std::string &arm, std::set<Dwarf_Off> &checking, FunLinkEntry &entry)
+{
+    const bool cast = arm.empty();
+    const std::string prefix = cast ? "" : arm + " ";
+    std::vector<Dwarf_Die> params = children(fn, DW_TAG_formal_parameter);
+    if (!children(fn, DW_TAG_unspecified_parameters).empty())
+        return prefix + "is variadic or has no prototype; no parameters is (void)";
+    for (std::size_t i = 0; i < params.size(); ++i)
+    {
+        const std::string which = "parameter " + std::to_string(i + 1) + (cast ? "" : " of " + arm);
+        if (cast || new_value(&params[i]))
+        {
+            if (const std::string why = value_refusal(&params[i], entry); !why.empty())
+                return which + ": " + why;
+            continue;
+        }
+        Dwarf_Die p;
+        if (peeled_type(&params[i], &p) && dwarf_tag(&p) == DW_TAG_structure_type && die_name(&p).empty())
+            return which + " is an unnamed struct; give it a name";
+    }
+    Dwarf_Die ret, tag, arms;
+    if (!peeled_type(fn, &ret) || (cast && named_type(fn, "linkpy_object")))
+        return "";
+    const bool tagged = tagged_parts(&ret, &tag, &arms);
+    const std::string returns = prefix + "returns '" + referenced_type(fn) + "'";
+    if (dwarf_tag(&ret) == DW_TAG_structure_type && die_name(&ret).empty() && (!tagged || referenced_type(fn) == "void"))
+        return prefix + "returns an unnamed struct; give it a name";
+    if (tagged)
+    {
+        const std::string why = tagged_refusal(&ret, checking, entry);
+        return why.empty() ? "" : returns + ": " + why;
+    }
+    if (contains_union(fn))
+        return returns + ", which has a union in it";
+    if (dwarf_tag(&ret) == DW_TAG_pointer_type)
+        return prefix + "returns a pointer, '" + referenced_type(fn) + "'";
+    if (contains_function(fn))
+        return returns + ", which has a function in it";
+    if (contains_linkpy_type(fn))
+        return returns + ", which has a type of linkpy.h in it";
+    const Problem p = result_problem(fn);
+    return p ? returns + ": " + p.text() : "";
+}
 
 // Why the tagged struct `type` cannot be returned, "" if it can. `checking`
 // holds the structs being checked: an arm may return the struct it is in.
@@ -692,38 +791,10 @@ std::string tagged_refusal(Dwarf_Die *type, std::set<Dwarf_Off> &checking, FunLi
 
         entry.returns_closure = true;
         pointed_function(&t, &fn);
-        std::vector<Dwarf_Die> params = children(&fn, DW_TAG_formal_parameter);
-        if (!children(&fn, DW_TAG_unspecified_parameters).empty())
-            return "arm '" + name + "' is variadic or has no prototype; no parameters is (void)";
-        for (std::size_t i = 0; i < params.size(); ++i)
-        {
-            const std::string which = "parameter " + std::to_string(i + 1) + " of arm '" + name + "'";
-            if (new_value(&params[i]))
-            {
-                if (const std::string why = value_refusal(&params[i], entry); !why.empty())
-                    return which + ": " + why;
-                continue;
-            }
-            Dwarf_Die p;
-            if (peeled_type(&params[i], &p) && dwarf_tag(&p) == DW_TAG_structure_type && die_name(&p).empty())
-                return which + " is an unnamed struct; give it a name";
-        }
-        const bool returns = peeled_type(&fn, &ret);
-        const bool tagged = returns && tagged_parts(&ret, &ret_tag, &ret_arms);
-        if (returns && dwarf_tag(&ret) == DW_TAG_structure_type && die_name(&ret).empty()
-            && (!tagged || referenced_type(&fn) == "void"))
-            return "arm '" + name + "' returns an unnamed struct; give it a name";
-        if (tagged)
-        {
-            const std::string why = tagged_refusal(&ret, checking, entry);
-            if (!why.empty())
-                return "arm '" + name + "' returns '" + referenced_type(&fn) + "': " + why;
-        }
-        else if (contains_union(&fn))
-            return "arm '" + name + "' returns '" + referenced_type(&fn) + "', which has a union in it";
-        else if (returns && dwarf_tag(&ret) == DW_TAG_pointer_type)
-            return "arm '" + name + "' returns a pointer, '" + referenced_type(&fn) + "'";
-        if (params.empty()
+        if (const std::string why = function_refusal(&fn, "arm '" + name + "'", checking, entry); !why.empty())
+            return why;
+        const bool tagged = peeled_type(&fn, &ret) && tagged_parts(&ret, &ret_tag, &ret_arms);
+        if (children(&fn, DW_TAG_formal_parameter).empty()
             && !(tagged && children(&ret_tag, DW_TAG_enumerator).size()
                                == children(&ret_arms, DW_TAG_member).size() + 2))
             return "arm '" + name + "' takes no parameters, so it must return a tagged struct with a no-value tag";
@@ -732,26 +803,6 @@ std::string tagged_refusal(Dwarf_Die *type, std::set<Dwarf_Off> &checking, FunLi
     if (!default_layout(type, size, align))
         return "its layout is not C's default one (is it packed or aligned?)";
     return "";
-}
-
-// What is wrong with a type of a value between C and Python, and in which member.
-struct Problem
-{
-    std::string what;
-    std::string member;
-    explicit operator bool() const { return !what.empty(); }
-    Problem in(Dwarf_Die *outer) const { return {what, die_name(outer) + (member.empty() ? "" : "." + member)}; }
-    std::string text() const { return what + (member.empty() ? "" : " (member '" + member + "')"); }
-};
-
-Problem layout_problem(Dwarf_Die *type)
-{
-    Dwarf_Word size, align;
-    if (const std::string field = bit_field(type); !field.empty())
-        return {"'" + field + "' is a bit-field", ""};
-    if (!default_layout(type, size, align))
-        return {"its layout is not C's default one (is it packed or aligned?)", ""};
-    return {};
 }
 
 Problem from_python(Dwarf_Die *owner, std::set<Dwarf_Off> &seen);
@@ -832,7 +883,7 @@ Problem ToPython::value(Dwarf_Die *owner)
     const Problem none{"'" + referenced_type(owner) + "' cannot be passed to Python", ""};
     Dwarf_Die t, pointee;
     if (named_type(owner, "linkpy_object"))
-        return {"linkpy_object is only for arguments from Python", ""};
+        return {};
     if (named_type(owner, "linkpy_dict_len"))
         return {"linkpy_dict_len is only for the length of a dict", ""};
     if (!peeled_type(owner, &t))
@@ -868,6 +919,14 @@ Problem ToPython::structure(Dwarf_Die *type)
     if (const Problem p = layout_problem(type))
         return p;
     std::vector<Dwarf_Die> members = children(type, DW_TAG_member);
+    const auto each_member = [&]() -> Problem {
+        for (Dwarf_Die &m : members)
+            if (const Problem p = value(&m))
+                return p.in(&m);
+        return {};
+    };
+    if (is_tuple(type))
+        return each_member();
     if (counted_bytes(type))
         return {};
 
@@ -905,10 +964,7 @@ Problem ToPython::structure(Dwarf_Die *type)
         return {};
     }
 
-    for (Dwarf_Die &m : members)
-        if (const Problem p = value(&m))
-            return p.in(&m);
-    return {};
+    return each_member();
 }
 
 Problem ToPython::function(Dwarf_Die *member, const std::string &which)
@@ -1085,11 +1141,12 @@ void collect_reachable(Dwarf_Die *owner, std::vector<StructDef> &out, std::set<s
 }
 
 // A parameter's or result's type as the trampolines name it: an enum by its
-// integer type, as they have no definition of it.
+// integer type and linkpy_object without its typedef, which they do not have.
 std::string signature_type(Dwarf_Die *owner)
 {
     Dwarf_Die t;
-    return peeled_type(owner, &t) && dwarf_tag(&t) == DW_TAG_enumeration_type ? cxx_type(owner) : referenced_type(owner);
+    return named_type(owner, "linkpy_object")
+        || (peeled_type(owner, &t) && dwarf_tag(&t) == DW_TAG_enumeration_type) ? cxx_type(owner) : referenced_type(owner);
 }
 
 FunLinkEntry entry_from_subprogram(Dwarf_Die *die, const char *decl_file)
@@ -1124,29 +1181,28 @@ FunLinkEntry entry_from_subprogram(Dwarf_Die *die, const char *decl_file)
     return entry;
 }
 
-} // namespace
-
-std::vector<FunLinkEntry> load_dwarf_map(const std::string &path)
+// Calls visit(die, decl_file) for the functions and variables that the stub
+// sources in the library at `path` define.
+template <typename Visit>
+void each_definition(const std::string &path, Visit visit)
 {
-    std::vector<FunLinkEntry> linkmap;
-
     int fd = open(path.c_str(), O_RDONLY);
     if (fd < 0)
     {
 #ifdef DEBUG
-        std::cerr << "load_dwarf_map: cannot open " << path << std::endl;
+        std::cerr << "dwarfmap: cannot open " << path << std::endl;
 #endif
-        return linkmap;
+        return;
     }
 
     Dwarf *dbg = dwarf_begin(fd, DWARF_C_READ);
     if (dbg == nullptr)
     {
 #ifdef DEBUG
-        std::cerr << "load_dwarf_map: no DWARF in " << path << std::endl;
+        std::cerr << "dwarfmap: no DWARF in " << path << std::endl;
 #endif
         close(fd);
-        return linkmap;
+        return;
     }
 
     Dwarf_Off off = 0;
@@ -1156,38 +1212,86 @@ std::vector<FunLinkEntry> load_dwarf_map(const std::string &path)
                         nullptr, nullptr, nullptr) == 0)
     {
         Dwarf_Die cu;
-        if (dwarf_offdie(dbg, off + header_size, &cu) != nullptr)
+        Dwarf_Die child;
+        if (dwarf_offdie(dbg, off + header_size, &cu) != nullptr && dwarf_child(&cu, &child) == 0)
         {
-            Dwarf_Die child;
-            if (dwarf_child(&cu, &child) == 0)
+            do
             {
-                do
-                {
-                    if (dwarf_tag(&child) != DW_TAG_subprogram)
-                        continue;
-                    // Only defined, externally-visible stub functions: a
-                    // definition carries DW_AT_low_pc (a bare declaration does
-                    // not), and the decl-file marks it as one of ours.
-                    if (dwarf_diename(&child) == nullptr)
-                        continue;
-                    if (!dwarf_hasattr(&child, DW_AT_low_pc))
-                        continue;
-                    const char *decl_file = dwarf_decl_file(&child);
-                    if (!is_stub_decl_file(decl_file))
-                        continue;
-                    // linkpy.h's, not a Python function.
-                    if (die_name(&child) == "linkpy_release" || die_name(&child) == "linkpy_raise")
-                        continue;
-                    linkmap.push_back(entry_from_subprogram(&child, decl_file));
-                } while (dwarf_siblingof(&child, &child) == 0);
-            }
+                // A function's definition carries DW_AT_low_pc (a bare
+                // declaration does not), a variable's DW_AT_location, and the
+                // decl-file marks it as one of ours.
+                const int tag = dwarf_tag(&child);
+                if (!(tag == DW_TAG_subprogram && dwarf_hasattr(&child, DW_AT_low_pc))
+                    && !(tag == DW_TAG_variable && dwarf_hasattr(&child, DW_AT_location)))
+                    continue;
+                const char *decl_file = dwarf_decl_file(&child);
+                if (dwarf_diename(&child) != nullptr && is_stub_decl_file(decl_file))
+                    visit(child, decl_file);
+            } while (dwarf_siblingof(&child, &child) == 0);
         }
         off = next_off;
     }
 
     dwarf_end(dbg);
     close(fd);
+}
+
+// Whether a definition is a function to link, not one of linkpy.h's or linkpy_dlfcn.h's.
+bool is_python_function(Dwarf_Die *die)
+{
+    static const std::set<std::string> own = {"linkpy_release", "linkpy_raise", "linkpy_module_open", "linkpy_module_close",
+                                              "linkpy_is_handle", "linkpy_symbol", "linkpy_cast_symbol", "linkpy_error"};
+    return dwarf_tag(die) == DW_TAG_subprogram && !own.contains(die_name(die));
+}
+
+// The typedef of a function that pystubgen kept with a variable, and the type.
+bool kept_type(Dwarf_Die *variable, Dwarf_Die *name, Dwarf_Die *fn)
+{
+    Dwarf_Attribute attr;
+    Dwarf_Die pointer;
+    return dwarf_tag(variable) == DW_TAG_variable && die_name(variable).starts_with("linkpy_type_")
+        && peeled_type(variable, &pointer) && pointed_function(&pointer, fn)
+        && dwarf_attr(&pointer, DW_AT_type, &attr) != nullptr && dwarf_formref_die(&attr, name) != nullptr;
+}
+
+} // namespace
+
+std::vector<FunLinkEntry> load_dwarf_map(const std::string &path)
+{
+    std::vector<FunLinkEntry> linkmap;
+    each_definition(path, [&](Dwarf_Die &die, const char *decl_file) {
+        if (is_python_function(&die))
+            linkmap.push_back(entry_from_subprogram(&die, decl_file));
+    });
     return linkmap;
+}
+
+std::optional<std::vector<CastType>> load_dwarf_casts(const std::string &path)
+{
+    std::optional<std::vector<CastType>> casts;
+    each_definition(path, [&](Dwarf_Die &die, const char *) {
+        if (die_name(&die) == "linkpy_cast_symbol" && !casts)
+            casts.emplace();
+        Dwarf_Die name, fn;
+        if (!kept_type(&die, &name, &fn))
+            return;
+        if (!casts)
+            casts.emplace();
+        const auto [before, after] = plain_declaration(&die, "");
+        CastType cast{die_name(&name), before + after, ""};
+        const auto same = std::ranges::find(*casts, cast.name, &CastType::name);
+        if (same != casts->end())
+        {
+            if (same->type != cast.type)
+                same->refusal = "has two different types";
+            return;
+        }
+        std::set<Dwarf_Off> checking;
+        FunLinkEntry needs("", "", "", {});
+        cast.refusal = function_refusal(&fn, "", checking, needs);
+        casts->push_back(std::move(cast));
+    });
+    return casts;
 }
 
 std::vector<StructDef> load_dwarf_structs(const std::string &path)
@@ -1195,74 +1299,29 @@ std::vector<StructDef> load_dwarf_structs(const std::string &path)
     std::vector<StructDef> structs;
     std::set<std::string> seen;
     std::set<Dwarf_Off> walked;
+    each_definition(path, [&](Dwarf_Die &die, const char *) {
+        Dwarf_Die s, name, fn;
+        if (kept_type(&die, &name, &fn))
+            return collect_reachable(&die, structs, seen, walked);
+        if (!is_python_function(&die))
+            return;
 
-    int fd = open(path.c_str(), O_RDONLY);
-    if (fd < 0)
-        return structs;
-
-    Dwarf *dbg = dwarf_begin(fd, DWARF_C_READ);
-    if (dbg == nullptr)
-    {
-        close(fd);
-        return structs;
-    }
-
-    Dwarf_Off off = 0;
-    Dwarf_Off next_off = 0;
-    size_t header_size = 0;
-    while (dwarf_nextcu(dbg, off, &next_off, &header_size,
-                        nullptr, nullptr, nullptr) == 0)
-    {
-        Dwarf_Die cu;
-        if (dwarf_offdie(dbg, off + header_size, &cu) != nullptr)
+        // Return type, then each parameter: collect any by-value struct.
+        if (struct_type_of(&die, &s))
         {
-            Dwarf_Die child;
-            if (dwarf_child(&cu, &child) == 0)
-            {
-                do
-                {
-                    // Mirror load_dwarf_map's filter: defined stub functions only.
-                    if (dwarf_tag(&child) != DW_TAG_subprogram)
-                        continue;
-                    if (dwarf_diename(&child) == nullptr)
-                        continue;
-                    if (!dwarf_hasattr(&child, DW_AT_low_pc))
-                        continue;
-                    if (!is_stub_decl_file(dwarf_decl_file(&child)))
-                        continue;
-
-                    // Return type, then each parameter: collect any by-value struct.
-                    Dwarf_Die s;
-                    if (struct_type_of(&child, &s))
-                    {
-                        collect_struct(&s, referenced_type(&child), structs, seen);
-                        if (contains_union(&child))
-                            collect_reachable(&child, structs, seen, walked);
-                    }
-
-                    Dwarf_Die param;
-                    if (dwarf_child(&child, &param) == 0)
-                    {
-                        do
-                        {
-                            if (dwarf_tag(&param) != DW_TAG_formal_parameter)
-                                continue;
-                            Dwarf_Die ps;
-                            if (!struct_type_of(&param, &ps))
-                                continue;
-                            if (new_value(&param))
-                                collect_reachable(&param, structs, seen, walked);
-                            else
-                                collect_struct(&ps, referenced_type(&param), structs, seen);
-                        } while (dwarf_siblingof(&param, &param) == 0);
-                    }
-                } while (dwarf_siblingof(&child, &child) == 0);
-            }
+            collect_struct(&s, referenced_type(&die), structs, seen);
+            if (contains_union(&die))
+                collect_reachable(&die, structs, seen, walked);
         }
-        off = next_off;
-    }
-
-    dwarf_end(dbg);
-    close(fd);
+        for (Dwarf_Die &param : children(&die, DW_TAG_formal_parameter))
+        {
+            if (!struct_type_of(&param, &s))
+                continue;
+            if (new_value(&param))
+                collect_reachable(&param, structs, seen, walked);
+            else
+                collect_struct(&s, referenced_type(&param), structs, seen);
+        }
+    });
     return structs;
 }

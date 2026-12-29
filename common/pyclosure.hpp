@@ -2,7 +2,9 @@
 // Function pointers for C made from Python objects, each a libffi closure.
 // Included by a linkstub only if one of its functions returns such a pointer.
 #include <ffi.h>
+#include <memory>
 #include <new>
+#include <string>
 #include <unordered_map>
 #include <vector>
 #include "pycpputils.hpp"
@@ -99,15 +101,25 @@ struct CallInterface
     }
 };
 
+// Where a closure or handle came from, for messages: its own copy, as it may
+// outlive what it was made from.
+struct OwnOrigin
+{
+    std::string module;
+    std::string function;
+    OwnOrigin(Origin from) : module(from.module), function(from.function) {}
+    Origin get() const { return {module.c_str(), function.c_str()}; }
+};
+
 struct Closure
 {
     ffi_closure *closure = nullptr;
     void *code = nullptr;
-    PyObject *object = nullptr;   // what Python returned
+    PyObject *object = nullptr;   // what Python returned, to be closed; not for a cast
     PyObject *target = nullptr;   // the callable, or the iterator over object
     bool iterates = false;
     bool ended = false;
-    Origin from;
+    std::shared_ptr<const OwnOrigin> from;
 };
 
 // The closures C holds, by address. The GIL guards it; never destroyed, as C
@@ -119,35 +131,58 @@ inline std::unordered_map<void *, Closure *> &closures()
 }
 
 template <typename R>
-R next_item(Closure &c, PyObject *iterator) noexcept
+R next_item(Closure &c, PyObject *iterator, Origin from) noexcept
 {
     PyRef item(c.ended ? nullptr : PyIter_Next(iterator));
     if (item.get() == Py_None)
     {
-        std::fprintf(stderr, "linkpy: ERROR: %s.%s: an item is None\n", c.from.module, c.from.function);
+        std::fprintf(stderr, "linkpy: ERROR: %s.%s: an item is None\n", from.module, from.function);
         return tagged_error<R>();
     }
     if (item.get() != nullptr)
-        return to_tagged<R>(item.get(), c.from);
+        return to_tagged<R>(item.get(), from);
     if (PyErr_Occurred())
     {
         print_exception();
         return tagged_error<R>();
     }
     c.ended = true;
-    return tagged_no_value<R>(c.from);
+    return tagged_no_value<R>(from);
+}
+
+// What a Python function returned, or nullptr with its exception set, as an
+// object C holds until linkpy_release (pydlfcn.hpp).
+template <typename R>
+R give_object(PyObject *value, Origin from);
+
+template <typename R, typename... Args>
+R call_for_object(PyObject *target, Origin from, const Args &... args)
+{
+    try
+    {
+        PyRef value(call(target, args...));
+        return give_object<R>(value.get(), from);
+    }
+    catch (const std::exception &e)
+    {
+        std::fprintf(stderr, "linkpy: ERROR: %s.%s: %s\n", from.module, from.function, e.what());
+        PyErr_SetString(PyExc_TypeError, e.what());
+        return give_object<R>(nullptr, from);
+    }
 }
 
 // One call from C.
 template <typename R, typename... Args>
-R enter(Closure &c, PyObject *target, const Args &... args)
+R enter(Closure &c, PyObject *target, Origin from, const Args &... args)
 {
-    if constexpr (is_tagged<R>())
+    if constexpr (std::is_same_v<R, ::linkpy_object *>)
+        return call_for_object<R>(target, from, args...);
+    else if constexpr (is_tagged<R>())
     {
         if constexpr (sizeof...(Args) == 0)
             if (c.iterates)
-                return next_item<R>(c, target);
-        return call_tagged<R>(target, c.from, args...);
+                return next_item<R>(c, target, from);
+        return call_tagged<R>(target, from, args...);
     }
     else
         return call_function<R>(target, args...);
@@ -156,12 +191,14 @@ R enter(Closure &c, PyObject *target, const Args &... args)
 template <typename R, typename... Args, std::size_t... I>
 void closure_call(Closure &c, void *ret, void **args, std::index_sequence<I...>)
 {
+    // C may release the function while it runs.
     PyRef target(Py_NewRef(c.target));
+    const std::shared_ptr<const OwnOrigin> from = c.from;
     if constexpr (std::is_void_v<R>)
         call_void(target.get(), *static_cast<Args *>(args[I])...);
     else
     {
-        R result = enter<R>(c, target.get(), *static_cast<Args *>(args[I])...);
+        R result = enter<R>(c, target.get(), from->get(), *static_cast<Args *>(args[I])...);
         // libffi wants a small integer widened to a register.
         if constexpr ((std::is_integral_v<R> || std::is_enum_v<R>) && sizeof(R) < sizeof(ffi_arg))
             *static_cast<ffi_arg *>(ret) = static_cast<ffi_arg>(result);
@@ -192,7 +229,9 @@ struct ClosureMaker;
 template <typename R, typename... Args>
 struct ClosureMaker<R (*)(Args...)>
 {
-    static void *make(PyObject *value, Origin from)
+    // `iterable`: whether a function without parameters takes the items of a
+    // value that has some, and linkpy_release closes the value.
+    static void *make(PyObject *value, Origin from, bool iterable)
     {
         static CallInterface<R, Args...> interface;
         if (!interface.ok)
@@ -200,8 +239,8 @@ struct ClosureMaker<R (*)(Args...)>
             PyErr_SetString(PyExc_RuntimeError, "libffi cannot describe this function type");
             return nullptr;
         }
-        Closure *c = new Closure{.object = Py_NewRef(value), .from = from};
-        c->iterates = sizeof...(Args) == 0 && is_iterable(value);
+        Closure *c = new Closure{.object = iterable ? Py_NewRef(value) : nullptr, .from = std::make_shared<const OwnOrigin>(from)};
+        c->iterates = iterable && sizeof...(Args) == 0 && is_iterable(value);
         c->target = c->iterates ? PyObject_GetIter(value) : Py_NewRef(value);
         if (c->target == nullptr)
         {
@@ -224,7 +263,23 @@ struct ClosureMaker<R (*)(Args...)>
 template <typename F>
 F make_closure(PyObject *value, Origin from)
 {
-    return reinterpret_cast<F>(ClosureMaker<F>::make(value, from));
+    return reinterpret_cast<F>(ClosureMaker<F>::make(value, from, true));
+}
+
+// linkpy_release; false for an address C did not get to release.
+inline bool release(void *address)
+{
+    const auto it = closures().find(address);
+    if (it == closures().end())
+        return handles != nullptr && handles->release(address);
+    if (!Py_IsInitialized())
+        return true;
+    Closure *c = it->second;
+    closures().erase(it);
+    if (c->object != nullptr)
+        close_object(c->object);
+    destroy(c);
+    return true;
 }
 
 } // namespace linkpy::py
@@ -234,19 +289,9 @@ extern "C" void linkpy_release(void (*fn)(void))
     using namespace linkpy::py;
     if (fn == nullptr)
         return;
-    const auto unknown = [] { std::fprintf(stderr, "linkpy: ERROR: linkpy_release: not a function LinkPy returned\n"); };
-    if (!Py_IsInitialized())
-    {
-        if (!closures().contains(reinterpret_cast<void *>(fn)))
-            unknown();
-        return;
-    }
-    GilGuard gil;
-    const auto it = closures().find(reinterpret_cast<void *>(fn));
-    if (it == closures().end())
-        return unknown();
-    Closure *c = it->second;
-    closures().erase(it);
-    close_object(c->object);
-    destroy(c);
+    std::optional<GilGuard> gil;
+    if (Py_IsInitialized())
+        gil.emplace();
+    if (!release(reinterpret_cast<void *>(fn)))
+        std::fprintf(stderr, "linkpy: ERROR: linkpy_release: not a function LinkPy returned\n");
 }

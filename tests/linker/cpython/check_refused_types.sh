@@ -13,18 +13,21 @@ include=$6
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+second=     # another header, n.py.h
 run() { # header, extra linkpygen arguments
     header=$1
     shift
     rm -rf "$tmp/inc" "$tmp/gen" "$tmp/out"
     mkdir "$tmp/inc" "$tmp/gen" "$tmp/out"
     printf '%s\n' "$header" > "$tmp/inc/m.py.h"
+    [ -z "$second" ] || printf '%s\n' "$second" > "$tmp/inc/n.py.h"
     "$stubgen" "$tmp/inc/" "$tmp/gen/"
-    "$cc" -g -O0 -fPIC -shared -I "$tmp/inc" -I "$include" -o "$tmp/init.so" "$tmp/gen/m.py.c"
+    "$cc" -g -O0 -fPIC -shared -I "$tmp/inc" -I "$include" -o "$tmp/init.so" "$tmp"/gen/*.py.c
     status=0
     "$gen" --callee python --init "$tmp/init.so" --template "$template" --no-check \
         --build-cmd "touch liblinkstub.so #" -o "$tmp/out/libinit.so" "$@" 2> "$tmp/err" || status=$?
 }
+of='m\.f'     # what a refusal is about
 refused() { # case, header, reason (a basic regex), extra arguments
     name=$1
     reason=$3
@@ -34,7 +37,7 @@ refused() { # case, header, reason (a basic regex), extra arguments
     printf '%s: exit status %s\n' "$name" "$status"
     cat "$tmp/err"
     [ "$status" -eq 1 ]
-    grep -q "^linkpy: ERROR: m\.f: $reason" "$tmp/err"
+    grep -q "^linkpy: ERROR: $of: $reason" "$tmp/err"
 }
 accepted() { # case, header, extra arguments
     name=$1
@@ -143,8 +146,14 @@ refused bound_host "$(bound 'void (*fn)(void *s)')" \
 
 refused latin1_pointer '#include "linkpy.h"
 extern int f(int a, const linkpy_latin1 *c);' "parameter 'c': 'const linkpy_latin1 \*' cannot be passed to Python"
-refused object_parameter '#include "linkpy.h"
-extern int f(int a, linkpy_object c);' "parameter 'c': linkpy_object is only for arguments from Python"
+accepted object_parameter '#include "linkpy.h"
+extern int f(int a, linkpy_object c);'
+accepted object_given_back "#include \"linkpy.h\"
+$(bound 'linkpy_object (*fn)(void *s, linkpy_object o)')"
+refused tuple_pointer "struct t { void *_0; int _1; }; extern int f(int a, struct t c);" \
+    "parameter 'c': 'void \*' cannot be passed to Python (member '_0')"
+refused tuple_function "struct t { void (*_0)(void *s); void *_1; }; extern int f(int a, struct t c);" \
+    "parameter 'c': is a function pointer; pass a struct of it and its void \*self (member '_0')"
 refused object_return '#include "linkpy.h"
 struct o { int x; linkpy_object c; }; extern struct o f(int a);' "return type 'struct o': the types of linkpy.h cannot be returned to C"
 
@@ -175,9 +184,8 @@ refused object_no_self "struct o { int (*e)(void *s); int (*g)(int x); void *sel
     "parameter 'c': function 'g' does not take void \*self first"
 refused object_loose "struct o { int (*e)(void *s); int n; int (*g)(void *s); void *self; }; extern int f(int a, struct o c);" \
     "parameter 'c': has a function pointer but is not just functions and their void \*self"
-refused python_object '#include "linkpy.h"
-struct in { linkpy_object o; }; struct ins { const struct in *items; long len; }; extern int f(int a, struct ins c);' \
-    "parameter 'c': linkpy_object is only for arguments from Python (member 'items.o')"
+accepted python_object '#include "linkpy.h"
+struct in { linkpy_object o; }; struct ins { const struct in *items; long len; }; extern int f(int a, struct ins c);'
 refused packed_item "struct __attribute__((packed)) in { char c; long l; }; struct ins { const struct in *items; long len; }; extern int f(int a, struct ins c);" \
     "parameter 'c': its layout is not C's default one (is it packed or aligned?) (member 'items')"
 refused values_host "$text extern int f(int a, struct text c);" \
@@ -254,4 +262,46 @@ has 'struct wsgi_line { enum : unsigned int { e0 = 0, e1 = 1, e2 = 2 } kind; uni
 has 'struct wsgi_input { struct wsgi_data (*read)(void *, const long int *); struct wsgi_lines (*readlines)(void *, struct linkpy_object *); struct wsgi_line (*next)(void *); void *self; };'
 has 'struct environ_item { struct wsgi_str key; struct { enum : unsigned int { e0 = 0, e1 = 1, e2 = 2 } kind; union { struct wsgi_str str; struct wsgi_input input; } u; } value; };'
 has 'struct wsgi_environ { const struct environ_item *items; linkpy::py::dict_len len; };'
+
+casts='#include "linkpy_dlfcn.h"
+'
+of=h
+refused cast_parameter "${casts}typedef int h(int *p);" "parameter 1: 'int \*' cannot be passed to Python"
+refused cast_variadic "${casts}typedef int h(int x, ...);" "is variadic or has no prototype"
+refused cast_result "${casts}typedef int *h(void);" "returns a pointer, 'int \*'"
+refused cast_object_member "${casts}struct o { int x; linkpy_object c; }; typedef struct o h(void);" \
+    "returns 'struct o', which has a type of linkpy.h in it"
+for member in 'char *name' 'void *p' 'long double d' 'int a[3]' 'struct { int x; void *p; } in'; do
+    refused cast_result_member "${casts}struct o { int n; $member; }; typedef struct o h(void);" \
+        "returns 'struct o': takes no Python value (member '"
+done
+refused cast_long_double "${casts}typedef long double h(void);" "returns 'long double': takes no Python value"
+refused cast_bit_field "${casts}struct o { int n : 3; }; typedef struct o h(void);" "returns 'struct o': 'n' is a bit-field"
+accepted cast_result_struct "${casts}struct in { double d; }; struct o { int n; char name[8]; struct in in; _Bool b; }; typedef struct o h(void);"
+second="${casts}typedef int h(long);"
+refused cast_twice "${casts}typedef int h(int);" "has two different types"
+second="${casts}typedef int h(int x);"
+accepted cast_same "${casts}typedef int h(int);"
+second=
+refused cast_host "${casts}typedef int h(int);" "linkpy_cast is only supported from C to Python" \
+    --host lua --host-template "$host_template"
+accepted cast_object "${casts}typedef linkpy_object f(void);"
+accepted cast_object_parameter "${casts}typedef void f(linkpy_object o);"
+accepted cast_no_types "$casts"
+accepted cast_unmarked "typedef int h(int *p); extern int f(int a);"
+accepted cast_spelling "${casts}#include <stddef.h>
+struct text { const linkpy_latin1 *data; size_t len; };
+struct request { struct text method; };
+struct reply { enum { E, A } kind; union { int status; } u; };
+typedef struct reply handler(struct request r);
+typedef void put(int i, const char *s);
+typedef void (*not_a_cast)(int *p);
+typedef unsigned int (*nor_this)(int *p);" --keep-source "$tmp/stub.cpp"
+source=$(tr -s ' \n' '  ' < "$tmp/stub.cpp" | sed 's/\* /*/g')
+has '#include <pydlfcn.hpp>'
+has 'struct text { const linkpy::py::latin1 *data; long unsigned int len; };'
+has 'struct reply { enum : unsigned int { e0 = 0, e1 = 1 } kind; union { int status; } u; };'
+has '{"handler", linkpy::py::cast_to<struct reply (*)(struct request)>},'
+has '{"put", linkpy::py::cast_to<void (*)(int, const char *)>},'
+case $source in *linkpy_module_open*|*not_a_cast*|*nor_this*) echo "more than the types in the source"; exit 1 ;; esac
 echo "refused_types: ok"
