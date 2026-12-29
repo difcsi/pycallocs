@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "linkpy.h"
 #include "mytest.py.h"
 
 #define CHECK(cond) \
@@ -16,6 +17,8 @@ static int only_int_set(const struct value *v)
     want.u.i = 7;
     return memcmp(v, &want, sizeof want) == 0;
 }
+
+static void not_linkpys(void) {}
 
 int main(void)
 {
@@ -54,6 +57,22 @@ int main(void)
     CHECK(t.kind == T_ERROR);
     GET(t, get_tiny(5));    /* None, and no tag for it */
     CHECK(t.kind == T_ERROR);
+
+    struct narrow n;
+    GET(n, get_narrow(0));
+    CHECK(n.kind == class && n.u.c == 65);
+    GET(n, get_narrow(1));
+    CHECK(n.kind == new && n.u.f == 1.5f);
+    GET(n, get_narrow(2));  /* 1e300, a float */
+    CHECK(n.kind == 0);
+    GET(n, get_narrow(3));
+    CHECK(n.kind == new && n.u.f > 1e38f);
+    GET(n, get_narrow(4));
+    CHECK(n.kind == 0);
+
+    /* There, though nothing here returns a function pointer. */
+    linkpy_release(NULL);
+    linkpy_release(not_linkpys);
 
     GET(v, get(102));       /* removes gone() */
     CHECK(v.kind == V_NONE);

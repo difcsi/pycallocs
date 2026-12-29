@@ -63,6 +63,9 @@ def get_op(which):
 def get_half(which):
     return lambda a, b: a / b
 
+def get_painter(which):
+    return lambda c, unused: {-1: 5, 5: -1}[c]
+
 def closed(which):
     return closes.get(which, 0)
 

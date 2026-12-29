@@ -11,6 +11,7 @@
 #include <vector>
 #include <utility>
 #include <set>
+#include <algorithm>
 
 // #define DEBUG
 #ifdef DEBUG
@@ -289,30 +290,50 @@ std::string enumerator_value(Dwarf_Die *enumerator)
     return dwarf_formudata(&attr, &u) == 0 ? std::to_string(u) : "";
 }
 
-// `owner`'s type as C++, _Bool being bool there.
+// `owner`'s type in C++ without naming one the linkstub does not define: an
+// enum is its integer type, and a pointer that is no string goes by address.
 std::string cxx_type(Dwarf_Die *owner)
 {
-    Dwarf_Die t;
+    Dwarf_Die t, pointee;
     if (!peeled_type(owner, &t))
         return "void";
-    const std::string name = dwarf_tag(&t) == DW_TAG_base_type ? type_name(&t) : referenced_type(owner);
-    return name == "_Bool" ? "bool" : name;
+    switch (dwarf_tag(&t))
+    {
+    case DW_TAG_base_type:
+        return die_name(&t) == "_Bool" ? "bool" : die_name(&t);
+    case DW_TAG_enumeration_type:
+        if (dwarf_hasattr(&t, DW_AT_type))
+            return cxx_type(&t);
+        switch (dwarf_bytesize(&t))
+        {
+        case 1: return "unsigned char";
+        case 2: return "unsigned short";
+        case 8: return "unsigned long";
+        default: return "unsigned int";
+        }
+    case DW_TAG_pointer_type:
+        return peeled_type(&t, &pointee) && die_name(&pointee) == "char" ? "const char *" : "void *";
+    default:
+        return referenced_type(owner);
+    }
 }
 
 // The declaration of `name` with `owner`'s type, as (all before the name, the
 // name and all after it). Enums, unions and structs are written out in place.
 std::pair<std::string, std::string> declaration(Dwarf_Die *owner, const std::string &name)
 {
-    Dwarf_Die t, fn;
+    Dwarf_Die t, fn, pointee;
     if (!peeled_type(owner, &t))
         return {"void", name};
     std::string text;
+    int count = 0;
     switch (dwarf_tag(&t))
     {
     case DW_TAG_enumeration_type:
+        // Not under their own names, which C++ or Python.h may use.
         for (Dwarf_Die &e : children(&t, DW_TAG_enumerator))
-            text += (text.empty() ? "" : ", ") + die_name(&e) + " = " + enumerator_value(&e);
-        return {"enum { " + text + " }", name};
+            text += (text.empty() ? "" : ", ") + ("e" + std::to_string(count++)) + " = " + enumerator_value(&e);
+        return {"enum : " + cxx_type(owner) + " { " + text + " }", name};
     case DW_TAG_union_type:
     case DW_TAG_structure_type:
         for (Dwarf_Die &m : children(&t, DW_TAG_member))
@@ -323,7 +344,7 @@ std::pair<std::string, std::string> declaration(Dwarf_Die *owner, const std::str
         return {(dwarf_tag(&t) == DW_TAG_union_type ? "union { " : "struct { ") + text + "}", name};
     case DW_TAG_pointer_type:
         if (!pointed_function(&t, &fn))
-            return {type_name(&t), name};
+            return {(peeled_type(&t, &pointee) ? type_name(&pointee) : "void") + " *", name};
         for (Dwarf_Die &p : children(&fn, DW_TAG_formal_parameter))
             text += (text.empty() ? "" : ", ") + cxx_type(&p);
         return {cxx_type(&fn) + " (*", name + ")(" + (text.empty() ? "void" : text) + ")"};
@@ -352,6 +373,52 @@ bool contains_union(Dwarf_Die *owner)
     default:
         return false;
     }
+}
+
+// The first bit-field in a struct or union, "" for none.
+std::string bit_field(Dwarf_Die *type)
+{
+    for (Dwarf_Die &m : children(type, DW_TAG_member))
+    {
+        Dwarf_Die t;
+        if (dwarf_hasattr(&m, DW_AT_bit_size))
+            return die_name(&m);
+        if (peeled_type(&m, &t) && (dwarf_tag(&t) == DW_TAG_structure_type || dwarf_tag(&t) == DW_TAG_union_type))
+            if (const std::string inner = bit_field(&t); !inner.empty())
+                return inner;
+    }
+    return "";
+}
+
+// Whether a type is laid out as its members' types alone say, which is all
+// the linkstub's definition of it has to go by. Sets its size and alignment.
+bool default_layout(Dwarf_Die *type, Dwarf_Word &size, Dwarf_Word &align)
+{
+    const int tag = dwarf_tag(type), bytes = dwarf_bytesize(type);
+    if (tag != DW_TAG_structure_type && tag != DW_TAG_union_type)
+    {
+        size = align = bytes > 0 ? bytes : sizeof(void *);
+        return true;
+    }
+    size = 0;
+    align = 1;
+    for (Dwarf_Die &m : children(type, DW_TAG_member))
+    {
+        Dwarf_Die t;
+        Dwarf_Attribute attr;
+        Dwarf_Word member_size, member_align, at = 0;
+        if (!peeled_type(&m, &t) || !default_layout(&t, member_size, member_align))
+            return false;
+        if (dwarf_attr(&m, DW_AT_data_member_location, &attr) != nullptr && dwarf_formudata(&attr, &at) != 0)
+            return false;
+        const Dwarf_Word offset = tag == DW_TAG_union_type ? 0 : (size + member_align - 1) / member_align * member_align;
+        if (at != offset)
+            return false;
+        size = std::max(size, offset + member_size);
+        align = std::max(align, member_align);
+    }
+    size = (size + align - 1) / align * align;
+    return bytes >= 0 && size == static_cast<Dwarf_Word>(bytes);
 }
 
 // What an arm of type `t` takes from Python, "" for nothing.
@@ -398,6 +465,8 @@ std::string tagged_refusal(Dwarf_Die *type, std::set<Dwarf_Off> &checking, bool 
     Dwarf_Die tag, arms_type;
     if (!tagged_parts(type, &tag, &arms_type) || !checking.insert(dwarf_dieoffset(type)).second)
         return "";
+    if (const std::string field = bit_field(type); !field.empty())
+        return "'" + field + "' is a bit-field";
     std::vector<Dwarf_Die> tags = children(&tag, DW_TAG_enumerator);
     std::vector<Dwarf_Die> arms = children(&arms_type, DW_TAG_member);
     if (tags.size() != arms.size() + 1 && tags.size() != arms.size() + 2)
@@ -429,11 +498,18 @@ std::string tagged_refusal(Dwarf_Die *type, std::set<Dwarf_Off> &checking, bool 
         if (!children(&fn, DW_TAG_unspecified_parameters).empty())
             return "arm '" + name + "' is variadic or has no prototype; no parameters is (void)";
         for (std::size_t i = 0; i < params.size(); ++i)
+        {
+            const std::string which = "parameter " + std::to_string(i + 1) + " of arm '" + name + "'";
             if (contains_union(&params[i]))
-                return "parameter " + std::to_string(i + 1) + " of arm '" + name + "' has a union in it";
+                return which + " has a union in it";
+            Dwarf_Die p;
+            if (peeled_type(&params[i], &p) && dwarf_tag(&p) == DW_TAG_structure_type && die_name(&p).empty())
+                return which + " is an unnamed struct; give it a name";
+        }
         const bool returns = peeled_type(&fn, &ret);
         const bool tagged = returns && tagged_parts(&ret, &ret_tag, &ret_arms);
-        if (returns && dwarf_tag(&ret) == DW_TAG_structure_type && referenced_type(&fn) == "void")
+        if (returns && dwarf_tag(&ret) == DW_TAG_structure_type && die_name(&ret).empty()
+            && (!tagged || referenced_type(&fn) == "void"))
             return "arm '" + name + "' returns an unnamed struct; give it a name";
         if (tagged)
         {
@@ -450,6 +526,9 @@ std::string tagged_refusal(Dwarf_Die *type, std::set<Dwarf_Off> &checking, bool 
                                == children(&ret_arms, DW_TAG_member).size() + 2))
             return "arm '" + name + "' takes no parameters, so it must return a tagged struct with a no-value tag";
     }
+    Dwarf_Word size, align;
+    if (!default_layout(type, size, align))
+        return "its layout is not C's default one (is it packed or aligned?)";
     return "";
 }
 

@@ -70,16 +70,7 @@ std::vector<std::string> extractSignatures(const std::string &filepath)
     return signatures;
 }
 
-// Whether a stub header includes linkpy.h: its library then has linkpy_release too.
-bool includes_linkpy_h(const std::string &filepath)
-{
-    std::ifstream file(filepath);
-    const std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    return std::regex_search(content, std::regex(R"(#\s*include\s*["<]([^">]*/)?linkpy\.h[">])"));
-}
-
-void gen_stubs(const std::string &filepath, const std::string &header, std::vector<FunLinkEntry> &signatures,
-               bool release)
+void gen_stubs(const std::string &filepath, const std::string &header, std::vector<FunLinkEntry> &signatures)
 {
     std::ofstream out(filepath);
     if (!out.is_open())
@@ -110,8 +101,8 @@ void gen_stubs(const std::string &filepath, const std::string &header, std::vect
 )",
                            sig.return_type, name, sig.params_decl());
     }
-    // Weak: every module of a stub library may have one.
-    if (release)
+    // linkpy.h's. Weak: every module of a stub library has one.
+    if (header.ends_with(".py.h"))
         out << R"(#undef linkpy_release
 __attribute__((weak, noinline)) void linkpy_release(void (*fn)(void))
 {
@@ -378,7 +369,7 @@ int main(int argc, char *argv[])
                         uq_headers.push_back(filename);
                     }
                     else
-                        gen_stubs(out, filename, modlmap, includes_linkpy_h(entry.path().string()));
+                        gen_stubs(out, filename, modlmap);
                     auto escaping = escaping_functions(modlmap);
                     heap_hints.insert(escaping.begin(), escaping.end());
 

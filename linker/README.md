@@ -448,11 +448,13 @@ exception in a non-void one ends the process.
 
 **What is refused**, when the library is loaded or prelinked, with the reason:
 a union anywhere but in a returned tagged struct, a tag that does not match the
-arms, two arms for the same kind of value. The Lua side, VM hosts and the
+arms, two arms for the same kind of value, a bit-field, a packed or
+over-aligned struct. The Lua side, VM hosts and the
 uniqtype mode do not support tagged structs.
 
 Function pointers need libffi: a `LINKSTUB_BUILD_CMD` written by hand must
-link `-lffi`, or the program stops with `undefined symbol: ffi_...`. See the
+link `-lffi`, or the program stops with `undefined symbol: ffi_...`. A linkstub
+without them does not load libffi. See the
 `python_tagged_return`, `python_iter_return` and `python_wsgi_return` tests.
 
 ## Hosting in a long-running program

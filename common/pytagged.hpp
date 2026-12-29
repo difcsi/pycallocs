@@ -1,6 +1,7 @@
 #pragma once
 #include <Python.h>
 #include <meta>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -171,7 +172,15 @@ bool fill_arm(PyObject *value, Origin from, Arm &out)
     else if constexpr (std::is_integral_v<Arm>)
         return fits_integer(value, out);
     else if constexpr (std::is_floating_point_v<Arm>)
-        out = static_cast<Arm>(PyFloat_AS_DOUBLE(value));
+    {
+        const double v = PyFloat_AS_DOUBLE(value);
+        out = static_cast<Arm>(v);
+        if (std::isinf(out) && !std::isinf(v))
+        {
+            PyErr_Format(PyExc_OverflowError, "Python float %R does not fit a C float", value);
+            return false;
+        }
+    }
     else if constexpr (std::is_class_v<Arm>)
         return copy_bytes(value, out);
     return true;

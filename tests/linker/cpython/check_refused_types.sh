@@ -70,6 +70,14 @@ refused unprototyped "$(tagged 'E, A' 'int (*g)();') $f" \
     "return type 'struct s': arm 'g' is variadic or has no prototype; no parameters is (void)"
 refused unnamed_fn_return "$(tagged 'E, A' "struct { enum { F, G, H } kind; union { int i; } u; } (*g)(void);") $f" \
     "return type 'struct s': arm 'g' returns an unnamed struct; give it a name"
+refused unnamed_fn_parameter "typedef struct { int x; } pt; $(tagged 'E, A' 'int (*g)(pt p);') $f" \
+    "return type 'struct s': parameter 1 of arm 'g' is an unnamed struct; give it a name"
+refused bit_field "struct s { enum { E, A } kind : 8; union { unsigned char c; } u; }; $f" \
+    "return type 'struct s': 'kind' is a bit-field"
+refused packed "struct __attribute__((packed)) s { enum { E, A } kind; union { long l; } u; }; $f" \
+    "return type 'struct s': its layout is not C's default one (is it packed or aligned?)"
+refused aligned_arm "$(tagged 'E, A' 'long l __attribute__((aligned(32)));') $f" \
+    "return type 'struct s': its layout is not C's default one (is it packed or aligned?)"
 refused nested "$(tagged 'E, A' 'int i;') struct o { int status; struct s body; }; extern struct o f(int a);" \
     "return type 'struct o' has a union in it; $only"
 refused bare_union "union b { int i; float f; }; extern union b f(int a);" \
@@ -92,8 +100,8 @@ has() {
     *) printf 'not in the source: %s\n' "$1"; exit 1 ;;
     esac
 }
-has 'struct s { enum { E = 0, A = 1, B = 2, N = 3 } kind; union { struct { const unsigned char *data; long unsigned int len; } body; struct c (*next)(void); } u; };'
-has 'struct c { enum { C0 = 0, C1 = 1, C2 = 2 } kind; union { struct { unsigned char *data; long unsigned int len; } data; } u; };'
-has 'struct anon { enum { T0 = 0, T1 = 1 } kind; union { bool b; } u; };'
+has 'struct s { enum : unsigned int { e0 = 0, e1 = 1, e2 = 2, e3 = 3 } kind; union { struct { unsigned char *data; long unsigned int len; } body; struct c (*next)(void); } u; };'
+has 'struct c { enum : unsigned int { e0 = 0, e1 = 1, e2 = 2 } kind; union { struct { unsigned char *data; long unsigned int len; } data; } u; };'
+has 'struct anon { enum : unsigned int { e0 = 0, e1 = 1 } kind; union { bool b; } u; };'
 has 'extern "C" anon g(int a)'
 echo "refused_types: ok"

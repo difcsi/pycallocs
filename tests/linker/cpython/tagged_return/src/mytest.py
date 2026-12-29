@@ -15,5 +15,8 @@ def get(which):
 def get_tiny(which):
     return VALUES[which]
 
+def get_narrow(which):
+    return [65, 1.5, 1e300, float("inf"), 256][which]
+
 def gone(which):
     return 1

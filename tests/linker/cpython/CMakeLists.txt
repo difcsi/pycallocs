@@ -425,10 +425,16 @@ add_test(NAME python_tagged_messages
             "^linkpy: ERROR: mytest\\.get: no arm of its return type takes a Python str$"
             "^linkpy: ERROR: mytest\\.get_tiny: no arm of its return type takes a Python NoneType$"
             "^ValueError: boom$" "^SystemExit: 3$" "^OverflowError: "
+            "^linkpy: ERROR: linkpy_release: not a function LinkPy returned$"
             "^AttributeError: module 'mytest' has no attribute 'gone'")
 set_tests_properties(python_tagged_messages PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tagged_return"
     ENVIRONMENT "${_tagged_return_env}")
+
+# tagged_libffi_unneeded: only a linkstub with a function pointer loads libffi.
+add_test(NAME python_tagged_libffi_unneeded
+    COMMAND sh -c "readelf -d \"$1\" | grep NEEDED && ! readelf -d \"$1\" | grep libffi" sh
+            "${CMAKE_CURRENT_BINARY_DIR}/tagged_return_prelinked/libinit.so")
 
 # iter_return: a Python iterable or callable returned as a C function pointer,
 # until linkpy_release. tagged_no_libffi: a linkstub without one needs no libffi.
@@ -446,7 +452,7 @@ if(LINKPY_FFI_LIB)
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/iter_return"
         ENVIRONMENT "${_iter_return_env}")
 
-    string(REPLACE " ${LINKPY_FFI_LIB}" "" _no_libffi_env "${_tagged_return_env}")
+    string(REPLACE " ${LINKSTUB_FFI_LIBS}" "" _no_libffi_env "${_tagged_return_env}")
     list(FILTER _no_libffi_env EXCLUDE REGEX "^LINKPY_CACHE_DIR=")
     add_test(NAME python_tagged_no_libffi COMMAND python_tagged_return_main)
     set_tests_properties(python_tagged_no_libffi PROPERTIES

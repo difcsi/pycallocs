@@ -242,6 +242,13 @@ std::string generate(const std::vector<FunLinkEntry> &linkmap, const Options &op
     out << std::endl;
     if (std::ranges::any_of(linkmap, &FunLinkEntry::returns_closure))
         out << "#include <pyclosure.hpp>\n";
+    else if (opts.callee == Callee::Python)
+        out << R"(extern "C" void linkpy_release(void (*fn)(void))
+{
+    if (fn != nullptr)
+        fprintf(stderr, "linkpy: ERROR: linkpy_release: not a function LinkPy returned\n");
+}
+)";
 
     // When the host is a VM, splice in the host-language prologue right after
     // the callee template, so both marshallers are in scope before any

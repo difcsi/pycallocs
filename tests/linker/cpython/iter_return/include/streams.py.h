@@ -21,6 +21,12 @@ struct half {
     enum { HALF_ERROR, HALF_FN } kind;
     union { struct number (*fn)(short a, double b); } u;
 };
+enum colour { RED = -1, BLUE = 5 };
+struct painter {
+    enum { P_ERROR, P_FN } kind;
+    union { enum colour (*fn)(enum colour c, enum colour *unused); } u;
+};
+extern struct painter get_painter(int which);
 extern struct stream open_stream(int which);
 extern struct op get_op(int which);
 extern struct half get_half(int which);

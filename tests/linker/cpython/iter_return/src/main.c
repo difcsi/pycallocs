@@ -109,6 +109,10 @@ int main(void)
     CHECK(half.u.fn(1, 0.0).kind == N_ERROR);
     linkpy_release(half.u.fn);
 
+    struct painter painter = get_painter(0);
+    CHECK(painter.kind == P_FN && painter.u.fn(RED, NULL) == BLUE && painter.u.fn(BLUE, NULL) == RED);
+    linkpy_release(painter.u.fn);
+
     static next_fn seen[1000];
     int distinct = 0;
     const int before = refs();
