@@ -10,9 +10,9 @@ PyObject *DataProxy_New(PyTypeObject *type, void *data, size_t len)
     return (PyObject *) obj;
 }
 
-int DataProxy_Check(void *data, size_t len)
+int DataProxy_Check(void *data, size_t len, size_t item_size)
 {
-    if (len > PY_SSIZE_T_MAX)
+    if (len > PY_SSIZE_T_MAX / item_size)
         PyErr_Format(PyExc_ValueError, "a length of %zd", (Py_ssize_t) len);
     else if (!data && len)
         PyErr_Format(PyExc_ValueError, "a NULL pointer with a length of %zu", len);
@@ -23,7 +23,7 @@ int DataProxy_Check(void *data, size_t len)
         struct ss_access access;
         char *raw = ss_begin_access(&access, data);
         struct liballocs_err *err = __liballocs_get_alloc_info(raw, NULL, &start, &size, NULL, NULL);
-        size_t left = err ? len : size - (raw - (const char *) start);
+        size_t left = err ? len : (size - (raw - (const char *) start)) / item_size;
         ss_end_access(&access);
         if (len > left)
             PyErr_Format(PyExc_ValueError, "a length of %zu in a block of %zu", len, left);
@@ -126,8 +126,7 @@ SS_SCRUBBED(Py_hash_t, text_hash, (DataProxyObject *self), (self))
     return hash;
 }
 
-// Whether the text of self and of other, a str or a text proxy, is the same
-static bool text_equal(DataProxyObject *self, PyObject *other)
+bool TextProxy_Equal(DataProxyObject *self, PyObject *other)
 {
     struct ss_access access, other_access = { NULL };
     const char *data;
@@ -154,7 +153,7 @@ SS_SCRUBBED(PyObject *, text_compare, (PyObject *self, PyObject *other, int op),
 {
     if (!PyUnicode_Check(other) && !Py_IS_TYPE(other, &TextProxy_Type)) Py_RETURN_NOTIMPLEMENTED;
     if (op == Py_EQ || op == Py_NE)
-        return PyBool_FromLong(text_equal((DataProxyObject *) self, other) == (op == Py_EQ));
+        return PyBool_FromLong(TextProxy_Equal((DataProxyObject *) self, other) == (op == Py_EQ));
     PyObject *a = TextProxy_Real(self), *b = TextProxy_Real(other);
     PyObject *result = a && b ? PyObject_RichCompare(a, b, op) : NULL;
     Py_XDECREF(a);

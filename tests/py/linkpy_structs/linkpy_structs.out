@@ -1,0 +1,39 @@
+== dict, read
+22 checked
+4 checked
+3 checked
+KeyError 'nope'
+TypeError unhashable type: 'list'
+TypeError unhashable type: 'list'
+TypeError unhashable type: 'allocs.DictProxy'
+TypeError sequence item 0: expected str instance, allocs.TextProxy found
+AttributeError 'dict' object has no attribute 'nope'
+ValueError a length of 41 in a block of 40
+3 checked
+== dict, as a dict
+45 operations, 0 wrong
+7 checked
+== members and lists
+15 checked
+3 checked
+1 checked
+16 checked
+2 checked
+5 checked
+(shape_all){number: 71, real: 0.5, name: 'a name', lines: ['one', 'two', 'six'], ints: [0, 11, 20, 30], inner: (shape_inner){a: 9, data: 'inner'}, next: (shape_all){...}, counts: {5: 50, 6: 60}}
+IndexError list index out of range
+TypeError list indices must be integers or slices, not str
+TypeError only numbers in C's memory can be assigned
+AttributeError 'allocs.MembersProxy' object has no attribute 'nope'
+KeyError 'nope'
+TypeError a struct's members are found by name, not by int
+TypeError only numbers in C's memory can be assigned
+TypeError only numbers in C's memory can be assigned
+AttributeError no member 'nope' in 'struct shape_all'
+TypeError 'str' object cannot be interpreted as an integer
+TypeError member 'number' cannot be deleted
+AttributeError member 'number' of 'struct shape_all' cannot be deleted
+KeyError 7
+AttributeError 'allocs.ListProxy' object has no attribute 'append'
+== collected
+level

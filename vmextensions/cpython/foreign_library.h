@@ -209,13 +209,16 @@ typedef struct {
 extern PyTypeObject TextProxy_Type;
 extern PyTypeObject BytesProxy_Type;
 PyObject *DataProxy_New(PyTypeObject *type, void *data, size_t len);
-// -1 with an exception if there are no len bytes at data, as far as liballocs knows
-int DataProxy_Check(void *data, size_t len);
+// -1 with an exception if there are no len items of that size at data, as far as
+// liballocs knows
+int DataProxy_Check(void *data, size_t len, size_t item_size);
 void DataProxy_Dealloc(DataProxyObject *self);
 // name of a real object made of self, as a function that takes text proxies too
 PyObject *DataProxy_GetAttr(DataProxyObject *self, PyObject *name, PyObject *(*real)(DataProxyObject *));
 // obj, or a real str for a text proxy; a new reference
 PyObject *TextProxy_Real(PyObject *obj);
+// Whether the text of self and of other, a str or a text proxy, is the same
+bool TextProxy_Equal(DataProxyObject *self, PyObject *other);
 
 PyObject *Linkpy_NewCapsule(void);
 
