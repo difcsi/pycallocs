@@ -77,11 +77,32 @@ void destroy_object(PyObject *self)
     Py_DECREF(type);
 }
 
+// By reference each access makes a new one of the same functions: they are equal.
+template <typename T>
+PyObject *compare_objects(PyObject *self, PyObject *other, int op)
+{
+    if (Py_TYPE(self) != Py_TYPE(other) || (op != Py_EQ && op != Py_NE))
+        Py_RETURN_NOTIMPLEMENTED;
+    const bool equal = std::memcmp(&reinterpret_cast<Object<T> *>(self)->functions,
+                                   &reinterpret_cast<Object<T> *>(other)->functions, sizeof(T)) == 0;
+    return PyBool_FromLong(equal == (op == Py_EQ));
+}
+
+template <typename T>
+Py_hash_t hash_object(PyObject *self)
+{
+    const auto *functions = reinterpret_cast<const char *>(&reinterpret_cast<Object<T> *>(self)->functions);
+    const auto hash = static_cast<Py_hash_t>(std::hash<std::string_view>()({functions, sizeof(T)}));
+    return hash == -1 ? -2 : hash;
+}
+
 template <typename T>
 PyObject *make_type()
 {
     static std::array<PyMethodDef, functions_of<T>().size() + 1> methods{};
     std::vector<PyType_Slot> slots{{Py_tp_dealloc, reinterpret_cast<void *>(destroy_object<T>)},
+                                   {Py_tp_richcompare, reinterpret_cast<void *>(compare_objects<T>)},
+                                   {Py_tp_hash, reinterpret_cast<void *>(hash_object<T>)},
                                    {Py_tp_methods, methods.data()}};
     std::size_t count = 0;
     template for (constexpr auto m : functions_of<T>())

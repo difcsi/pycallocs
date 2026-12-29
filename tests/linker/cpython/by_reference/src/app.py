@@ -26,6 +26,9 @@ def show(environ, p):
     assert environ["object"] is the_thing
     assert environ["call"](4) == 41
     assert environ["input"].name() == "in" and environ["input"].add(2) == 102
+    assert environ["input"] == environ["input"] and hash(environ["input"]) == hash(environ["input"])
+    assert environ["input"] != environ["object"]
+    assert {**environ, "call": 0} == {**environ, "call": 0}
     assert environ["point"]["x"] == 1
     assert environ["none"] is None
     assert "nothing" not in environ and environ.get("nothing", 1) == 1
