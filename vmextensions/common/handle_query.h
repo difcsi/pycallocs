@@ -87,6 +87,12 @@ extern unsigned long alaska_collect_cycles(void) __attribute__((weak));
  * Alaska that has none. */
 struct allocator;
 extern struct allocator __alaska_heap_allocator __attribute__((weak));
+
+/* Alaska: a call through a pointer passes handles to code it did not compile only
+ * while that code is registered, addresses otherwise. Weak, for an Alaska that
+ * always passes addresses. */
+extern void alaska_add_handle_callee(void *fn) __attribute__((weak));
+extern void alaska_remove_handle_callee(void *fn) __attribute__((weak));
 #endif /* SS_HAVE_ALASKA */
 
 /* liballocs query aliases (query.c): __liballocs_get_base /
@@ -211,6 +217,25 @@ SS_ALWAYS_INLINE void ss_hold_handle(void *handle, int policy_id)
 		__liballocs_attach_lifetime_policy(policy_id, ss_translate(handle));
 #else
 	(void) policy_id;
+#endif
+}
+
+/* Have C call `code`, a closure, with handles, until ss_remove_handle_callee. */
+SS_ALWAYS_INLINE void ss_add_handle_callee(void *code)
+{
+#ifdef SS_HAVE_ALASKA
+	if (&alaska_add_handle_callee) alaska_add_handle_callee(code);
+#else
+	(void) code;
+#endif
+}
+
+SS_ALWAYS_INLINE void ss_remove_handle_callee(void *code)
+{
+#ifdef SS_HAVE_ALASKA
+	if (&alaska_remove_handle_callee) alaska_remove_handle_callee(code);
+#else
+	(void) code;
 #endif
 }
 
