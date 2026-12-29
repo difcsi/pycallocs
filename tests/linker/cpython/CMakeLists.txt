@@ -17,6 +17,27 @@ add_linkpy_test(struct_arg LANG python PRELINK UNIQTYPE)
 # generated_header ships no hand-written .py.h: pyhgen.py derives it from the
 # python type hints (incl. a struct), exercising header generation end to end.
 add_linkpy_test(generated_header LANG python GENERATE_HEADERS UNIQTYPE)
+# str_arg passes a heap string by name and through a function pointer. With Alaska,
+# the same main compiled by it, whose string is a handle.
+add_linkpy_test(str_arg LANG python GENERATE_HEADERS UNIQTYPE)
+if(USE_ALASKA)
+    set(_dir "${CMAKE_CURRENT_BINARY_DIR}/str_arg")
+    set(_main "${_dir}/main_alaska")
+    add_custom_command(
+        OUTPUT "${_main}"
+        COMMAND ${CMAKE_COMMAND} -E env
+                "PATH=${ALASKA_OPT_DIR}/llvm/bin:${ALASKA_OPT_DIR}/gllvm/bin:$ENV{PATH}"
+                "${ALASKA_OPT_DIR}/${ALASKA_OPT_TREE}/bin/alaska" -O2 "-I${_dir}/include"
+                "${CMAKE_CURRENT_SOURCE_DIR}/str_arg/src/main.c" $<TARGET_FILE:python_str_arg_init>
+                "-Wl,-rpath,${_dir}" -o "${_main}"
+        DEPENDS str_arg/src/main.c python_str_arg_init python_str_arg_headers ${_RUNTIME_DEP_TARGETS}
+        COMMENT "linkpy python test str_arg: building main with alaska"
+        VERBATIM)
+    add_custom_target(python_str_arg_alaska_main ALL DEPENDS "${_main}")
+    get_test_property(python_str_arg ENVIRONMENT _env)
+    add_test(NAME python_str_arg_alaska COMMAND "${_main}")
+    set_tests_properties(python_str_arg_alaska PROPERTIES WORKING_DIRECTORY "${_dir}" ENVIRONMENT "${_env}")
+endif()
 
 add_linkpy_typecheck_tests(LANG python)
 

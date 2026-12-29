@@ -62,6 +62,37 @@ std::string FunLinkEntry::params_args() const
     return out;
 }
 
+std::string handle_callees_code(const std::vector<FunLinkEntry> &fns)
+{
+    std::string addrs;
+    for (const auto &f : fns)
+        if (std::ranges::any_of(f.params, [](const auto &p) { return (p.first + p.second).contains('*'); }))
+            std::format_to(std::back_inserter(addrs), "{}(void *) {}", addrs.empty() ? "" : ", ", f.name);
+    if (addrs.empty())
+        return "";
+    std::string text = R"(
+#ifdef __cplusplus
+extern "C" {
+#endif
+extern void alaska_add_handle_callee(void *fn) __attribute__((weak));
+extern void alaska_remove_handle_callee(void *fn) __attribute__((weak));
+#ifdef __cplusplus
+}
+#endif
+)";
+    std::format_to(std::back_inserter(text), "static void *const linkpy_handle_callees[] = {{{}}};\n", addrs);
+    for (const auto &[when, what] : {std::pair{"constructor", "add"}, {"destructor", "remove"}})
+        std::format_to(std::back_inserter(text), R"(__attribute__(({0})) static void linkpy_{1}_handle_callees(void)
+{{
+    if (alaska_{1}_handle_callee)
+        for (unsigned i = 0; i < sizeof linkpy_handle_callees / sizeof *linkpy_handle_callees; ++i)
+            alaska_{1}_handle_callee(linkpy_handle_callees[i]);
+}}
+)",
+                       when, what);
+    return text;
+}
+
 // Classify a single (type, name) parameter. The '*' marking a pointer may land
 // in either field depending on how the declarator was spelled and parsed:
 // gen_lmap splits at the last whitespace, so "struct Point *p" yields
