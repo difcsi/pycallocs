@@ -7,6 +7,13 @@
  * char * is UTF-8. */
 typedef char linkpy_latin1;
 
+/* The standard way to store it. */
+typedef struct linkpy_str { const linkpy_latin1 *data; size_t len; } linkpy_str;
+
+/* The length of the pointer right before it, among members or parameters: the two are
+ * one value in Python, as a struct of them would be. */
+typedef size_t linkpy_len;
+
 /* The length of a dict: a struct of a pointer to structs of key and value, and
  * this. With any other integer it is a list. */
 typedef size_t linkpy_dict_len;

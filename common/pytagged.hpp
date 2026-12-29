@@ -18,6 +18,24 @@ struct linkpy_object;
 // no two arms take the same Python type.
 namespace linkpy::py {
 
+// linkpy.h's typedefs, as types C++ tells from char and size_t.
+enum class latin1 : char {};
+enum class dict_len : std::size_t {};
+enum class data_len : std::size_t {};
+
+template <typename T>
+constexpr bool is_length = (std::is_integral_v<T> && !std::is_same_v<T, bool>) || std::is_same_v<T, data_len>;
+
+// The largest length that fits.
+template <typename Length>
+constexpr unsigned long long max_length()
+{
+    if constexpr (std::is_enum_v<Length>)
+        return std::numeric_limits<std::underlying_type_t<Length>>::max();
+    else
+        return std::numeric_limits<Length>::max();
+}
+
 // Owns one Python reference for a scope: the marshalling templates hold the
 // module, the callable and the result across code that can throw (a
 // conversion, a raising function), and every path must give them back.
@@ -145,7 +163,7 @@ bool copy_bytes(PyObject *value, Buffer &out)
     constexpr auto len = members_of<Buffer>()[1];
     using Length = [:std::meta::type_of(len):];
     const std::size_t n = static_cast<std::size_t>(PyBytes_GET_SIZE(value));
-    if (n > static_cast<unsigned long long>(std::numeric_limits<Length>::max()))
+    if (n > max_length<Length>())
     {
         PyErr_Format(PyExc_OverflowError, "the length of %zu bytes does not fit a C integer of %zu bytes",
                      n, sizeof(Length));

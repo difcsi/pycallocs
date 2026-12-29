@@ -5,6 +5,7 @@
 #include <Python.h>
 #include <charconv>
 #include <cstdlib>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -15,12 +16,30 @@ namespace linkpy::py {
 template <typename T>
 PyObject *T_to_PyObject(const T &value);
 
-// linkpy.h's typedefs, as types C++ tells from char and size_t.
-enum class latin1 : char {};
-enum class dict_len : std::size_t {};
+// A pointer among members or parameters and the linkpy_len after it, as the struct they
+// would be.
+template <typename Data>
+struct Counted
+{
+    Data data;
+    std::size_t len;
+};
 
+// The linkpy_len after `member` in T, or a null reflection.
 template <typename T>
-constexpr bool is_length = std::is_integral_v<T> && !std::is_same_v<T, bool>;
+consteval std::meta::info len_of(std::meta::info member)
+{
+    const auto members = std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::current());
+    for (std::size_t i = 0; i + 1 < members.size(); ++i)
+        if (members[i] == member && std::meta::type_of(members[i + 1]) == ^^data_len)
+            return members[i + 1];
+    return {};
+}
+
+consteval bool is_len(std::meta::info member)
+{
+    return std::meta::type_of(member) == ^^data_len;
+}
 
 // The name of a struct, for Python.
 template <typename T>
@@ -326,7 +345,13 @@ void free_given(const T &value) noexcept
         free_arm(value);
     else if constexpr (std::is_class_v<T>)
         template for (constexpr auto member : members_of<T>())
-            free_given(value.[:member:]);
+        {
+            constexpr auto len = len_of<T>(member);
+            if constexpr (len != std::meta::info{})
+                free_given(Counted{value.[:member:], static_cast<std::size_t>(value.[:len:])});
+            else
+                free_given(value.[:member:]);
+        }
 }
 
 } // namespace linkpy::py

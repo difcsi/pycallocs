@@ -3,6 +3,8 @@
 // takes first becomes a callable. Included by a linkstub only if one of its
 // functions takes such a struct. The linker has checked the types
 // (check_signature in dwarfmap.cpp).
+#include <algorithm>
+#include <array>
 #include <tuple>
 #include <vector>
 #include "pycpputils.hpp"
@@ -136,7 +138,7 @@ bool from_python(PyObject *value, T &out, Arguments &held, const Place &at);
 template <typename Length>
 bool set_length(Py_ssize_t n, Length &out, const Place &at)
 {
-    if (static_cast<unsigned long long>(n) > static_cast<unsigned long long>(std::numeric_limits<Length>::max()))
+    if (static_cast<unsigned long long>(n) > max_length<Length>())
     {
         PyErr_Format(PyExc_OverflowError, "the length %zd does not fit a C integer of %zu bytes", n, sizeof(Length));
         return failed_at(at);
@@ -213,7 +215,7 @@ bool array_from_python(PyObject *value, T &out, Arguments &held, const Place &at
 template <typename T>
 bool struct_from_python(PyObject *value, T &out, Arguments &held, const Place &at)
 {
-    constexpr Py_ssize_t count = static_cast<Py_ssize_t>(members_of<T>().size());
+    constexpr Py_ssize_t count = static_cast<Py_ssize_t>(std::ranges::count_if(members_of<T>(), [](std::meta::info m) { return !is_len(m); }));
     const auto expected = [&](const char *attribute) {
         const std::string what = "a tuple of " + std::to_string(count) + " items or an object with attribute '" + attribute + "'";
         if (!PyTuple_Check(value))
@@ -226,27 +228,42 @@ bool struct_from_python(PyObject *value, T &out, Arguments &held, const Place &a
     Py_ssize_t i = 0;
     template for (constexpr auto member : members_of<T>())
     {
-        constexpr const char *name = std::define_static_string(std::meta::identifier_of(member));
-        PyObject *item;
-        if (tuple)
-        {
-            if (PyTuple_GET_SIZE(value) != count)
-                return expected(name);
-            item = PyTuple_GET_ITEM(value, i++);
-        }
+        if constexpr (is_len(member))
+            continue;
         else
         {
-            item = held.own(PyObject_GetAttr(value, field_name<member>()));
-            if (item == nullptr)
+            constexpr auto len = len_of<T>(member);
+            constexpr const char *name = std::define_static_string(std::meta::identifier_of(member));
+            PyObject *item;
+            if (tuple)
             {
-                if (!PyErr_ExceptionMatches(PyExc_AttributeError))
-                    return failed_at(Place{&at, ", member '%s'", name, 0});
-                PyErr_Clear();
-                return expected(name);
+                if (PyTuple_GET_SIZE(value) != count)
+                    return expected(name);
+                item = PyTuple_GET_ITEM(value, i++);
             }
+            else
+            {
+                item = held.own(PyObject_GetAttr(value, field_name<member>()));
+                if (item == nullptr)
+                {
+                    if (!PyErr_ExceptionMatches(PyExc_AttributeError))
+                        return failed_at(Place{&at, ", member '%s'", name, 0});
+                    PyErr_Clear();
+                    return expected(name);
+                }
+            }
+            const Place place{&at, ", member '%s'", name, 0};
+            if constexpr (len != std::meta::info{})
+            {
+                Counted<std::remove_cvref_t<decltype(out.[:member:])>> both{};
+                if (!from_python(item, both, held, place))
+                    return false;
+                out.[:member:] = both.data;
+                out.[:len:] = static_cast<data_len>(both.len);
+            }
+            else if (!from_python(item, out.[:member:], held, place))
+                return false;
         }
-        if (!from_python(item, out.[:member:], held, Place{&at, ", member '%s'", name, 0}))
-            return false;
     }
     return true;
 }
@@ -405,13 +422,42 @@ struct BoundCall;
 template <typename R, typename... Args>
 struct BoundCall<R (*)(void *, Args...)>
 {
-    static constexpr Py_ssize_t most = sizeof...(Args);
+    // A linkpy_len is no argument of its own in Python.
+    static constexpr std::size_t count = sizeof...(Args);
+    static constexpr std::array<bool, count + 1> lens{std::is_same_v<Args, data_len>..., false};
+    static constexpr Py_ssize_t argument(std::size_t i) { return static_cast<Py_ssize_t>(i) - std::count(lens.begin(), lens.begin() + i, true); }
+
+    static constexpr Py_ssize_t most = argument(count);
     // All but the linkpy_object arguments and optional numbers at the end.
     static constexpr Py_ssize_t least = [] {
-        Py_ssize_t i = 0, last = 0;
-        ((++i, last = std::is_same_v<Args, ::linkpy_object *> || is_optional_number<Args> ? last : i), ...);
+        std::size_t i = 0;
+        Py_ssize_t last = 0;
+        ((last = !lens[i + 1] && (std::is_same_v<Args, ::linkpy_object *> || is_optional_number<Args> || std::is_same_v<Args, data_len>)
+              ? last : argument(i) + 1, ++i), ...);
         return last;
     }();
+
+    template <std::size_t I>
+    static bool convert(std::tuple<Args...> &values, PyObject *const *args, Py_ssize_t given, Arguments &held, const Place &function)
+    {
+        const Place place{&function, "argument %zd", nullptr, argument(I) + 1};
+        if (lens[I] || argument(I) >= given)
+            return true;
+        PyObject *value = args[argument(I)];
+        if constexpr (lens[I + 1])
+        {
+            Counted<std::tuple_element_t<I, std::tuple<Args...>>> both{};
+            if (!from_python(value, both, held, place))
+                return false;
+            std::get<I>(values) = both.data;
+            std::get<I + 1>(values) = static_cast<data_len>(both.len);
+            return true;
+        }
+        else if constexpr (!lens[I])
+            return from_python(value, std::get<I>(values), held, place);
+        else
+            return true;
+    }
 
     static bool count_fits(const char *name, Py_ssize_t given)
     {
@@ -433,8 +479,7 @@ struct BoundCall<R (*)(void *, Args...)>
         Arguments held;
         std::tuple<Args...> values{};
         const Place function{nullptr, "%s() ", name, 0};
-        if (!((static_cast<Py_ssize_t>(I) >= given
-               || from_python(args[I], std::get<I>(values), held, Place{&function, "argument %zd", nullptr, I + 1})) && ...))
+        if (!(convert<I>(values, args, given, held, function) && ...))
             return nullptr;
         RaiseScope scope;
         if constexpr (std::is_void_v<R>)

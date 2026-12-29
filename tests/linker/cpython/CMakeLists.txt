@@ -517,6 +517,10 @@ set_tests_properties(python_values_messages PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/values"
     ENVIRONMENT "${_values_env}")
 
+# str_len: linkpy_str, and a pointer and its linkpy_len as one value among members
+# and parameters.
+add_linkpy_test(str_len LANG python PRELINK)
+
 # object: a struct of C functions and their void *self as a Python object.
 add_linkpy_test(object LANG python PRELINK)
 get_test_property(python_object ENVIRONMENT _object_env)

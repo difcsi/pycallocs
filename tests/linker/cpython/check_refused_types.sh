@@ -263,6 +263,21 @@ has 'struct wsgi_input { struct wsgi_data (*read)(void *, const long int *); str
 has 'struct environ_item { struct wsgi_str key; struct { enum : unsigned int { e0 = 0, e1 = 1, e2 = 2 } kind; union { struct wsgi_str str; struct wsgi_input input; } u; } value; };'
 has 'struct wsgi_environ { const struct environ_item *items; linkpy::py::dict_len len; };'
 
+lengths='#include "linkpy.h"
+'
+alone="a linkpy_len has to follow a pointer to its data"
+refused len_alone "${lengths}extern int f(linkpy_len n);" "parameter 'n': $alone"
+refused len_after_number "${lengths}struct o { int n; linkpy_len len; }; extern int f(struct o p);" "parameter 'p': $alone (member 'len')"
+refused len_twice "${lengths}struct o { const unsigned char *p; linkpy_len len; linkpy_len more; }; extern int f(struct o p);" "parameter 'p': $alone (member 'more')"
+refused len_of_pointer "${lengths}struct o { int n; int *p; linkpy_len len; }; extern int f(struct o p);" "parameter 'p': $alone (member 'len')"
+refused len_in_function "${lengths}struct cb { int (*fn)(void *s, linkpy_len n); void *self; }; extern int f(struct cb c);" \
+    "parameter 'c': argument 1 of its function, 'linkpy_len': $alone"
+refused len_not_const "${lengths}struct cb { int (*fn)(void *s, unsigned char *p, linkpy_len n); void *self; }; extern int f(struct cb c);" \
+    "parameter 'c': argument 1 of its function, 'unsigned char \*': takes no Python value"
+refused len_result "${lengths}extern linkpy_len f(int a);" "return type 'linkpy_len': the types of linkpy.h cannot be returned to C"
+refused len_parameter "${lengths}extern int f(const unsigned char *p, linkpy_len n);" \
+    "parameter 'p': a pointer with a linkpy_len cannot be passed to Python; pass a struct of them"
+
 casts='#include "linkpy_dlfcn.h"
 '
 of=h

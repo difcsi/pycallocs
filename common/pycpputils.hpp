@@ -393,13 +393,24 @@ PyObject *T_to_PyObject(const T &value)
         template for (constexpr auto member : std::define_static_array(
                           std::meta::nonstatic_data_members_of(^^T, ctx)))
         {
-            constexpr const char *field =
-                std::define_static_string(std::meta::identifier_of(member));
-            PyRef attr(part_to_python(value.[:member:], field));
-            if (PyObject_SetAttr(obj.get(), field_name<member>(), attr.get()) < 0)
+            if constexpr (is_len(member))
+                continue;
+            else
             {
-                PyErr_Print();
-                throw std::runtime_error(std::string("T_to_PyObject: cannot set attribute '") + field + "'");
+                constexpr auto len = len_of<T>(member);
+                constexpr const char *field =
+                    std::define_static_string(std::meta::identifier_of(member));
+                PyRef attr([&] {
+                    if constexpr (len != std::meta::info{})
+                        return part_to_python(Counted{value.[:member:], static_cast<std::size_t>(value.[:len:])}, field);
+                    else
+                        return part_to_python(value.[:member:], field);
+                }());
+                if (PyObject_SetAttr(obj.get(), field_name<member>(), attr.get()) < 0)
+                {
+                    PyErr_Print();
+                    throw std::runtime_error(std::string("T_to_PyObject: cannot set attribute '") + field + "'");
+                }
             }
         }
         return Py_NewRef(obj.get());

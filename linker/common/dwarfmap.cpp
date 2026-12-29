@@ -346,6 +346,14 @@ bool named_type(Dwarf_Die *owner, const std::string &name)
     return false;
 }
 
+// Whether `at` + 1 in `owners`, members or parameters, is the length of the pointer at `at`.
+bool has_len(std::vector<Dwarf_Die> &owners, std::size_t at)
+{
+    return at + 1 < owners.size() && named_type(&owners[at + 1], "linkpy_len");
+}
+
+const char *const LONE_LEN = "a linkpy_len has to follow a pointer to its data";
+
 // Whether a pointer type points to something const.
 bool points_to_const(Dwarf_Die *pointer)
 {
@@ -377,6 +385,8 @@ std::pair<std::string, std::string> plain_declaration(Dwarf_Die *owner, const st
         return {"struct linkpy_object *", name};
     if (named_type(owner, "linkpy_dict_len"))
         return {"linkpy::py::dict_len", name};
+    if (named_type(owner, "linkpy_len"))
+        return {"linkpy::py::data_len", name};
     if (!peeled_type(owner, &t))
         return {"void", name};
     switch (dwarf_tag(&t))
@@ -494,7 +504,7 @@ bool contains_function(Dwarf_Die *owner)
 bool contains_linkpy_type(Dwarf_Die *owner)
 {
     Dwarf_Die t;
-    if (named_type(owner, "linkpy_object") || named_type(owner, "linkpy_dict_len"))
+    if (named_type(owner, "linkpy_object") || named_type(owner, "linkpy_dict_len") || named_type(owner, "linkpy_len"))
         return true;
     if (!peeled_type(owner, &t))
         return false;
@@ -727,6 +737,8 @@ std::string function_refusal(Dwarf_Die *fn, const std::string &arm, std::set<Dwa
     for (std::size_t i = 0; i < params.size(); ++i)
     {
         const std::string which = "parameter " + std::to_string(i + 1) + (cast ? "" : " of " + arm);
+        if (has_len(params, i))
+            return which + ": a pointer with a linkpy_len cannot be passed to Python; pass a struct of them";
         if (cast || new_value(&params[i]))
         {
             if (const std::string why = value_refusal(&params[i], entry); !why.empty())
@@ -806,6 +818,32 @@ std::string tagged_refusal(Dwarf_Die *type, std::set<Dwarf_Off> &checking, FunLi
 }
 
 Problem from_python(Dwarf_Die *owner, std::set<Dwarf_Off> &seen);
+Problem struct_from_python(Dwarf_Die *type, std::set<Dwarf_Off> &seen);
+
+// What the pointer `owner` that a linkpy_len follows has for Python: "bytes", "structs",
+// whose type is then `item`, or "" for nothing.
+std::string counted_kind(Dwarf_Die *owner, Dwarf_Die *item)
+{
+    Dwarf_Die t;
+    if (named_type(owner, "linkpy_object") || !peeled_type(owner, &t) || dwarf_tag(&t) != DW_TAG_pointer_type
+        || !peeled_type(&t, item))
+        return "";
+    if (dwarf_tag(item) == DW_TAG_structure_type)
+        return "structs";
+    return dwarf_tag(item) == DW_TAG_base_type && dwarf_bytesize(item) == 1 && arm_kind(item) == "int" ? "bytes" : "";
+}
+
+// Why a Python value cannot become a pointer and its linkpy_len.
+Problem counted_from_python(Dwarf_Die *owner, std::set<Dwarf_Off> &seen)
+{
+    Dwarf_Die t, item;
+    const std::string kind = counted_kind(owner, &item);
+    if (kind.empty())
+        return {LONE_LEN, ""};
+    if (kind == "structs")
+        return struct_from_python(&item, seen);
+    return peeled_type(owner, &t) && points_to_const(&t) ? Problem{} : Problem{"takes no Python value", ""};
+}
 
 // Why a Python value cannot become the struct `type`. `seen` holds the structs
 // checked: an array's items may be of the struct it is in.
@@ -829,9 +867,13 @@ Problem struct_from_python(Dwarf_Die *type, std::set<Dwarf_Off> &seen)
         const Problem p = struct_from_python(&t, seen);
         return p ? p.in(&members[0]) : p;
     }
-    for (Dwarf_Die &m : members)
-        if (const Problem p = from_python(&m, seen))
-            return p.in(&m);
+    for (std::size_t i = 0; i < members.size(); ++i)
+    {
+        const bool counted = has_len(members, i);
+        if (const Problem p = counted ? counted_from_python(&members[i], seen) : from_python(&members[i], seen))
+            return p.in(&members[p.what == LONE_LEN && counted ? i + 1 : i]);
+        i += counted;
+    }
     return {};
 }
 
@@ -841,6 +883,8 @@ Problem from_python(Dwarf_Die *owner, std::set<Dwarf_Off> &seen)
     Dwarf_Die t, pointee;
     if (named_type(owner, "linkpy_object"))
         return {};
+    if (named_type(owner, "linkpy_len"))
+        return {LONE_LEN, ""};
     if (named_type(owner, "linkpy_dict_len") || !peeled_type(owner, &t))
         return none;
     switch (dwarf_tag(&t))
@@ -874,6 +918,7 @@ struct ToPython
     bool functions = false;
 
     Problem value(Dwarf_Die *owner);
+    Problem counted(Dwarf_Die *owner);
     Problem structure(Dwarf_Die *type);
     Problem function(Dwarf_Die *member, const std::string &which);
 };
@@ -886,6 +931,8 @@ Problem ToPython::value(Dwarf_Die *owner)
         return {};
     if (named_type(owner, "linkpy_dict_len"))
         return {"linkpy_dict_len is only for the length of a dict", ""};
+    if (named_type(owner, "linkpy_len"))
+        return {LONE_LEN, ""};
     if (!peeled_type(owner, &t))
         return none;
     switch (dwarf_tag(&t))
@@ -910,6 +957,18 @@ Problem ToPython::value(Dwarf_Die *owner)
     }
 }
 
+// The same for a pointer that a linkpy_len follows.
+Problem ToPython::counted(Dwarf_Die *owner)
+{
+    Dwarf_Die t, item;
+    const std::string kind = counted_kind(owner, &item);
+    if (kind == "structs")
+        return die_name(&item).empty() ? Problem{"is an unnamed struct; give it a name", ""} : structure(&item);
+    if (kind == "bytes" && peeled_type(owner, &t) && (named_type(&t, "linkpy_latin1") || die_name(&item) == "unsigned char"))
+        return {};
+    return {LONE_LEN, ""};
+}
+
 Problem ToPython::structure(Dwarf_Die *type)
 {
     if (dwarf_hasattr(type, DW_AT_declaration))
@@ -920,9 +979,13 @@ Problem ToPython::structure(Dwarf_Die *type)
         return p;
     std::vector<Dwarf_Die> members = children(type, DW_TAG_member);
     const auto each_member = [&]() -> Problem {
-        for (Dwarf_Die &m : members)
-            if (const Problem p = value(&m))
-                return p.in(&m);
+        for (std::size_t i = 0; i < members.size(); ++i)
+        {
+            const bool with_len = !is_tuple(type) && has_len(members, i);
+            if (const Problem p = with_len ? counted(&members[i]) : value(&members[i]))
+                return p.in(&members[p.what == LONE_LEN && with_len ? i + 1 : i]);
+            i += with_len;
+        }
         return {};
     };
     if (is_tuple(type))
@@ -977,13 +1040,15 @@ Problem ToPython::function(Dwarf_Die *member, const std::string &which)
         return {which + " is variadic or has no prototype", ""};
     if (params.empty() || !void_pointer(&params[0]))
         return {which + " does not take void *self first", ""};
-    for (std::size_t i = 1; i < params.size(); ++i)
+    for (std::size_t i = 1, argument = 1; i < params.size(); ++i, ++argument)
     {
         std::set<Dwarf_Off> checked;
-        if (optional_number(&params[i]))
+        const bool with_len = has_len(params, i);
+        if (!with_len && optional_number(&params[i]))
             continue;
-        if (const Problem p = from_python(&params[i], checked))
-            return {"argument " + std::to_string(i) + " of " + which + ", '" + referenced_type(&params[i]) + "': " + p.text(), ""};
+        if (const Problem p = with_len ? counted_from_python(&params[i], checked) : from_python(&params[i], checked))
+            return {"argument " + std::to_string(argument) + " of " + which + ", '" + referenced_type(&params[i]) + "': " + p.text(), ""};
+        i += with_len;
     }
     if (peeled_type(&fn, &ret))
     {
@@ -1029,9 +1094,11 @@ void check_signature(Dwarf_Die *die, FunLinkEntry &entry)
     std::vector<Dwarf_Die> params = children(die, DW_TAG_formal_parameter);
     for (std::size_t i = 0; entry.refusal.empty() && i < params.size(); ++i)
     {
-        if (!new_value(&params[i]))
-            continue;
         const std::string which = "parameter '" + entry.params[i].second + "': ";
+        if (has_len(params, i))
+            entry.refusal = which + "a pointer with a linkpy_len cannot be passed to Python; pass a struct of them";
+        if (has_len(params, i) || !new_value(&params[i]))
+            continue;
         if (entry.new_value.empty())
             entry.new_value = which + "'" + entry.params[i].first + "'";
         if (const std::string why = value_refusal(&params[i], entry); !why.empty())
@@ -1113,6 +1180,9 @@ void collect_struct(Dwarf_Die *struct_die, const std::string &spelled, std::vect
     out.push_back(std::move(def));
 }
 
+void collect_each(std::vector<Dwarf_Die> &owners, std::vector<StructDef> &out, std::set<std::string> &seen,
+                  std::set<Dwarf_Off> &walked);
+
 // collect_struct for all the structs a value of `owner`'s type leads to: by
 // value, as items of an array and in the signatures of functions.
 void collect_reachable(Dwarf_Die *owner, std::vector<StructDef> &out, std::set<std::string> &seen,
@@ -1124,8 +1194,8 @@ void collect_reachable(Dwarf_Die *owner, std::vector<StructDef> &out, std::set<s
     if (pointed_function(&type, &fn))
     {
         collect_reachable(&fn, out, seen, walked);
-        for (Dwarf_Die &p : children(&fn, DW_TAG_formal_parameter))
-            collect_reachable(&p, out, seen, walked);
+        std::vector<Dwarf_Die> params = children(&fn, DW_TAG_formal_parameter);
+        collect_each(params, out, seen, walked);
         return;
     }
     if ((dwarf_tag(&type) != DW_TAG_structure_type && dwarf_tag(&type) != DW_TAG_union_type)
@@ -1136,8 +1206,18 @@ void collect_reachable(Dwarf_Die *owner, std::vector<StructDef> &out, std::set<s
     std::vector<Dwarf_Die> members = children(&type, DW_TAG_member);
     if (Dwarf_Die items; array_item(&type, &item) && peeled_type(&members[0], &items))
         return collect_reachable(&items, out, seen, walked);
-    for (Dwarf_Die &m : members)
-        collect_reachable(&m, out, seen, walked);
+    collect_each(members, out, seen, walked);
+}
+
+// The same for members or parameters, of which a pointer with a linkpy_len leads to structs.
+void collect_each(std::vector<Dwarf_Die> &owners, std::vector<StructDef> &out, std::set<std::string> &seen,
+                  std::set<Dwarf_Off> &walked)
+{
+    for (std::size_t i = 0; i < owners.size(); ++i)
+    {
+        Dwarf_Die t;
+        collect_reachable(has_len(owners, i) && peeled_type(&owners[i], &t) ? &t : &owners[i], out, seen, walked);
+    }
 }
 
 // A parameter's or result's type as the trampolines name it: an enum by its
