@@ -10,7 +10,7 @@
 
 // Tagged structs: { enum tag; union arms } returned by a Python function. The
 // type of the Python value picks the arm, and an exception is the error tag.
-// The linker has checked the declaration (check_unions in dwarfmap.cpp): the
+// The linker has checked the declaration (check_signature in dwarfmap.cpp): the
 // tags are 0 the error, 1 to N the arms in order and, if there, N+1 no value;
 // no two arms take the same Python type.
 namespace linkpy::py {
