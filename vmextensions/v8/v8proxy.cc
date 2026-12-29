@@ -62,7 +62,8 @@ void ProxyFromAddress(const v8::FunctionCallbackInfo<v8::Value> &args)
     else { Throwf("proxy_from_address: expected an address"); return; }
 
     v8::Local<v8::Object> obj;
-    if (!Proxy_GetOrCreateBase((void *)(uintptr_t)addr).ToLocal(&obj))
+    if (!Proxy_GetOrCreateTypedBase((void *)(uintptr_t)addr, &obj)) return;
+    if (obj.IsEmpty() || Proxy_Untyped(obj)->pr_untyped)
     {
         Throwf("proxy_from_address: no liballocs proxy type for address %p",
                 (void *)(uintptr_t)addr);

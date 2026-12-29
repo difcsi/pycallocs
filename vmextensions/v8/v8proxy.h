@@ -52,6 +52,10 @@ struct V8Proxy {
     /* Whether registration held a handle by the lifetime policy, not by a
      * count (ss_is_base_handle). Read only while pr_registered. */
     bool pr_by_policy;
+    /* True iff Proxy_GetOrCreateBase made this proxy only to hold an
+     * allocation that liballocs has no type with a proxy for: a byte array,
+     * never handed to user code. Read only while pr_registered. */
+    bool pr_untyped;
     v8::Global<v8::Object> pr_self; /* weak self-handle; the SetWeak target */
 };
 
@@ -127,11 +131,17 @@ void Proxy_CreateTemplate(V8ForeignType *ft,
  * SetWeak). Empty on failure (pending exception). */
 v8::MaybeLocal<v8::Object> Proxy_NewObject(void *addr, V8ForeignType *ft);
 /* Register obj as the base proxy for its address: identity-cache insert +
- * liballocs lifetime-policy attach, or a count for a handle at a non-base key. */
+ * liballocs lifetime-policy attach. Only a proxy at the base of its
+ * allocation is registered, where the allocator has lifetime inserts. */
 void Proxy_Register(v8::Local<v8::Object> obj);
-/* The registered base proxy for the allocation containing addr, creating and
- * registering it if liballocs can type it. Empty if none can exist. */
-v8::MaybeLocal<v8::Object> Proxy_GetOrCreateBase(void *addr);
+/* Sets *out to the registered base proxy for the allocation containing addr,
+ * creating (and registering) it at the allocation's base if needed; *out is
+ * empty when no base proxy can exist (memory without lifetime inserts, e.g.
+ * static). False, with an exception pending, when it could not be made. */
+bool Proxy_GetOrCreateBase(void *addr, v8::Local<v8::Object> *out);
+/* As Proxy_GetOrCreateBase, but makes nothing for memory without a type with
+ * a proxy (it may still give a byte array made before). */
+bool Proxy_GetOrCreateTypedBase(void *addr, v8::Local<v8::Object> *out);
 /* Generic vtable for proxy-kinded types. */
 v8::MaybeLocal<v8::Value> Proxy_GetFrom(void *data, V8ForeignType *ft);
 v8::MaybeLocal<v8::Value> Proxy_CopyFrom(void *data, V8ForeignType *ft);

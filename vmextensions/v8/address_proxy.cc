@@ -316,20 +316,25 @@ static MaybeLocal<Value> addrproxy_getfrom(void *data, V8ForeignType *ft)
     if (!ptr) return v8::Null(g_isolate).As<Value>();
 
     Local<v8::Object> base;
-    if (Proxy_GetOrCreateBase(ptr).ToLocal(&base))
+    if (!Proxy_GetOrCreateBase(ptr, &base)) return MaybeLocal<Value>();
+    if (!base.IsEmpty())
     {
+        /* Prefer returning the existing base proxy when that does not break
+         * semantics (void pointee: a typed one; else when type-compatible). */
         V8Proxy *bp = Proxy_Untyped(base);
-        if (at->pointee_type
-                && UNIQTYPE_KIND(at->pointee_type->ft_type) == VOID)
-            return base;
-        bool same_elem_class = bp
-                && (UNIQTYPE_KIND(bp->pr_type->ft_type) == ADDRESS
-                    || UNIQTYPE_KIND(bp->pr_type->ft_type) == ARRAY)
-                && ((V8AddressType *)bp->pr_type)->pointee_type == at->pointee_type;
-        if (bp && bp->p_ptr == ptr && at->pointee_type
-                && (bp->pr_type == ft || same_elem_class
-                    || Proxy_TypeAcceptable(bp->pr_type, at->pointee_type)))
-            return base;
+        if (bp && !bp->pr_untyped && at->pointee_type)
+        {
+            if (UNIQTYPE_KIND(at->pointee_type->ft_type) == VOID)
+                return base;
+            bool same_elem_class =
+                    (UNIQTYPE_KIND(bp->pr_type->ft_type) == ADDRESS
+                        || UNIQTYPE_KIND(bp->pr_type->ft_type) == ARRAY)
+                    && ((V8AddressType *)bp->pr_type)->pointee_type == at->pointee_type;
+            if (bp->p_ptr == ptr
+                    && (bp->pr_type == ft || same_elem_class
+                        || Proxy_TypeAcceptable(bp->pr_type, at->pointee_type)))
+                return base;
+        }
 
         Local<v8::Object> obj;
         if (!Proxy_NewObject(ptr, ft).ToLocal(&obj))

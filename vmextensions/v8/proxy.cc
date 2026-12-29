@@ -17,9 +17,11 @@
 
 #include "v8proxy.h"
 
+#include <cassert>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <dlfcn.h>
 #include <unordered_map>
 #include <vector>
 
@@ -175,6 +177,7 @@ v8::MaybeLocal<v8::Object> Proxy_NewObject(void *addr, V8ForeignType *ft)
     p->ap_length = 0;
     p->ap_follows_alloc = false;
     p->pr_registered = false;
+    p->pr_untyped = false;
     obj->SetAlignedPointerInInternalField(0, &g_brand_tag);
     obj->SetAlignedPointerInInternalField(1, p);
     p->pr_self.Reset(isolate, obj);
@@ -182,10 +185,9 @@ v8::MaybeLocal<v8::Object> Proxy_NewObject(void *addr, V8ForeignType *ft)
     return obj;
 }
 
-void Proxy_Register(v8::Local<v8::Object> obj)
+/* Registers p, at its allocation's base. */
+static void register_base(V8Proxy *p)
 {
-    V8Proxy *p = Proxy_Untyped(obj);
-    if (!p || !p->p_ptr) return;
     g_cache[addr_key(p->p_ptr)] = p;
     if (ss_is_handle(p->p_ptr))
     {
@@ -196,45 +198,121 @@ void Proxy_Register(v8::Local<v8::Object> obj)
     else
         __liballocs_attach_lifetime_policy(g_policy_id, ss_translate(p->p_ptr));
     p->pr_registered = true;
+    p->pr_untyped = false;
 }
 
-v8::MaybeLocal<v8::Object> Proxy_GetOrCreateBase(void *addr)
+void Proxy_Register(v8::Local<v8::Object> obj)
 {
-    static bool creating_base = false;
-    if (creating_base) return v8::MaybeLocal<v8::Object>();
+    /* Only an allocation's base proxy holds it: one per allocation, at its
+     * base. Memory without lifetime inserts (a closure's trampoline) is not
+     * checked. */
+    V8Proxy *p = Proxy_Untyped(obj);
+    if (!p || !p->p_ptr) return;
+    void *raw = ss_translate(p->p_ptr);
+    struct allocator *allocator = nullptr;
+    const void *alloc_start = nullptr;
+    struct liballocs_err *err = __liballocs_get_alloc_info(raw, &allocator,
+            &alloc_start, nullptr, nullptr, nullptr);
+    bool at_base = (err && err != &__liballocs_err_unrecognised_alloc_site)
+            || !SS_ALLOCATOR_HAS_LIFETIMES(allocator) || alloc_start == raw;
+    assert(at_base);
+    if (at_base) register_base(p);
+}
 
+static bool get_or_create_base(void *addr, bool typed_only, v8::Local<v8::Object> *out)
+{
+    *out = v8::Local<v8::Object>();
+    /* ft_getfrom of the base type re-enters us; break the recursion so it
+     * builds a plain unregistered proxy that we then register. */
+    static bool creating_base = false;
+    if (creating_base) return true;
+
+    /* An allocation liballocs has no type for has a base all the same. */
     struct allocator *allocator = nullptr;
     const void *alloc_start = nullptr;
     struct uniqtype *alloc_type = nullptr;
     void *raw = ss_translate(addr);
     struct liballocs_err *err = __liballocs_get_alloc_info(raw, &allocator,
             &alloc_start, nullptr, &alloc_type, nullptr);
-    if (err || !SS_ALLOCATOR_HAS_LIFETIMES(allocator) || !alloc_type)
-        return v8::MaybeLocal<v8::Object>();
+    if ((err && err != &__liballocs_err_unrecognised_alloc_site)
+            || !SS_ALLOCATOR_HAS_LIFETIMES(allocator))
+        return true;
+    if (err) alloc_type = nullptr;
 
     void *base = (char *)addr - ((char *)raw - (char *)alloc_start);
 
     auto it = g_cache.find(addr_key(base));
     if (it != g_cache.end())
-        return it->second->pr_self.Get(g_isolate);
+    {
+        *out = it->second->pr_self.Get(g_isolate);
+        return true;
+    }
 
-    /* Base creation is best-effort (mirrors the Lua port): swallow anything
-     * thrown in here. 13.6 has no Isolate::ClearPendingException; a TryCatch
-     * that goes out of scope un-rethrown is the sanctioned swallow. */
+    /* The base proxy is a proxy at the base: the type's own; an array of the
+     * type when its reader gives none there (a pointer's follows the pointer,
+     * so it is not called); a byte array that only holds when there is no
+     * type with a proxy. */
+    static struct uniqtype *byte_type;
+    static bool byte_type_looked_up;
+    if (!byte_type_looked_up)
+    {
+        byte_type_looked_up = true;
+        byte_type = (struct uniqtype *)dlsym(RTLD_DEFAULT, "__uniqtype____uninterpreted_byte");
+        if (!byte_type)
+            fprintf(stderr, "v8proxy: liballocs has no __uniqtype____uninterpreted_byte: "
+                "memory it has no type for is not kept alive by its proxies. "
+                "Fix: run under a liballocs that defines it\n");
+    }
+    V8ForeignType *ft = nullptr;
+    if (alloc_type)
+    {
+        v8::TryCatch tc(g_isolate); /* swallow: then held as bytes */
+        ft = ForeignType_GetOrCreate(alloc_type);
+    }
+    bool untyped = !ft || ft->ft_template.IsEmpty();
+    if (untyped && (typed_only || !byte_type)) return true;
+
     v8::TryCatch tc(g_isolate);
-    V8ForeignType *ft = ForeignType_GetOrCreate(alloc_type);
-    if (!ft) return v8::MaybeLocal<v8::Object>();
-    if (ft->ft_template.IsEmpty()) return v8::MaybeLocal<v8::Object>();
-
-    creating_base = true;
-    v8::MaybeLocal<v8::Value> maybe = ft->ft_getfrom(base, ft);
-    creating_base = false;
     v8::Local<v8::Value> v;
-    if (!maybe.ToLocal(&v) || !v->IsObject())
-        return v8::MaybeLocal<v8::Object>();
-    v8::Local<v8::Object> obj = v.As<v8::Object>();
-    Proxy_Register(obj);
-    return obj;
+    bool ok = true;
+    creating_base = true;
+    if (!untyped && !UNIQTYPE_IS_POINTER_TYPE(alloc_type))
+    {
+        V8Proxy *p;
+        ok = ft->ft_getfrom(base, ft).ToLocal(&v);
+        if (ok && (!(p = Proxy_Untyped(v)) || p->p_ptr != base)) v.Clear();
+    }
+    if (ok && v.IsEmpty())
+    {
+        struct uniqtype *at = __liballocs_get_or_create_flexible_array_type(
+                untyped ? byte_type : alloc_type);
+        V8ForeignType *arr = at ? ForeignType_GetOrCreate(at) : nullptr;
+        ok = arr && arr->ft_getfrom(base, arr).ToLocal(&v) && Proxy_Untyped(v);
+    }
+    creating_base = false;
+    if (!ok)
+    {
+        if (!tc.HasCaught())
+            Throwf("cannot make the base proxy of the allocation at %p", base);
+        tc.ReThrow();
+        return false;
+    }
+
+    V8Proxy *p = Proxy_Untyped(v);
+    register_base(p);
+    p->pr_untyped = untyped;
+    *out = v.As<v8::Object>();
+    return true;
+}
+
+bool Proxy_GetOrCreateBase(void *addr, v8::Local<v8::Object> *out)
+{
+    return get_or_create_base(addr, false, out);
+}
+
+bool Proxy_GetOrCreateTypedBase(void *addr, v8::Local<v8::Object> *out)
+{
+    return get_or_create_base(addr, true, out);
 }
 
 /* ---- generic vtable ------------------------------------------------------ */
@@ -248,10 +326,11 @@ static v8::Local<v8::Private> base_anchor_key()
 v8::MaybeLocal<v8::Value> Proxy_GetFrom(void *data, V8ForeignType *ft)
 {
     v8::Local<v8::Object> base;
-    if (Proxy_GetOrCreateBase(data).ToLocal(&base))
+    if (!Proxy_GetOrCreateBase(data, &base)) return v8::MaybeLocal<v8::Value>();
+    if (!base.IsEmpty())
     {
         V8Proxy *bp = Proxy_Untyped(base);
-        if (bp && bp->pr_type == ft && bp->p_ptr == data)
+        if (bp && !bp->pr_untyped && bp->pr_type == ft && bp->p_ptr == data)
             return base; /* the base proxy is the result */
 
         v8::Local<v8::Object> obj;
