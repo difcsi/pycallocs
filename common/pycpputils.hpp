@@ -4,6 +4,7 @@
 #include <type_traits>
 #include <string>
 #include <stdexcept>
+#include <cstdint>
 #include <cstring>
 #include <exception>
 #include <iostream>
@@ -56,6 +57,14 @@ PyObject *field_name()
     static PyObject *name = PyUnicode_InternFromString(
         std::define_static_string(std::meta::identifier_of(M)));
     return name;
+}
+
+// The address of a string C passed: a program alaska compiled may pass a handle.
+extern "C" void *alaska_translate(void *ptr) __attribute__((weak));
+inline const char *c_address(const char *s)
+{
+    if (reinterpret_cast<std::intptr_t>(s) >= 0 || !alaska_translate) return s;
+    return static_cast<const char *>(alaska_translate(const_cast<char *>(s)));
 }
 
 // Wrap a raw C pointer in a pycallocs proxy via allocs.proxy_from_address.
@@ -261,7 +270,7 @@ PyObject *T_to_PyObject(const T &value)
         // A char* FIELD of a by-value struct: the same string mapping a top-level
         // char* argument gets (arg_to_PyObject), NULL included.
         if (value == nullptr) Py_RETURN_NONE;
-        PyObject *str = PyUnicode_FromString(value);
+        PyObject *str = PyUnicode_FromString(c_address(value));
         if (str == nullptr)
         {
             PyErr_Print();
@@ -347,7 +356,7 @@ PyObject *arg_to_PyObject(const T &value)
     if constexpr (std::is_same_v<T, const char *> || std::is_same_v<T, char *>)
     {
         if (value == nullptr) Py_RETURN_NONE;
-        PyObject *str = PyUnicode_FromString(value);
+        PyObject *str = PyUnicode_FromString(c_address(value));
         if (str == nullptr)
         {
             PyErr_Print();

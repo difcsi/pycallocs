@@ -19,6 +19,7 @@ extern "C" {
 #include <lualib.h>
 }
 
+#include <cstdint>
 #include <meta>
 #include <type_traits>
 #include <string>
@@ -61,6 +62,14 @@ void add_module_dir(lua_State *L, const char *dir);
 // reassigns a function is what the next call gets. Used by the run_function
 // templates below.
 void push_module_function(lua_State *L, const char *module, const char *function);
+
+// The address of a string C passed: a program alaska compiled may pass a handle.
+extern "C" void *alaska_translate(void *ptr) __attribute__((weak));
+inline const char *c_address(const char *s)
+{
+    if (reinterpret_cast<std::intptr_t>(s) >= 0 || !alaska_translate) return s;
+    return static_cast<const char *>(alaska_translate(const_cast<char *>(s)));
+}
 
 // Bridge for by-reference (pointer) arguments: push a luaproxy proxy wrapping
 // the raw C address, via require("luaproxy").proxy_from_address(addr) -- the
@@ -205,7 +214,7 @@ void push_arg(lua_State *L, const T &value)
     if constexpr (std::is_same_v<T, const char *> || std::is_same_v<T, char *>)
     {
         if (value == nullptr) lua_pushnil(L);
-        else lua_pushstring(L, value);
+        else lua_pushstring(L, c_address(value));
     }
     else if constexpr (std::is_pointer_v<T>)
     {

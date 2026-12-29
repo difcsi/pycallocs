@@ -57,6 +57,11 @@ struct FunLinkEntry
     friend std::ostream &operator<<(std::ostream &os, const FunLinkEntry &e);
 };
 
+// Generated code (C or C++) that registers the functions with a pointer parameter
+// while the library holding them is loaded, so that C alaska compiled passes them
+// handles through a function pointer too. "" if there are none.
+std::string handle_callees_code(const std::vector<FunLinkEntry> &fns);
+
 const FunLinkEntry* find_function(const std::vector<FunLinkEntry> &linkmap, const std::string &name);
 
 // True if the single (type, name) parameter is a pointer that escapes into the

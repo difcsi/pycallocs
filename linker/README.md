@@ -117,6 +117,13 @@ DWARF → auditor), so nothing downstream changes. See the `python_generated_hea
 test (`tests/linker/cpython/`, `add_linkpy_test(generated_header LANG python
 GENERATE_HEADERS)`) for an end-to-end example, including a struct return type.
 
+A function with a pointer parameter is declared `LINKPY_TAKES_HANDLES`: C that
+Alaska compiles then calls the shim with the handles of its objects instead of
+their addresses, so that a proxy Python keeps follows an object Alaska moves.
+Other compilers ignore it. A hand-written header can do the same; without it the
+shim gets addresses. Through a function pointer a shim always gets handles: the
+linkstub registers its shims with Alaska.
+
 ## Type-checking Python against C types
 
 `cpython/pytypecheck.py` is the dual of `pyhgen.py`: instead of *generating* C

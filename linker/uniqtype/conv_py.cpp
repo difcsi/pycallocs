@@ -285,7 +285,7 @@ PyObject *to_py(const TypeInfo &t, const void *src)
         const char *s = load<const char *>(src);
         if (!s)
             Py_RETURN_NONE;
-        return PyUnicode_FromString(s);
+        return PyUnicode_FromString(linkpy::py::c_address(s));
     }
     // As arg_to_PyObject: a pycallocs proxy over the pointee, so Python's
     // writes reach C; NULL as None.

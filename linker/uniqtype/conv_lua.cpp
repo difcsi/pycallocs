@@ -222,7 +222,7 @@ bool to_lua(lua_State *L, const TypeInfo &t, const void *src, std::string &err)
     {
         const char *s = load<const char *>(src);
         if (s)
-            lua_pushstring(L, s);
+            lua_pushstring(L, linkpy::lua::c_address(s));
         else
             lua_pushnil(L);
         return true;

@@ -49,6 +49,7 @@ std::vector<std::string> extractSignatures(const std::string &filepath)
     // Remove comments and normalize whitespace
     content = std::regex_replace(content, std::regex("/\\*[\\s\\S]*?\\*/"), "");
     content = std::regex_replace(content, std::regex("//.*"), "");
+    content = std::regex_replace(content, std::regex("\\)\\s*LINKPY_TAKES_HANDLES\\b"), ")");
     std::replace(content.begin(), content.end(), '\n', ' ');
 
     // Match function declarations
@@ -172,6 +173,7 @@ __attribute__((constructor)) static void linkpy_uq_init(void)
 }}
 )",
                        fns.size());
+    out << handle_callees_code(fns);
     if (!out)
         throw std::runtime_error("cannot write " + filepath);
 }
