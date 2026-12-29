@@ -1,0 +1,102 @@
+// Fixture for the gc_handle_hold test: a proxy holds an Alaska object through
+// its lifetime policy, so the object outlives C's free while Python holds it,
+// and is collected once neither Python nor C refers to it.
+//
+// Hard-depends on the Alaska runtime, as relocate does; no system headers.
+
+extern void *malloc(__SIZE_TYPE__ sz);
+extern void free(void *ptr);
+extern void *alaska_translate(void *ptr);
+extern void *alaska_object_base(void *backing);
+extern int alaska_liballocs_held(void *backing_base) __attribute__((weak));
+extern unsigned long alaska_collect_cycles(void) __attribute__((weak));
+
+struct node { int value; struct node *next; };
+
+struct node *slot;
+
+struct node *make_node(void)
+{
+    struct node *n = malloc(sizeof *n);
+    n->value = 1;
+    n->next = 0;
+    return n;
+}
+
+void free_node(struct node *n)
+{
+    free(n);
+}
+
+void set_slot(struct node *n)
+{
+    slot = n;
+}
+
+void clear_slot(void)
+{
+    slot = 0;
+}
+
+unsigned long raw(struct node *n)
+{
+    return (unsigned long) alaska_translate(n);
+}
+
+// Whether Alaska still has an object at this raw address.
+_Bool live(unsigned long addr)
+{
+    return alaska_object_base((void *) addr) == (void *) addr;
+}
+
+// Whether a holder other than the owner (a policy bit other than 0) is on it.
+_Bool held(struct node *n)
+{
+    return &alaska_liballocs_held && alaska_liballocs_held(alaska_translate(n));
+}
+
+_Bool has_collector(void)
+{
+    return &alaska_collect_cycles != 0;
+}
+
+void collect(void)
+{
+    alaska_collect_cycles();
+}
+
+// A pointer in C memory to an interior address of an object: Python reads it
+// through the cell, which C then clears.
+struct pair { int a; int b; };
+
+static int **cell;
+
+struct pair *make_pair(void)
+{
+    struct pair *p = malloc(sizeof *p);
+    p->a = 3;
+    p->b = 4;
+    return p;
+}
+
+int **pair_cell(struct pair *p)
+{
+    if (!cell) cell = malloc(sizeof *cell);
+    *cell = &p->b;
+    return cell;
+}
+
+void clear_cell(void)
+{
+    *cell = 0;
+}
+
+void free_pair(struct pair *p)
+{
+    free(p);
+}
+
+unsigned long raw_pair(struct pair *p)
+{
+    return (unsigned long) alaska_translate(p);
+}

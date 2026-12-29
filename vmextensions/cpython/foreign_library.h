@@ -59,6 +59,9 @@ typedef struct {
     // 1 iff this proxy took a handle refcount of its own for p_ptr (an address
     // proxy, a slice), which proxy_dealloc drops. Set wherever a proxy is made.
     unsigned char p_counted;
+    // 1 iff Proxy_Register_To_Dict held a handle by the lifetime policy, not by
+    // a count (ss_is_base_handle). Only read on proxies found in proxy_dict.
+    unsigned char p_by_policy;
 } ProxyObject;
 extern PyTypeObject Proxy_Type;
 

@@ -132,7 +132,9 @@ static void proxy_weak_second_pass(const v8::WeakCallbackInfo<V8Proxy> &data)
      * lp_delref for its tracked slots (map + Global ops only). */
     if (p->pr_registered && p->p_ptr)
     {
-        if (ss_is_handle(p->p_ptr))
+        if (ss_is_handle(p->p_ptr) && p->pr_by_policy)
+            ss_release_handle(p->p_ptr, cache_has_other(p) ? -1 : g_policy_id);
+        else if (ss_is_handle(p->p_ptr))
             ss_dec_refcount(p->p_ptr);
         else if (!cache_has_other(p))
             __liballocs_detach_lifetime_policy(g_policy_id, ss_translate(p->p_ptr));
@@ -186,7 +188,11 @@ void Proxy_Register(v8::Local<v8::Object> obj)
     if (!p || !p->p_ptr) return;
     g_cache[addr_key(p->p_ptr)] = p;
     if (ss_is_handle(p->p_ptr))
-        ss_hold_handle(p->p_ptr, g_policy_id);
+    {
+        p->pr_by_policy = ss_is_base_handle(p->p_ptr);
+        if (p->pr_by_policy) ss_hold_handle(p->p_ptr, g_policy_id);
+        else ss_inc_refcount(p->p_ptr);
+    }
     else
         __liballocs_attach_lifetime_policy(g_policy_id, ss_translate(p->p_ptr));
     p->pr_registered = true;
@@ -397,7 +403,9 @@ void Proxy_ReleaseCallback(const v8::FunctionCallbackInfo<v8::Value> &args)
 
     if (p->pr_registered)
     {
-        if (ss_is_handle(p->p_ptr))
+        if (ss_is_handle(p->p_ptr) && p->pr_by_policy)
+            ss_release_handle(p->p_ptr, cache_has_other(p) ? -1 : g_policy_id);
+        else if (ss_is_handle(p->p_ptr))
             ss_dec_refcount(p->p_ptr);
         else if (!cache_has_other(p))
             __liballocs_detach_lifetime_policy(g_policy_id, ss_translate(p->p_ptr));
