@@ -59,10 +59,17 @@ def keeping(environ, start_response):
     late.append(start_response)
     return whole(environ, start_response)
 
-APPS = [plain_list, generator, whole, failing, cut_off, writing, bad_header, replaced, keeping]
+def reading(environ, start_response):
+    start_response("200 OK", [])
+    body = environ["wsgi.input"]
+    first = next(body)
+    environ["PATH_INFO"] = "changed"
+    return [first.upper(), body.read(2), b"|", *body.readlines()]
 
-def py_call(req, meta, start_response):
-    return APPS[req]({"REQUEST_METHOD": meta.method, "PATH_INFO": meta.path}, start_response)
+APPS = [plain_list, generator, whole, failing, cut_off, writing, bad_header, replaced, keeping, reading]
+
+def py_call(target, environ, start_response):
+    return APPS[target](environ, start_response)
 
 def start_late():
     try:
