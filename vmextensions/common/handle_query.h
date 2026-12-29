@@ -326,6 +326,25 @@ SS_ALWAYS_INLINE struct allocator *ss_alloc_get_allocator(void *ptr)
 #define SS_ASSERT_PINNED(handles,...) ((void)0)
 #endif
 
+/* Alaska's collections must stop a thread that runs C, whose locals may be all that
+ * refers to an object, or that is here, between translating a handle and using the
+ * address. Alaska knows the threads made after it was loaded, not a VM's: each
+ * joins at its first entry point, until it ends. (What a proxy refers to needs no
+ * stack scan: the lifetime policy holds it.) Weak, for an Alaska that has none.
+ * The flag is initial-exec: a load, where a dynamic one would be a call. */
+#ifdef SS_HAVE_ALASKA
+extern void alaska_join_thread(void) __attribute__((weak));
+extern __thread char ss_joined __attribute__((tls_model("initial-exec")));
+SS_ALWAYS_INLINE void ss_join(void)
+{
+	if (__builtin_expect(ss_joined, 1)) return;
+	ss_joined = 1;
+	if (&alaska_join_thread) alaska_join_thread();
+}
+#else
+SS_ALWAYS_INLINE void ss_join(void) {}
+#endif
+
 /* Alaska compacts a page only if no word on a stopped thread's stack points into
  * it, dead or not, and later frames regrow over dead ones without writing every
  * slot. So a VM entry point whose callees handled raw addresses of Alaska objects
@@ -338,11 +357,11 @@ void ss_scrub_dead_stack(void);
 #define SS_SCRUB_IF_SEEN() do { if (ss_raw_seen) { ss_raw_seen = 0; ss_scrub_dead_stack(); } } while (0)
 #define SS_SCRUBBED(ret, name, params, args) \
 	static __attribute__((noinline)) ret name##_impl params; \
-	static ret name params { ret r = name##_impl args; SS_SCRUB_IF_SEEN(); return r; } \
+	static ret name params { ss_join(); ret r = name##_impl args; SS_SCRUB_IF_SEEN(); return r; } \
 	static __attribute__((noinline)) ret name##_impl params
 #define SS_SCRUBBED_VOID(name, params, args) \
 	static __attribute__((noinline)) void name##_impl params; \
-	static void name params { name##_impl args; SS_SCRUB_IF_SEEN(); } \
+	static void name params { ss_join(); name##_impl args; SS_SCRUB_IF_SEEN(); } \
 	static __attribute__((noinline)) void name##_impl params
 #define SS_RAW_SEEN() (ss_raw_seen = 1)
 #else
