@@ -150,6 +150,23 @@ std::string validate(const std::vector<FunLinkEntry> &linkmap, const Options &op
         err << "linkpy: ERROR: " << entry.module_name << "." << entry.name << ": " << why << std::endl;
         refused = true;
     }
+    if (const auto casts = load_dwarf_casts(opts.dwarf_path))
+    {
+        const bool supported = opts.callee == Callee::Python && opts.host == Host::C;
+        for (const CastType &cast : *casts)
+        {
+            const std::string why = !cast.refusal.empty() ? cast.refusal
+                                  : supported ? "" : "linkpy_cast is only supported from C to Python";
+            if (!why.empty())
+                err << "linkpy: ERROR: " << cast.name << ": " << why << std::endl;
+            refused |= !why.empty();
+        }
+        if (!supported && !refused)
+        {
+            err << "linkpy: ERROR: linkpy_dlfcn.h is only supported from C to Python" << std::endl;
+            refused = true;
+        }
+    }
     if (refused)
         return err.str();
 
@@ -198,6 +215,7 @@ std::string generate(const std::vector<FunLinkEntry> &linkmap, const Options &op
     // definitions must precede them. Recover them from the same stub-library
     // DWARF the link map came from.
     std::vector<StructDef> structs;
+    const std::optional<std::vector<CastType>> casts = load_dwarf_casts(opts.dwarf_path);
     std::error_code ec;
     if (!opts.dwarf_path.empty() && std::filesystem::exists(opts.dwarf_path, ec))
         structs = load_dwarf_structs(opts.dwarf_path);
@@ -244,7 +262,9 @@ std::string generate(const std::vector<FunLinkEntry> &linkmap, const Options &op
     out << std::endl;
     if (std::ranges::any_of(linkmap, &FunLinkEntry::takes_functions))
         out << "#include <pyobject.hpp>\n";
-    if (std::ranges::any_of(linkmap, &FunLinkEntry::returns_closure))
+    if (casts)
+        out << "#include <pydlfcn.hpp>\n";
+    else if (std::ranges::any_of(linkmap, &FunLinkEntry::returns_closure))
         out << "#include <pyclosure.hpp>\n";
     else if (opts.callee == Callee::Python)
         out << R"(extern "C" void linkpy_release(void (*fn)(void))
@@ -278,6 +298,14 @@ std::string generate(const std::vector<FunLinkEntry> &linkmap, const Options &op
         for (const auto &field : sd.fields)
             out << "    " << field.first << ' ' << field.second << ";\n";
         out << "};\n\n";
+    }
+
+    if (casts)
+    {
+        out << "static const linkpy::py::Cast linkpy_casts[] = {\n";
+        for (const CastType &cast : *casts)
+            out << std::format("    {{\"{}\", linkpy::py::cast_to<{}>}},\n", cast.name, cast.type);
+        out << "    {nullptr, nullptr}};\nconst linkpy::py::Cast *linkpy::py::casts() { return linkpy_casts; }\n\n";
     }
 
     // The name the build command compiles the linkstub under (it runs in the

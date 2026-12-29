@@ -277,6 +277,11 @@ void process_lmap(const std::vector<FunLinkEntry> &linkmap, const std::string &p
             std::cerr << "linkpy: ERROR: LINKPY_INJECT_STUBS does not support tagged structs, C functions, lists and dicts" << std::endl;
             exit(1);
         }
+    if (load_dwarf_casts(opts.dwarf_path))
+    {
+        std::cerr << "linkpy: ERROR: LINKPY_INJECT_STUBS does not support linkpy_dlfcn.h" << std::endl;
+        exit(1);
+    }
     std::vector<StructDef> structs;
     std::error_code ec;
     if (dwarf_path != NULL && std::filesystem::exists(dwarf_path, ec))
