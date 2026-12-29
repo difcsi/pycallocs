@@ -28,26 +28,43 @@ static PyObject *own_dict(LentProxyObject *self)
     return self->own;
 }
 
+// The last item with this text as its key, or the number of items
+static size_t find_text(LentProxyObject *self, PyObject *key)
+{
+    const struct linkpy_slot *slot = &self->shape->slots[0];
+    size_t i = self->len, len;
+    while (i-- > 0)
+    {
+        char *address = (char *) self->p_base.p_ptr + i * self->shape->item_size + slot->offset;
+        struct ss_access access;
+        char *raw = ss_begin_access(&access, address);
+        void *data;
+        memcpy(&data, raw + slot->shape->data, sizeof data);
+        memcpy(&len, raw + slot->shape->len, sizeof len);
+        ss_end_access(&access);
+        if (Text_Equal(data, len, key)) return i;
+    }
+    return self->len;
+}
+
 // The last item with this key. 1, 0, or -1 with an exception.
 static int find(LentProxyObject *self, PyObject *key, size_t *found)
 {
     const bool text = PyUnicode_Check(key) || Py_IS_TYPE(key, &TextProxy_Type);
     if (!text && PyObject_Hash(key) == -1) return -1;
-    const struct linkpy_shape *shape = self->shape->slots[0].shape;
-    if (!text && shape && shape->kind == LINKPY_TEXT) return 0;
+    const struct linkpy_slot *slot = &self->shape->slots[0];
+    if (slot->shape && slot->shape->kind == LINKPY_TEXT && !slot->pointer && !self->kept)
+    {
+        *found = text ? find_text(self, key) : self->len;
+        return *found < self->len;
+    }
     for (size_t i = self->len; i-- > 0; )
     {
-        PyObject *other = read_item(self, i, 0);
-        if (!other) return -1;
-        int same = text && Py_IS_TYPE(other, &TextProxy_Type) ? TextProxy_Equal((DataProxyObject *) other, key)
-            : PyObject_RichCompareBool(other, key, Py_EQ);
-        Py_DECREF(other);
-        if (same < 0) return -1;
-        if (same)
-        {
-            *found = i;
-            return 1;
-        }
+        PyObject *other = LentProxy_Peek(self, i * self->shape->item_size + slot->offset, slot);
+        int same = other ? PyObject_RichCompareBool(other, key, Py_EQ) : -1;
+        Py_XDECREF(other);
+        *found = i;
+        if (same) return same;
     }
     return 0;
 }
@@ -181,25 +198,6 @@ static PyObject *dict_class(PyObject *self, void *closure)
     return Py_NewRef(&PyDict_Type);
 }
 
-static int dict_traverse(LentProxyObject *self, visitproc visit, void *arg)
-{
-    Py_VISIT(self->own);
-    Py_VISIT(self->call);
-    return 0;
-}
-
-static int dict_clear(LentProxyObject *self)
-{
-    Py_CLEAR(self->own);
-    Py_CLEAR(self->call);
-    return 0;
-}
-
-static int dict_is_gc(PyObject *self)
-{
-    return 1;
-}
-
 static PyNumberMethods dict_number = {
     .nb_bool = (inquiry) dict_bool,
     .nb_or = dict_or,
@@ -236,9 +234,9 @@ PyTypeObject DictProxy_Type = {
     .tp_basicsize = sizeof(LentProxyObject),
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_DISALLOW_INSTANTIATION | Py_TPFLAGS_HAVE_GC | Py_TPFLAGS_MAPPING,
     .tp_dealloc = (destructor) LentProxy_Dealloc,
-    .tp_traverse = (traverseproc) dict_traverse,
-    .tp_clear = (inquiry) dict_clear,
-    .tp_is_gc = dict_is_gc,
+    .tp_traverse = (traverseproc) LentProxy_Traverse,
+    .tp_clear = (inquiry) LentProxy_Clear,
+    .tp_is_gc = LentProxy_IsGC,
     .tp_free = PyObject_GC_Del,
     .tp_getattro = (getattrofunc) dict_getattr,
     .tp_repr = (reprfunc) dict_repr,

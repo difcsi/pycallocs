@@ -23,9 +23,9 @@ ValueError: liballocs has a 'struct text' of 16 bytes, not 24
 == bytes
 35 checked
 3 checked
-ValueError: memoryview: invalid value for format 'B'
-IndexError: index out of bounds on dimension 1
-ValueError: memoryview assignment: lvalue and rvalue have different structures
+ValueError: byte must be in range(0, 256)
+IndexError: index out of range
+TypeError: the size of C's memory cannot change
 TypeError: the size of C's memory cannot change
 2 checked
 == adopted

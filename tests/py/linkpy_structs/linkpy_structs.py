@@ -110,7 +110,9 @@ for f in (lambda: l[3], lambda: l["a"], lambda: operator.setitem(l, 0, "x"), lam
 
 print("== collected")
 def cycle():
-    d = build(); d["me"] = [d]; d["PATH"]
+    global call
+    call = api.begin(); d = build(); d["me"] = [d]; d["PATH"]
+    api.end(call)
 for _ in range(50): cycle()
 gc.collect(); before = sys.getallocatedblocks()
 for _ in range(1000): cycle()

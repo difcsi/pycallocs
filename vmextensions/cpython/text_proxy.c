@@ -7,6 +7,7 @@ PyObject *DataProxy_New(PyTypeObject *type, void *data, size_t len)
     obj->p_base.p_ptr = data;
     obj->len = len;
     obj->holder = NULL;
+    obj->copy = false;
     return (PyObject *) obj;
 }
 
@@ -126,7 +127,7 @@ SS_SCRUBBED(Py_hash_t, text_hash, (DataProxyObject *self), (self))
     return hash;
 }
 
-bool TextProxy_Equal(DataProxyObject *self, PyObject *other)
+bool Text_Equal(void *text, size_t text_len, PyObject *other)
 {
     struct ss_access access, other_access = { NULL };
     const char *data;
@@ -142,9 +143,12 @@ bool TextProxy_Equal(DataProxyObject *self, PyObject *other)
         data = ss_begin_access(&other_access, ((DataProxyObject *) other)->p_base.p_ptr);
         len = ((DataProxyObject *) other)->len;
     }
-    bool equal = len == self->len
-        && (!len || !memcmp(ss_begin_access(&access, self->p_base.p_ptr), data, len));
-    ss_end_access(&access);
+    bool equal = len == text_len;
+    if (equal && len)
+    {
+        equal = !memcmp(ss_begin_access(&access, text), data, len);
+        ss_end_access(&access);
+    }
     ss_end_access(&other_access);
     return equal;
 }
@@ -153,7 +157,10 @@ SS_SCRUBBED(PyObject *, text_compare, (PyObject *self, PyObject *other, int op),
 {
     if (!PyUnicode_Check(other) && !Py_IS_TYPE(other, &TextProxy_Type)) Py_RETURN_NOTIMPLEMENTED;
     if (op == Py_EQ || op == Py_NE)
-        return PyBool_FromLong(TextProxy_Equal((DataProxyObject *) self, other) == (op == Py_EQ));
+    {
+        DataProxyObject *text = (DataProxyObject *) self;
+        return PyBool_FromLong(Text_Equal(text->p_base.p_ptr, text->len, other) == (op == Py_EQ));
+    }
     PyObject *a = TextProxy_Real(self), *b = TextProxy_Real(other);
     PyObject *result = a && b ? PyObject_RichCompare(a, b, op) : NULL;
     Py_XDECREF(a);

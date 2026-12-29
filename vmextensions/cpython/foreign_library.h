@@ -204,6 +204,7 @@ typedef struct {
     ProxyObject p_base;
     size_t len;
     ProxyObject *holder; // the base proxy of the allocation, if this proxy holds it
+    bool copy; // not C's memory, which could not be kept
 } DataProxyObject;
 
 extern PyTypeObject TextProxy_Type;
@@ -217,8 +218,8 @@ void DataProxy_Dealloc(DataProxyObject *self);
 PyObject *DataProxy_GetAttr(DataProxyObject *self, PyObject *name, PyObject *(*real)(DataProxyObject *));
 // obj, or a real str for a text proxy; a new reference
 PyObject *TextProxy_Real(PyObject *obj);
-// Whether the text of self and of other, a str or a text proxy, is the same
-bool TextProxy_Equal(DataProxyObject *self, PyObject *other);
+// Whether other, a str or a text proxy, is the text of that length at data
+bool Text_Equal(void *data, size_t len, PyObject *other);
 
 PyObject *Linkpy_NewCapsule(void);
 

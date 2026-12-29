@@ -99,6 +99,7 @@ PyMODINIT_FUNC PyInit_allocs(void)
     if (PyType_Ready(&AddressProxy_Metatype) < 0) return NULL;
     if (PyType_Ready(&TextProxy_Type) < 0) return NULL;
     if (PyType_Ready(&BytesProxy_Type) < 0) return NULL;
+    if (PyType_Ready(&LentCall_Type) < 0) return NULL;
     if (PyType_Ready(&MembersProxy_Type) < 0) return NULL;
     if (PyType_Ready(&ListProxy_Type) < 0) return NULL;
     if (PyType_Ready(&DictProxy_Type) < 0) return NULL;

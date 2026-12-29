@@ -1,4 +1,4 @@
-#include "foreign_library.h"
+#include "lent.h"
 
 // A bytes with what self has now
 static PyObject *real_bytes(DataProxyObject *self)
@@ -32,6 +32,12 @@ static Py_ssize_t bytes_length(DataProxyObject *self)
 // last: Alaska's pin does not count, so the allocation's one base proxy does.
 SS_SCRUBBED(int, bytes_getbuffer, (DataProxyObject *self, Py_buffer *view, int flags), (self, view, flags))
 {
+    // A buffer has C's address, which cannot change to a copy's when the call returns
+    if (!self->holder && self->len && !Lent_CanStay(self->p_base.p_ptr) && Lent_Keep(&self->p_base.p_ptr, self->len, &self->holder, &self->copy) < 0)
+    {
+        view->obj = NULL;
+        return -1;
+    }
     void *ptr = self->p_base.p_ptr;
     if (ss_is_handle(ptr))
     {
@@ -45,7 +51,7 @@ SS_SCRUBBED(int, bytes_getbuffer, (DataProxyObject *self, Py_buffer *view, int f
         ss_pin(ptr);
         ++self->holder->p_exports;
     }
-    if (PyBuffer_FillInfo(view, (PyObject *) self, self->len ? ss_translate(ptr) : "", self->len, 0, flags) == 0)
+    if (PyBuffer_FillInfo(view, (PyObject *) self, self->len ? ss_translate(ptr) : "", self->len, self->copy, flags) == 0)
         return 0;
     if (ss_is_handle(ptr) && !--self->holder->p_exports) ss_unpin(ptr);
     return -1;
@@ -108,22 +114,48 @@ SS_SCRUBBED(PyObject *, bytes_subscript, (DataProxyObject *self, PyObject *index
     return bytes_item(self, i < 0 ? i + (Py_ssize_t) self->len : i);
 }
 
-// Through a memoryview, which checks values and sizes as Python does
-static int bytes_ass_subscript(PyObject *self, PyObject *index, PyObject *value)
+SS_SCRUBBED(int, bytes_ass_subscript, (DataProxyObject *self, PyObject *index, PyObject *value), (self, index, value))
 {
+    struct ss_access access;
+    if (value && PySlice_Check(index))
+    {
+        Py_ssize_t start, stop, step;
+        Py_buffer from;
+        if (PySlice_Unpack(index, &start, &stop, &step) < 0
+                || PyObject_GetBuffer(value, &from, PyBUF_SIMPLE) < 0) return -1;
+        Py_ssize_t n = PySlice_AdjustIndices(self->len, &start, &stop, step);
+        if (from.len == n)
+        {
+            char *to = ss_begin_access(&access, self->p_base.p_ptr);
+            if (step == 1) memmove(to + start, from.buf, n);
+            else for (Py_ssize_t i = 0; i < n; ++i) to[start + i * step] = ((char *) from.buf)[i];
+            ss_end_access(&access);
+        }
+        PyBuffer_Release(&from);
+        if (from.len == n) return 0;
+        value = NULL;
+    }
     if (!value)
     {
         PyErr_SetString(PyExc_TypeError, "the size of C's memory cannot change");
         return -1;
     }
-    PyObject *view = PyMemoryView_FromObject(self);
-    if (!view) return -1;
-    int r = PyObject_SetItem(view, index, value);
-    PyObject *released = NULL;
-    if (r == 0) released = PyObject_CallMethod(view, "release", NULL);
-    Py_XDECREF(released);
-    Py_DECREF(view);
-    return r;
+    Py_ssize_t i = PyNumber_AsSsize_t(index, PyExc_IndexError);
+    if (i == -1 && PyErr_Occurred()) return -1;
+    Py_ssize_t byte = PyNumber_AsSsize_t(value, NULL);
+    if (byte == -1 && PyErr_Occurred()) return -1;
+    if (i < 0) i += self->len;
+    if (i < 0 || (size_t) i >= self->len)
+        PyErr_SetString(PyExc_IndexError, "index out of range");
+    else if (byte < 0 || byte > 255)
+        PyErr_SetString(PyExc_ValueError, "byte must be in range(0, 256)");
+    else
+    {
+        ((unsigned char *) ss_begin_access(&access, self->p_base.p_ptr))[i] = byte;
+        ss_end_access(&access);
+        return 0;
+    }
+    return -1;
 }
 
 static int bytes_contains(PyObject *self, PyObject *what)
@@ -167,7 +199,7 @@ static PySequenceMethods bytes_sequence = {
 static PyMappingMethods bytes_mapping = {
     .mp_length = (lenfunc) bytes_length,
     .mp_subscript = (binaryfunc) bytes_subscript,
-    .mp_ass_subscript = bytes_ass_subscript,
+    .mp_ass_subscript = (objobjargproc) bytes_ass_subscript,
 };
 
 static PyBufferProcs bytes_buffer = {
