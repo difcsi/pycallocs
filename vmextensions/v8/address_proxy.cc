@@ -104,7 +104,7 @@ static Intercepted indexed_get(uint32_t index,
     { Throwf("pointee foreign datatype is not handled"); return Intercepted::kYes; }
     if (index >= addrproxy_length(p))
         return Intercepted::kYes; /* undefined: JS-idiomatic bounds behaviour */
-    void *item = (char *)ss_translate(p->p_ptr) + (size_t)index * elem_size(at);
+    void *item = (char *)p->p_ptr + (size_t)index * elem_size(at);
     Local<Value> v;
     if (at->pointee_type->ft_getfrom(item, at->pointee_type).ToLocal(&v))
         info.GetReturnValue().Set(v);
@@ -159,7 +159,7 @@ static Intercepted addr_named_get(Local<v8::Name> name,
             { Throwf("access to a released foreign proxy"); return Intercepted::kYes; }
             if (!fft)
             { Throwf("field '%s': foreign datatype is not handled", *key); return Intercepted::kYes; }
-            void *field = (char *)ss_translate(p->p_ptr) + off;
+            void *field = (char *)p->p_ptr + off;
             Local<Value> v;
             if (fft->ft_getfrom(field, fft).ToLocal(&v))
                 info.GetReturnValue().Set(v);
@@ -271,7 +271,7 @@ static void addr_tostring(const v8::FunctionCallbackInfo<Value> &args)
         for (size_t i = 0; i < n; ++i)
         {
             if (i > 0) out += ", ";
-            void *item = (char *)ss_translate(p->p_ptr) + i * elem_size(at);
+            void *item = (char *)p->p_ptr + i * elem_size(at);
             Local<Value> v;
             if (!at->pointee_type->ft_getfrom(item, at->pointee_type).ToLocal(&v))
                 return;
@@ -311,7 +311,7 @@ static void addr_configure(v8::Isolate *isolate,
 static MaybeLocal<Value> addrproxy_getfrom(void *data, V8ForeignType *ft)
 {
     V8AddressType *at = (V8AddressType *)ft;
-    void *ptr = *(void **)data; /* data is the address of a pointer */
+    void *ptr = *(void **)ss_translate(data); /* data is the address of a pointer */
 
     if (!ptr) return v8::Null(g_isolate).As<Value>();
 

@@ -139,6 +139,8 @@ static void funproxy_call(const v8::FunctionCallbackInfo<Value> &args)
         if (sizeof(ffi_arg) > retsize) retsize = sizeof(ffi_arg);
         std::vector<char> retval(retsize);
 
+        for (unsigned i = 0; i < narg; ++i)
+            ff_args[i] = ss_translate(ff_args[i]);
         ffi_call(type->ff_cif, (void (*)())self->p_ptr, retval.data(), ff_args.data());
 
         char *retp = retval.data();
@@ -291,6 +293,7 @@ static MaybeLocal<Value> closure_ctor(int argc, const Local<Value> *argv,
         delete cc;
         return Throwf("failed to create closure for callable");
     }
+    ss_add_handle_callee(code);
     /* Anchor the ctx on the proxy; freed when the proxy dies. NOTE v1 leak:
      * the ffi_closure itself and the ctx are reclaimed only via the External
      * finalizer path below; the trampoline must not outlive C references,

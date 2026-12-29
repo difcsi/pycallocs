@@ -70,13 +70,13 @@ static bool bool_store(Local<Value> v, void *dest, V8ForeignType *)
 }
 static MaybeLocal<Value> bool_get(void *data, V8ForeignType *)
 {
-    return v8::Boolean::New(g_isolate, *(uint8_t *)data != 0);
+    return v8::Boolean::New(g_isolate, *(uint8_t *)ss_translate(data) != 0);
 }
 
 #define DEFINE_UINT_GETSTORE(size) \
 static MaybeLocal<Value> uint##size##_get(void *data, V8ForeignType *) \
 { \
-    uint##size##_t u = *(uint##size##_t *)data; \
+    uint##size##_t u = *(uint##size##_t *)ss_translate(data); \
     if ((uint64_t)u > (uint64_t)1 << 53) \
         return v8::BigInt::NewFromUnsigned(g_isolate, u); \
     return v8::Number::New(g_isolate, (double)u); \
@@ -99,7 +99,7 @@ DEFINE_UINT_GETSTORE(64)
 #define DEFINE_INT_GETSTORE(size) \
 static MaybeLocal<Value> int##size##_get(void *data, V8ForeignType *) \
 { \
-    int##size##_t i = *(int##size##_t *)data; \
+    int##size##_t i = *(int##size##_t *)ss_translate(data); \
     if ((int64_t)i > ((int64_t)1 << 53) || (int64_t)i < -((int64_t)1 << 53)) \
         return v8::BigInt::New(g_isolate, i); \
     return v8::Number::New(g_isolate, (double)i); \
@@ -124,7 +124,7 @@ DEFINE_INT_GETSTORE(64)
 #define DEFINE_CHAR_GETSTORE(size) \
 static MaybeLocal<Value> char##size##_get(void *data, V8ForeignType *) \
 { \
-    return v8::String::NewFromOneByte(g_isolate, (const uint8_t *)data, \
+    return v8::String::NewFromOneByte(g_isolate, (const uint8_t *)ss_translate(data), \
             v8::NewStringType::kNormal, size / 8).ToLocalChecked(); \
 } \
 static bool uchar##size##_store(Local<Value> v, void *dest, V8ForeignType *ft) \
@@ -157,7 +157,7 @@ DEFINE_CHAR_GETSTORE(64)
 #define DEFINE_FLOAT_GETSTORE(t) \
 static MaybeLocal<Value> t##_get(void *data, V8ForeignType *) \
 { \
-    return v8::Number::New(g_isolate, (double)*(t *)data); \
+    return v8::Number::New(g_isolate, (double)*(t *)ss_translate(data)); \
 } \
 static bool t##_store(Local<Value> v, void *dest, V8ForeignType *) \
 { \
@@ -191,7 +191,7 @@ static bool to_complex(Local<Value> v, double *re, double *im)
 #define DEFINE_COMPLEX_GETSTORE(t) \
 static MaybeLocal<Value> t##_get(void *data, V8ForeignType *) \
 { \
-    _Complex double z = (_Complex double)*(t *)data; \
+    _Complex double z = (_Complex double)*(t *)ss_translate(data); \
     v8::Local<v8::Object> o = v8::Object::New(g_isolate); \
     o->Set(ctx(), v8::String::NewFromUtf8Literal(g_isolate, "re"), \
             v8::Number::New(g_isolate, creal(z))).Check(); \
