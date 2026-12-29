@@ -178,6 +178,12 @@ foreach(_case no_dwarf compile_failure usage_error output_is_input no_template n
                 "${LINKPY_TEMPLATE}" "${_simple_divide_cmd}")
 endforeach()
 
+# refused_types: the tagged structs and unions a stub header may not use.
+add_test(NAME linkpygen_refused_types
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_refused_types.sh"
+            $<TARGET_FILE:pystubgen> $<TARGET_FILE:linkpygen> "${LINKPY_TEMPLATE}" "${CMAKE_C_COMPILER}"
+            "${LINKPY_ROOT}/lua/template_host_lua.cpp")
+
 # prelink_missing_function: linkpygen checks the Python functions as the
 # auditor does, unless --no-check.
 add_test(NAME python_prelink_missing_function

@@ -137,6 +137,20 @@ std::string validate(const std::vector<FunLinkEntry> &linkmap, const Options &op
         }
     }
 
+    bool refused = false;
+    for (const auto &entry : linkmap)
+    {
+        std::string why = entry.refusal;
+        if (why.empty() && entry.returns_tagged && (opts.callee != Callee::Python || opts.host != Host::C))
+            why = "return type '" + entry.return_type + "': tagged structs are only supported from Python to C";
+        if (why.empty())
+            continue;
+        err << "linkpy: ERROR: " << entry.module_name << "." << entry.name << ": " << why << std::endl;
+        refused = true;
+    }
+    if (refused)
+        return err.str();
+
     if (opts.host != Host::C)
     {
         const bool same_lang = (opts.host == Host::Lua) == (opts.callee == Callee::Lua);
@@ -242,6 +256,9 @@ std::string generate(const std::vector<FunLinkEntry> &linkmap, const Options &op
     }
 
     // Emit the recovered struct definitions ahead of the generated trampolines.
+    // A function pointer in one may name a struct defined after it.
+    for (const auto &sd : structs)
+        out << "struct " << sd.name << ";\n";
     for (const auto &sd : structs)
     {
         out << "struct " << sd.name << "\n{\n";
