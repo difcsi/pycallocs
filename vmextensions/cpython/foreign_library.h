@@ -167,6 +167,8 @@ ForeignTypeObject *FunctionProxy_NewType(const struct uniqtype *type);
 extern PyTypeObject CompositeProxy_Metatype;
 ForeignTypeObject *CompositeProxy_NewType(const struct uniqtype *type);
 void CompositeProxy_InitType(ForeignTypeObject *self, const struct uniqtype *type);
+PyObject *CompositeProxy_Subscript(ProxyObject *self, PyObject *key);
+int CompositeProxy_AssSubscript(ProxyObject *self, PyObject *key, PyObject *value);
 
 extern PyTypeObject AddressProxy_Metatype;
 
