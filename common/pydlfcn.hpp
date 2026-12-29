@@ -3,9 +3,8 @@
 // Included by a linkstub only if a stub header includes that.
 #include <algorithm>
 #include <atomic>
-#include <string_view>
+#include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 #include "pyclosure.hpp"
 #include "pyobject.hpp"
@@ -36,13 +35,6 @@ inline std::nullptr_t dl_failed(const std::string &text)
     dl_error.unread = true;
     std::snprintf(dl_error.text, sizeof dl_error.text, "%s", text.c_str());
     return nullptr;
-}
-
-// A copy of a name that stays: closures may outlive what they were made from.
-inline const char *kept_name(const std::string &name)
-{
-    static auto *names = new std::unordered_set<std::string>;
-    return names->insert(name).first->c_str();
 }
 
 // What dlsym returns for something callable: a function to be cast, which
@@ -96,13 +88,15 @@ struct Handle
 {
     PyObject *object;
     Symbol *symbol;
-    Origin from;
+    OwnOrigin from;
     std::vector<Owner *> owners{};
     std::unordered_map<std::string, void *> found{};   // the last symbol of each name
 
+    // The end of a long one: C may go from object to object without end.
     std::string name() const
     {
-        return *from.module == '\0' ? from.function : std::string(from.module) + "." + from.function;
+        const std::string all = from.module.empty() ? from.function : from.module + "." + from.function;
+        return all.size() <= 200 ? all : "..." + all.substr(all.size() - 197);
     }
 };
 
@@ -216,7 +210,7 @@ inline bool same_object(PyObject *a, PyObject *b)
     if (a == b)
         return true;
     static PyTypeObject *const wrapper = Py_TYPE(PyObject_GetAttrString(Py_None, "__str__"));
-    if (Py_TYPE(a) != Py_TYPE(b) || (!PyMethod_Check(a) && !PyCFunction_CheckExact(a) && Py_TYPE(a) != wrapper))
+    if (Py_TYPE(a) != Py_TYPE(b) || (!PyMethod_Check(a) && !PyCFunction_Check(a) && Py_TYPE(a) != wrapper))
         return false;
     const int equal = PyObject_RichCompareBool(a, b, Py_EQ);
     PyErr_Clear();
@@ -237,7 +231,7 @@ inline void *open_module(const char *file)
     if (module.get() == nullptr)
         return dl_failed(take_exception(true));
     Registry &registry = Registry::get();
-    return registry.use(registry.modules, module.get(), {"", kept_name(name)});
+    return registry.use(registry.modules, module.get(), {"", name.c_str()});
 }
 
 inline int close_module(void *address)
@@ -279,7 +273,7 @@ inline void *find_symbol(void *address, const char *name)
     if (const Handle *before = registry.find(last); before != nullptr && same_object(before->object, object.get()))
         registry.keep(last, of->owners);
     else
-        last = registry.add(object.get(), {kept_name(of->name()), kept_name(name)}, of->owners, PyCallable_Check(object.get()));
+        last = registry.add(object.get(), {of->name().c_str(), name}, of->owners, PyCallable_Check(object.get()));
     return last != nullptr ? last : dl_failed(std::string(name) + ": libffi cannot make a function");
 }
 
@@ -306,7 +300,7 @@ inline void *cast_symbol(void *address, const char *type)
         return dl_failed("linkpy_cast: not a symbol or object of LinkPy's");
     if (!PyCallable_Check(handle->object))
         return dl_failed(std::string("TypeError: '") + Py_TYPE(handle->object)->tp_name + "' object is not callable");
-    void *function = cast->make(handle->object, handle->from);
+    void *function = cast->make(handle->object, handle->from.get());
     return function != nullptr ? function : dl_failed(take_exception(false));
 }
 
@@ -335,7 +329,7 @@ R give_object(PyObject *value, Origin from)
     if (value == nullptr)
         return dl_failed(take_exception(true));
     Registry &registry = Registry::get();
-    return static_cast<R>(registry.use(registry.results, value, {from.module, kept_name(std::string(from.function) + "()")}));
+    return static_cast<R>(registry.use(registry.results, value, {from.module, (std::string(from.function) + "()").c_str()}));
 }
 
 } // namespace linkpy::py

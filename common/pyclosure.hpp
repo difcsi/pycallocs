@@ -2,7 +2,9 @@
 // Function pointers for C made from Python objects, each a libffi closure.
 // Included by a linkstub only if one of its functions returns such a pointer.
 #include <ffi.h>
+#include <memory>
 #include <new>
+#include <string>
 #include <unordered_map>
 #include <vector>
 #include "pycpputils.hpp"
@@ -99,6 +101,16 @@ struct CallInterface
     }
 };
 
+// Where a closure or handle came from, for messages: its own copy, as it may
+// outlive what it was made from.
+struct OwnOrigin
+{
+    std::string module;
+    std::string function;
+    OwnOrigin(Origin from) : module(from.module), function(from.function) {}
+    Origin get() const { return {module.c_str(), function.c_str()}; }
+};
+
 struct Closure
 {
     ffi_closure *closure = nullptr;
@@ -107,7 +119,7 @@ struct Closure
     PyObject *target = nullptr;   // the callable, or the iterator over object
     bool iterates = false;
     bool ended = false;
-    Origin from;
+    std::shared_ptr<const OwnOrigin> from;
 };
 
 // The closures C holds, by address. The GIL guards it; never destroyed, as C
@@ -119,23 +131,23 @@ inline std::unordered_map<void *, Closure *> &closures()
 }
 
 template <typename R>
-R next_item(Closure &c, PyObject *iterator) noexcept
+R next_item(Closure &c, PyObject *iterator, Origin from) noexcept
 {
     PyRef item(c.ended ? nullptr : PyIter_Next(iterator));
     if (item.get() == Py_None)
     {
-        std::fprintf(stderr, "linkpy: ERROR: %s.%s: an item is None\n", c.from.module, c.from.function);
+        std::fprintf(stderr, "linkpy: ERROR: %s.%s: an item is None\n", from.module, from.function);
         return tagged_error<R>();
     }
     if (item.get() != nullptr)
-        return to_tagged<R>(item.get(), c.from);
+        return to_tagged<R>(item.get(), from);
     if (PyErr_Occurred())
     {
         print_exception();
         return tagged_error<R>();
     }
     c.ended = true;
-    return tagged_no_value<R>(c.from);
+    return tagged_no_value<R>(from);
 }
 
 // What a Python function returned, or nullptr with its exception set, as an
@@ -161,16 +173,16 @@ R call_for_object(PyObject *target, Origin from, const Args &... args)
 
 // One call from C.
 template <typename R, typename... Args>
-R enter(Closure &c, PyObject *target, const Args &... args)
+R enter(Closure &c, PyObject *target, Origin from, const Args &... args)
 {
     if constexpr (std::is_same_v<R, ::linkpy_object *>)
-        return call_for_object<R>(target, c.from, args...);
+        return call_for_object<R>(target, from, args...);
     else if constexpr (is_tagged<R>())
     {
         if constexpr (sizeof...(Args) == 0)
             if (c.iterates)
-                return next_item<R>(c, target);
-        return call_tagged<R>(target, c.from, args...);
+                return next_item<R>(c, target, from);
+        return call_tagged<R>(target, from, args...);
     }
     else
         return call_function<R>(target, args...);
@@ -179,12 +191,14 @@ R enter(Closure &c, PyObject *target, const Args &... args)
 template <typename R, typename... Args, std::size_t... I>
 void closure_call(Closure &c, void *ret, void **args, std::index_sequence<I...>)
 {
+    // C may release the function while it runs.
     PyRef target(Py_NewRef(c.target));
+    const std::shared_ptr<const OwnOrigin> from = c.from;
     if constexpr (std::is_void_v<R>)
         call_void(target.get(), *static_cast<Args *>(args[I])...);
     else
     {
-        R result = enter<R>(c, target.get(), *static_cast<Args *>(args[I])...);
+        R result = enter<R>(c, target.get(), from->get(), *static_cast<Args *>(args[I])...);
         // libffi wants a small integer widened to a register.
         if constexpr ((std::is_integral_v<R> || std::is_enum_v<R>) && sizeof(R) < sizeof(ffi_arg))
             *static_cast<ffi_arg *>(ret) = static_cast<ffi_arg>(result);
@@ -225,7 +239,7 @@ struct ClosureMaker<R (*)(Args...)>
             PyErr_SetString(PyExc_RuntimeError, "libffi cannot describe this function type");
             return nullptr;
         }
-        Closure *c = new Closure{.object = iterable ? Py_NewRef(value) : nullptr, .from = from};
+        Closure *c = new Closure{.object = iterable ? Py_NewRef(value) : nullptr, .from = std::make_shared<const OwnOrigin>(from)};
         c->iterates = iterable && sizeof...(Args) == 0 && is_iterable(value);
         c->target = c->iterates ? PyObject_GetIter(value) : Py_NewRef(value);
         if (c->target == nullptr)

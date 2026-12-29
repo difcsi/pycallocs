@@ -1,3 +1,4 @@
+import re
 import sys
 
 
@@ -18,6 +19,16 @@ thing = Thing()
 nothing = None
 number = 7
 items = [1, 2]
+pattern = re.compile('a')
+
+
+class Node:
+    def step(self):
+        return Node()
+
+
+Node.next = Node()
+node = Node()
 
 
 class Body:

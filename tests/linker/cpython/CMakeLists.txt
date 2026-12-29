@@ -483,6 +483,10 @@ if(LINKPY_FFI_LIB)
     set_tests_properties(python_dlfcn_messages PROPERTIES
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/dlfcn"
         ENVIRONMENT "${_dlfcn_env}")
+    # dlfcn_cxx: the headers in C++.
+    add_test(NAME python_dlfcn_cxx
+        COMMAND ${CMAKE_CXX_COMPILER} -std=c++17 -Wall -Wextra -Werror -fsyntax-only "-I${LINKPY_ROOT}/include"
+                "${CMAKE_CURRENT_SOURCE_DIR}/dlfcn/lib/header.cpp")
     # dlfcn_types: a stub library with types and no functions.
     add_linkpy_test(dlfcn_types LANG python PRELINK)
 endif()

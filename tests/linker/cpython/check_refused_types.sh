@@ -271,6 +271,13 @@ refused cast_variadic "${casts}typedef int h(int x, ...);" "is variadic or has n
 refused cast_result "${casts}typedef int *h(void);" "returns a pointer, 'int \*'"
 refused cast_object_member "${casts}struct o { int x; linkpy_object c; }; typedef struct o h(void);" \
     "returns 'struct o', which has a type of linkpy.h in it"
+for member in 'char *name' 'void *p' 'long double d' 'int a[3]' 'struct { int x; void *p; } in'; do
+    refused cast_result_member "${casts}struct o { int n; $member; }; typedef struct o h(void);" \
+        "returns 'struct o': takes no Python value (member '"
+done
+refused cast_long_double "${casts}typedef long double h(void);" "returns 'long double': takes no Python value"
+refused cast_bit_field "${casts}struct o { int n : 3; }; typedef struct o h(void);" "returns 'struct o': 'n' is a bit-field"
+accepted cast_result_struct "${casts}struct in { double d; }; struct o { int n; char name[8]; struct in in; _Bool b; }; typedef struct o h(void);"
 second="${casts}typedef int h(long);"
 refused cast_twice "${casts}typedef int h(int);" "has two different types"
 second="${casts}typedef int h(int x);"

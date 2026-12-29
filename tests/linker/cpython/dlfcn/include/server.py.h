@@ -6,6 +6,7 @@
 typedef int of_two(int a, int b);
 typedef int count(void);
 typedef linkpy_object make(void);
+typedef linkpy_object step(void);
 typedef void insert(int index, const char *item);
 
 struct answer { enum { NO_ANSWER, NUMBER, NOTHING } kind; union { int number; } u; };

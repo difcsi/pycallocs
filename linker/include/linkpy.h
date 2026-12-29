@@ -12,7 +12,7 @@ typedef char linkpy_latin1;
 typedef size_t linkpy_dict_len;
 
 /* Any Python object, which C can only compare with NULL: None, or left out. */
-typedef struct linkpy_object *linkpy_object;
+typedef struct linkpy_any *linkpy_object;
 
 #ifdef __cplusplus
 extern "C" {

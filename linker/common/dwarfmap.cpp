@@ -675,6 +675,46 @@ std::string tag_refusal(Dwarf_Die &tag, Dwarf_Die &arms_type)
 std::string value_refusal(Dwarf_Die *owner, FunLinkEntry &entry);
 std::string tagged_refusal(Dwarf_Die *type, std::set<Dwarf_Off> &checking, FunLinkEntry &entry);
 
+// What is wrong with a type of a value between C and Python, and in which member.
+struct Problem
+{
+    std::string what;
+    std::string member;
+    explicit operator bool() const { return !what.empty(); }
+    Problem in(Dwarf_Die *outer) const { return {what, die_name(outer) + (member.empty() ? "" : "." + member)}; }
+    std::string text() const { return what + (member.empty() ? "" : " (member '" + member + "')"); }
+};
+
+Problem layout_problem(Dwarf_Die *type)
+{
+    Dwarf_Word size, align;
+    if (const std::string field = bit_field(type); !field.empty())
+        return {"'" + field + "' is a bit-field", ""};
+    if (!default_layout(type, size, align))
+        return {"its layout is not C's default one (is it packed or aligned?)", ""};
+    return {};
+}
+
+// Why PyObject_to_T cannot make a result of `owner`'s type, and in which member.
+Problem result_problem(Dwarf_Die *owner)
+{
+    const Problem none{"takes no Python value", ""};
+    Dwarf_Die t, element;
+    if (!peeled_type(owner, &t))
+        return none;
+    if (dwarf_tag(&t) == DW_TAG_array_type)
+        return peeled_type(&t, &element) && dwarf_tag(&element) == DW_TAG_base_type && dwarf_bytesize(&element) == 1
+                && arm_kind(&element) == "int" && children(&t, DW_TAG_subrange_type).size() == 1 ? Problem{} : none;
+    if (dwarf_tag(&t) != DW_TAG_structure_type)
+        return dwarf_tag(&t) != DW_TAG_pointer_type && !arm_kind(&t).empty() ? Problem{} : none;
+    if (const Problem p = layout_problem(&t))
+        return p;
+    for (Dwarf_Die &m : children(&t, DW_TAG_member))
+        if (const Problem p = result_problem(&m))
+            return p.in(&m);
+    return {};
+}
+
 // Why C cannot call a Python function through a pointer to the function type
 // `fn`, "" if it can. `arm`: the arm the pointer is, "" for a type of linkpy_cast's.
 std::string function_refusal(Dwarf_Die *fn, const std::string &arm, std::set<Dwarf_Off> &checking, FunLinkEntry &entry)
@@ -717,7 +757,8 @@ std::string function_refusal(Dwarf_Die *fn, const std::string &arm, std::set<Dwa
         return returns + ", which has a function in it";
     if (contains_linkpy_type(fn))
         return returns + ", which has a type of linkpy.h in it";
-    return "";
+    const Problem p = result_problem(fn);
+    return p ? returns + ": " + p.text() : "";
 }
 
 // Why the tagged struct `type` cannot be returned, "" if it can. `checking`
@@ -762,26 +803,6 @@ std::string tagged_refusal(Dwarf_Die *type, std::set<Dwarf_Off> &checking, FunLi
     if (!default_layout(type, size, align))
         return "its layout is not C's default one (is it packed or aligned?)";
     return "";
-}
-
-// What is wrong with a type of a value between C and Python, and in which member.
-struct Problem
-{
-    std::string what;
-    std::string member;
-    explicit operator bool() const { return !what.empty(); }
-    Problem in(Dwarf_Die *outer) const { return {what, die_name(outer) + (member.empty() ? "" : "." + member)}; }
-    std::string text() const { return what + (member.empty() ? "" : " (member '" + member + "')"); }
-};
-
-Problem layout_problem(Dwarf_Die *type)
-{
-    Dwarf_Word size, align;
-    if (const std::string field = bit_field(type); !field.empty())
-        return {"'" + field + "' is a bit-field", ""};
-    if (!default_layout(type, size, align))
-        return {"its layout is not C's default one (is it packed or aligned?)", ""};
-    return {};
 }
 
 Problem from_python(Dwarf_Die *owner, std::set<Dwarf_Off> &seen);

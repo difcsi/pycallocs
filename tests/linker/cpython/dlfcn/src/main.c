@@ -51,9 +51,11 @@ static int again(void)
 {
     void *app = dlopen("app.py", RTLD_NOW), *thing = dlsym(app, "thing");
     void *f = dlsym(app, "f"), *items = dlsym(app, "items"), *method = dlsym(thing, "method");
+    void *pattern = dlsym(app, "pattern"), *match = dlsym(pattern, "match");
     const size_t before = mallinfo2().uordblks;
     for (int i = 0; i < 100000; i++)
-        CHECK(dlsym(app, "f") == f && dlsym(app, "items") == items && dlsym(thing, "method") == method);
+        CHECK(dlsym(app, "f") == f && dlsym(app, "items") == items && dlsym(thing, "method") == method
+              && dlsym(pattern, "match") == match);
     CHECK(mallinfo2().uordblks < before + (1 << 20));
 
     replace_f(1);
@@ -319,6 +321,27 @@ static int argument(void)
     return 0;
 }
 
+/* From object to object, giving each back. */
+static int chain(void)
+{
+    void *app = dlopen("app.py", RTLD_NOW), *next = dlsym(app, "node");
+    step *first = linkpy_cast(dlsym(next, "step"), step);
+    linkpy_object node = first();
+    linkpy_release(first);
+    const size_t before = mallinfo2().uordblks;
+    for (int i = 0; i < 4000; i++)
+    {
+        step *forward = linkpy_cast(dlsym(node, "step"), step);
+        linkpy_release(node);
+        CHECK(forward != NULL && (node = forward()) != NULL);
+        linkpy_release(forward);
+        CHECK((next = dlsym(next, "next")) != NULL);
+    }
+    linkpy_release(node);
+    CHECK(mallinfo2().uordblks < before + (1 << 20) && dlclose(app) == 0);
+    return 0;
+}
+
 static int cast_references(void)
 {
     const int before = refs();
@@ -367,6 +390,7 @@ int main(void)
     TRY(casts);
     TRY(wsgi);
     TRY(objects);
+    TRY(chain);
     TRY(passed_on);
     TRY(argument);
     TRY(libraries);
