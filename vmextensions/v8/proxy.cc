@@ -434,12 +434,15 @@ void Proxy_RetainStoredPtr(v8::Local<v8::Value> val, const void **dest, const vo
         g_slot_refs[addr_key(dest)] = v8::Global<v8::Object>(g_isolate, p->pr_self);
 }
 
+#define SIZE_UNKNOWN ((unsigned long)-1)
+
 /* Recursive walk clearing tracked pointer slots (release() support). */
-static void clear_tracked_slots(void *region, struct uniqtype *t)
+static void clear_tracked_slots(void *region, struct uniqtype *t, unsigned long size)
 {
     if (!t) return;
     if (UNIQTYPE_IS_POINTER_TYPE(t))
     {
+        if (size < sizeof (void *)) return;
         const void **slot = (const void **)region;
         if (*slot)
         {
@@ -452,16 +455,21 @@ static void clear_tracked_slots(void *region, struct uniqtype *t)
         struct uniqtype *et = UNIQTYPE_ARRAY_ELEMENT_TYPE(t);
         if (!et) return;
         unsigned long esz = UNIQTYPE_SIZE_IN_BYTES(et);
-        unsigned n = UNIQTYPE_ARRAY_LENGTH(t);
-        for (unsigned i = 0; i < n; ++i)
-            clear_tracked_slots((char *)region + i * esz, et);
+        unsigned long n = UNIQTYPE_ARRAY_LENGTH(t);
+        if (n == UNIQTYPE_ARRAY_LENGTH_UNBOUNDED)
+            n = size == SIZE_UNKNOWN || !esz ? 1 : size / esz;
+        for (unsigned long i = 0; i < n; ++i)
+            clear_tracked_slots((char *)region + i * esz, et, esz);
     }
     else if (UNIQTYPE_IS_COMPOSITE_TYPE(t))
     {
         unsigned nmemb = UNIQTYPE_COMPOSITE_MEMBER_COUNT(t);
         for (unsigned i = 0; i < nmemb; ++i)
-            clear_tracked_slots((char *)region + t->related[i].un.memb.off,
-                    t->related[i].un.memb.ptr);
+        {
+            unsigned long off = t->related[i].un.memb.off;
+            unsigned long rest = size == SIZE_UNKNOWN ? size : size > off ? size - off : 0;
+            clear_tracked_slots((char *)region + off, t->related[i].un.memb.ptr, rest);
+        }
     }
 }
 
@@ -478,7 +486,10 @@ void Proxy_ReleaseCallback(const v8::FunctionCallbackInfo<v8::Value> &args)
     void *raw = ss_translate(p->p_ptr);
     struct uniqtype *t = ss_alloc_get_type(p->p_ptr);
     if (!t) t = (struct uniqtype *)p->pr_type->ft_type;
-    clear_tracked_slots(raw, t);
+    char *base = (char *)alloc_get_base(raw);
+    unsigned long size = alloc_get_size(raw);
+    clear_tracked_slots(raw, t,
+            base && size ? (unsigned long)(base + size - (char *)raw) : SIZE_UNKNOWN);
 
     if (p->pr_registered)
     {
