@@ -257,7 +257,10 @@ std::string generate(const std::vector<FunLinkEntry> &linkmap, const Options &op
     {
         gen_code(out, entry, 1 + std::ranges::count(out.view(), '\n'), stub_file, callee_ns(opts.callee));
     }
-    out << handle_callees_code(linkmap);
+    // Off: while any function is registered, every call alaska compiled through a
+    // pointer out of its module looks its target up. Shims are called by name,
+    // where LINKPY_TAKES_HANDLES gives them handles at no cost.
+    // out << handle_callees_code(linkmap);
 
     // Host-language wrappers + registration come last: they call the extern
     // "C" trampolines above by name.

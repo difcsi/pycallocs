@@ -4,7 +4,7 @@
 #include "strs.py.h"
 
 // A string on the heap, passed by name and through a function pointer. Compiled by
-// alaska it is a handle, which both calls hand to the shim.
+// alaska it is a handle: the shim gets it by name, and its address by pointer.
 int main()
 {
     int (*volatile fp)(const char *) = length;

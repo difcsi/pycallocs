@@ -121,8 +121,7 @@ A function with a pointer parameter is declared `LINKPY_TAKES_HANDLES`: C that
 Alaska compiles then calls the shim with the handles of its objects instead of
 their addresses, so that a proxy Python keeps follows an object Alaska moves.
 Other compilers ignore it. A hand-written header can do the same; without it the
-shim gets addresses. Through a function pointer a shim always gets handles: the
-linkstub registers its shims with Alaska.
+shim gets addresses, as it does when called through a function pointer.
 
 ## Type-checking Python against C types
 
