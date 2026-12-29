@@ -93,6 +93,11 @@ extern struct allocator __alaska_heap_allocator __attribute__((weak));
  * always passes addresses. */
 extern void alaska_add_handle_callee(void *fn) __attribute__((weak));
 extern void alaska_remove_handle_callee(void *fn) __attribute__((weak));
+
+/* Alaska: the handle (with offset) of a raw address inside a sized object, or
+ * NULL. A lookup: for the slots C is written to (ss_slot_key), not for pointers
+ * that are read. */
+extern void *alaska_handle_for(void *backing) __attribute__((weak));
 #endif /* SS_HAVE_ALASKA */
 
 /* liballocs query aliases (query.c): __liballocs_get_base /
@@ -266,6 +271,21 @@ SS_ALWAYS_INLINE void ss_remove_handle_callee(void *code)
 #else
 	(void) code;
 #endif
+}
+
+/* The name of a slot in C memory, for a table of slots. liballocs reports a slot
+ * by its raw address; one in an Alaska object is named by its handle (with
+ * offset), as the object may move. */
+SS_ALWAYS_INLINE const void **ss_slot_key(const void **slot)
+{
+#ifdef SS_HAVE_ALASKA
+	if (!ss_is_handle(slot) && &alaska_handle_for)
+	{
+		void *handle = alaska_handle_for((void *) slot);
+		if (handle) return (const void **) handle;
+	}
+#endif
+	return slot;
 }
 
 /* Is it the allocator of Alaska's heap? Never without Alaska. */

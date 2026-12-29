@@ -176,7 +176,7 @@ SS_SCRUBBED(int, addrproxy_init, (AddressProxyObject *self, PyObject *args, PyOb
     {
         PyObject *value = PySequence_Fast_GET_ITEM(seqarg, i);
         void *item = ss_translate(self->p_base.p_ptr) + i * itemsize;
-        if(itemtype->ft_storeinto(value, item, itemtype) < 0)
+        if (Proxy_StoreNew(value, item, itemtype) < 0)
         {
             Py_DECREF(seqarg);
             return -1;
@@ -618,7 +618,7 @@ static int addrproxy_traverse_items(AddressProxyObject *self, Py_ssize_t len,
     ForeignTypeObject *elem_type = ((AddressProxyTypeObject *) Py_TYPE(self))->pointee_type;
     for (int i = 0 ; i < len ; ++i)
     {
-        void *item = ss_translate(self->p_base.p_ptr) + i * Py_TYPE(self)->tp_itemsize;
+        void *item = self->p_base.p_ptr + i * Py_TYPE(self)->tp_itemsize;
         int vret = elem_type->ft_traverse(item, visit, arg, elem_type);
         if (vret) return vret;
     }
@@ -774,6 +774,8 @@ static PyObject *arrayproxy_ctor(PyObject *args, PyObject *kwargs, ForeignTypeOb
             memset(obj->p_base.p_ptr + len*itemsize, '\0', itemsize);
         }
         else obj->p_base.p_ptr = totally_malloc(len * itemsize);
+        // A store lets go of what the slot held.
+        memset(ss_translate(obj->p_base.p_ptr), 0, len * itemsize);
         obj->ap_length = len;
         obj->ap_follows_alloc = false;
 
@@ -782,6 +784,7 @@ static PyObject *arrayproxy_ctor(PyObject *args, PyObject *kwargs, ForeignTypeOb
                 UNIQTYPE_ARRAY_ELEMENT_TYPE(type->ft_type), len));
 
         Proxy_Register_To_Dict((ProxyObject *) obj);
+        obj->p_base.p_made = 1;
 
         totally_free(obj->p_base.p_ptr); // remains kept alive by proxy object 
         
