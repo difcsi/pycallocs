@@ -215,7 +215,7 @@ int LuaForeignType_NewCell(lua_State *L, LuaForeignType *elem_ft, int init_idx)
     if (init_idx)
     {
         LuaProxy *p = (LuaProxy *)lua_touserdata(L, -1);
-        if (elem_ft->ft_storeinto(L, init_idx, ss_translate(p->p_ptr), elem_ft))
+        if (LuaProxy_StoreNew(L, init_idx, ss_translate(p->p_ptr), elem_ft))
         {
             lua_remove(L, -2); /* the half-built cell */
             return -1;

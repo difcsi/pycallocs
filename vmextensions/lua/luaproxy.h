@@ -166,6 +166,8 @@ bool LuaProxy_TypeAcceptable(LuaForeignType *have, LuaForeignType *want);
 /* After a pointer `val` (from the proxy at val_idx) has been stored into the C
  * slot `dest`, keep that proxy alive while the slot references it, covering
  * values liballocs cannot track (e.g. ffi closure trampolines). */
+void LuaProxy_HoldCopied(void *region, const struct uniqtype *t);
+int LuaProxy_StoreNew(lua_State *L, int idx, void *dest, LuaForeignType *ft);
 void LuaProxy_RetainStoredPtr(lua_State *L, int val_idx, const void **dest, const void *val);
 
 /* ---- composite_proxy.c ---- */
