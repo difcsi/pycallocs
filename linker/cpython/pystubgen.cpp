@@ -173,7 +173,8 @@ __attribute__((constructor)) static void linkpy_uq_init(void)
 }}
 )",
                        fns.size());
-    out << handle_callees_code(fns);
+    // Off, for the reason in generate() (linkgen.cpp).
+    // out << handle_callees_code(fns);
     if (!out)
         throw std::runtime_error("cannot write " + filepath);
 }
