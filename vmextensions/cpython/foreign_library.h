@@ -50,6 +50,9 @@ typedef struct {
     // that liballocs has no type with a proxy for: a byte array, never handed
     // to user code. Only read on proxies found in proxy_dict, as p_query_base.
     unsigned char p_untyped;
+    // Of a base proxy: the open buffers on its allocation, which stays pinned
+    // meanwhile. Set to 0 where p_query_base is.
+    unsigned p_exports;
 } ProxyObject;
 extern PyTypeObject Proxy_Type;
 
@@ -193,5 +196,27 @@ int Specialise_Convert(PyObject *obj, ForeignTypeObject *pointee, PyObject **out
 // type `type`) into a plain Python object (types.SimpleNamespace)
 int Specialise_FromValue(void *src, ForeignTypeObject *type, PyObject **out);
 #endif
+
+// Proxies on memory that C lends or gives away, for LinkPy (linkpy_proxies.h)
+// Text looks like a str and bytes like a bytes; a call of theirs that is not
+// implemented here is made on a real one.
+typedef struct {
+    ProxyObject p_base;
+    size_t len;
+    ProxyObject *holder; // the base proxy of the allocation, if this proxy holds it
+} DataProxyObject;
+
+extern PyTypeObject TextProxy_Type;
+extern PyTypeObject BytesProxy_Type;
+PyObject *DataProxy_New(PyTypeObject *type, void *data, size_t len);
+// -1 with an exception if there are no len bytes at data, as far as liballocs knows
+int DataProxy_Check(void *data, size_t len);
+void DataProxy_Dealloc(DataProxyObject *self);
+// name of a real object made of self, as a function that takes text proxies too
+PyObject *DataProxy_GetAttr(DataProxyObject *self, PyObject *name, PyObject *(*real)(DataProxyObject *));
+// obj, or a real str for a text proxy; a new reference
+PyObject *TextProxy_Real(PyObject *obj);
+
+PyObject *Linkpy_NewCapsule(void);
 
 #endif

@@ -96,6 +96,8 @@ PyMODINIT_FUNC PyInit_allocs(void)
     if (PyType_Ready(&FunctionProxy_Metatype) < 0) return NULL;
     if (PyType_Ready(&CompositeProxy_Metatype) < 0) return NULL;
     if (PyType_Ready(&AddressProxy_Metatype) < 0) return NULL;
+    if (PyType_Ready(&TextProxy_Type) < 0) return NULL;
+    if (PyType_Ready(&BytesProxy_Type) < 0) return NULL;
 
     if (Proxy_InitGCPolicy() < 0) return NULL;
 
@@ -114,6 +116,12 @@ PyMODINIT_FUNC PyInit_allocs(void)
     PyModule_AddObject(m, "CompositeProxyType", (PyObject *) &CompositeProxy_Metatype);
     Py_INCREF(&AddressProxy_Metatype);
     PyModule_AddObject(m, "AddressProxyType", (PyObject *) &AddressProxy_Metatype);
+
+    if (PyModule_Add(m, "_linkpy", Linkpy_NewCapsule()) < 0)
+    {
+        Py_DECREF(m);
+        return NULL;
+    }
 
     // Add basic C scalar types
 #define ADD_TYPE_WITH_NAME(typname, typ) \

@@ -163,6 +163,7 @@ static void register_base(ProxyObject *proxy)
     // Not a query-found base unless Proxy_GetOrCreateBase says so after this.
     proxy->p_query_base = 0;
     proxy->p_untyped = 0;
+    proxy->p_exports = 0;
 
     // proxy_dict must only have a 'weak' reference
     // So use a PyLong for storing it instead of storing the object
