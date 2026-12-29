@@ -1,4 +1,4 @@
-#include "foreign_library.h"
+#include "lent.h"
 
 PyObject *DataProxy_New(PyTypeObject *type, void *data, size_t len, bool readonly)
 {
@@ -33,7 +33,7 @@ int DataProxy_Check(void *data, size_t len, size_t item_size)
         struct liballocs_err *err = __liballocs_get_alloc_info(raw, NULL, &start, &size, NULL, NULL);
         const size_t offset = raw - (const char *) start;
         // A string literal has no symbol: liballocs then gives the one before it
-        size_t left = err || offset >= size ? len : (size - offset) / item_size;
+        size_t left = err || (offset >= size && Lent_IsStatic(raw)) ? len : offset >= size ? 0 : (size - offset) / item_size;
         ss_end_access(&access);
         if (len > left)
             PyErr_Format(PyExc_ValueError, "a length of %zu in a block of %zu", len, left);

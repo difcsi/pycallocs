@@ -10,7 +10,7 @@ m = ctypes.PyDLL(os.path.join(os.environ["PYCALLOCS_TEST_LIBS"], "linkpy_structs
 address = capsule(allocs._linkpy, b"allocs._linkpy")
 m.setup(ctypes.c_void_p(address))
 api = ctypes.cast(address, ctypes.POINTER(Proxies)).contents
-for name in ("lend_dict", "lend_long_dict", "lend_all", "lend_const", "lend_loose"):
+for name in ("lend_dict", "lend_long_dict", "lend_all", "lend_const", "lend_loose", "lend_const_dict"):
     getattr(m, name).restype, getattr(m, name).argtypes = obj, [obj]
 m.add_text.argtypes, m.add_number.argtypes, m.add_object.argtypes = [chars, chars], [chars, long_], [chars, obj]
 m.point_to.argtypes = [ctypes.c_size_t, chars]
@@ -47,6 +47,7 @@ d["new"] = 1; items = d.items(); m.set_number(1, 7); m.point_to(0, b"/other")
 check(seen, d["n"] == 7, ("n", 7) in items, dict(items)["n"] == 7, "'n': 7" in repr(d), d["PATH"] == "/other", "new" in d, "new" not in m.lend_dict(call))
 m.point_to(0, b"/hello")
 m.set_number(1, 5)
+check(d["n"] == 5 and m.value_flags() == 0, m.lend_const_dict(call)["n"] == 5 and m.value_flags() == 2)
 names = list(build())
 check(all(isinstance(n, str) and type(n) is not str for n in names), d[names[0]] == "/hello", names == list(expected))
 d = build()

@@ -40,6 +40,7 @@ PyObject *LentProxy_Kept(LentProxyObject *self, size_t offset);
 
 // Whether memory can stay where it is after the call: static, or held
 bool Lent_CanStay(void *data);
+bool Lent_IsStatic(void *data);
 
 extern PyTypeObject LentCall_Type;
 

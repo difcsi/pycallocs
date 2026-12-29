@@ -54,6 +54,30 @@ void *lend_text(int i, size_t from, size_t len, void *call)
     struct text t = { blocks[i] + from, len };
     return api->lend(&t, &text_shape, 0, call);
 }
+// Lengths that are no size_t, with something else in the bytes after them.
+struct int_text { const char *data; int len; int other; };
+struct byte_text { const char *data; unsigned char len, other[7]; };
+void *lend_int_text(int len, void *call)
+{
+    static const struct linkpy_shape shape = {
+        .size = sizeof(struct int_text), .kind = LINKPY_TEXT, .len = offsetof(struct int_text, len), .len_size = -4 };
+    struct int_text t = { blocks[0], len, 0x5a5a5a5a };
+    return api->lend(&t, &shape, 0, call);
+}
+void *lend_byte_text(int len, void *call)
+{
+    static const struct linkpy_shape shape = {
+        .size = sizeof(struct byte_text), .kind = LINKPY_TEXT, .len = offsetof(struct byte_text, len), .len_size = 1 };
+    struct byte_text t = { blocks[0], len, "xxxxxx" };
+    return api->lend(&t, &shape, 0, call);
+}
+int stays(PyObject *object)
+{
+    void *data;
+    size_t len;
+    return api->data_of(object, &data, &len);
+}
+
 void *lend_wrong_shape(int which, void *call)
 {
     struct text t = { "", 0 };

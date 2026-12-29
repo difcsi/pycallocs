@@ -14,9 +14,10 @@ m = ctypes.PyDLL(path)
 address = capsule(allocs._linkpy, b"allocs._linkpy")
 m.setup(ctypes.c_void_p(address))
 api = ctypes.cast(address, ctypes.POINTER(Proxies)).contents
-for name, args in dict(lend_text=[integer, size, size, obj], lend_wrong_shape=[integer, obj], lend_block=[integer, size, size, integer, obj],
+for name, args in dict(lend_text=[integer, size, size, obj], lend_int_text=[integer, obj], lend_byte_text=[integer, obj], lend_wrong_shape=[integer, obj], lend_block=[integer, size, size, integer, obj],
                        lend_null=[size, integer, obj], lend_static=[size, obj], lend_shared=[obj], lend_const=[obj], adopt_new=[size, integer, ctypes.c_ssize_t]).items():
     getattr(m, name).restype, getattr(m, name).argtypes = obj, args
+m.stays.argtypes = [obj]
 m.raw.restype = ctypes.c_ulong
 m.set_block.argtypes = [integer, ctypes.c_char_p, size]
 m.poke.argtypes = [integer, size, ctypes.c_char]
@@ -78,6 +79,10 @@ refused(lambda: m.lend_text(0, 6, 5, call))
 refused(lambda: m.lend_block(0, 0, 11, BYTES, call))
 refused(lambda: m.lend_null(3, TEXT, call))
 refused(lambda: m.lend_text(0, 0, 2**64 - 1, call))
+refused(lambda: m.lend_text(0, 10, 5, call))
+check(m.lend_int_text(6, call) == m.lend_text(0, 0, 6, call), m.lend_byte_text(6, call) == m.lend_text(0, 0, 6, call))
+refused(lambda: m.lend_int_text(-1, call))
+check(m.stays(m.lend_text(0, 0, 6, call)) == 1, m.stays(m.lend_static(3, call)) == 1, m.stays(m.lend_shared(call)) == 2, m.stays("text") == 0)
 refused(lambda: m.adopt_new(10, 0, 11))
 refused(lambda: m.lend_wrong_shape(0, call))
 refused(lambda: m.lend_wrong_shape(1, call))

@@ -18,6 +18,9 @@ enum linkpy_kind { LINKPY_MEMBERS, LINKPY_TEXT, LINKPY_BYTES, LINKPY_LIST, LINKP
  * data points to; else the memory itself, with the structs in it. */
 enum { LINKPY_POINTER = 1, LINKPY_READONLY = 2 };
 
+/* Of data_of. MOVES: C's memory that cannot stay after the call, and is copied then. */
+enum { LINKPY_NO_DATA, LINKPY_STAYS, LINKPY_MOVES };
+
 struct linkpy_shape;
 struct linkpy_slot {                    /* a member, an item, a key or a value */
     const char *name;                   /* NULL but for members */
@@ -31,15 +34,16 @@ struct linkpy_shape {                   /* static data */
     size_t size;
     enum linkpy_kind kind;
     int flags;
-    size_t data, len;                   /* offsets of the pointer and of its size_t length */
+    size_t data, len;                   /* offsets of the pointer and of its length */
+    int len_size;                       /* of that integer, negative if it is signed; 0 for a size_t */
     size_t item_size;
     const struct linkpy_slot *slots;    /* the members; or the item; or the key and the value */
     size_t slot_count;
-    PyObject *(*value)(void *address, PyObject *call);   /* LINKPY_VALUE: converted by LinkPy, which may lend parts of it,
-                                                          * and copies what an object of its own needs later */
+    PyObject *(*value)(void *address, int flags, PyObject *call);   /* LINKPY_VALUE: converted by LinkPy, which may lend parts
+                                                                     * of it, and copies what an object of its own needs later */
 };
 
-#define LINKPY_PROXIES_VERSION 1
+#define LINKPY_PROXIES_VERSION 2
 
 struct linkpy_proxies {
     int version;
@@ -50,7 +54,7 @@ struct linkpy_proxies {
     PyObject *(*lend)(void *address, const struct linkpy_shape *shape, int flags, PyObject *call);
     PyObject *(*lend_data)(void *data, size_t len, enum linkpy_kind kind, int flags, PyObject *call);   /* text or bytes */
     PyObject *(*adopt)(void *block, ptrdiff_t len);                 /* a body that C gives away; -1: the block's size */
-    int (*data_of)(PyObject *object, void **data, size_t *len);     /* 1 for a text or body proxy; 0 for any other object */
+    int (*data_of)(PyObject *object, void **data, size_t *len);     /* of a text or body proxy; NO_DATA for any other object */
 };
 
 #ifdef __cplusplus

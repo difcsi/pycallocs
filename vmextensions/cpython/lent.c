@@ -99,7 +99,7 @@ static PyObject *lent_begin(void)
     return (PyObject *) call;
 }
 
-static bool is_static(void *data)
+bool Lent_IsStatic(void *data)
 {
     Dl_info info;
     return !ss_is_handle(data) && dladdr(data, &info);
@@ -107,13 +107,13 @@ static bool is_static(void *data)
 
 bool Lent_CanStay(void *data)
 {
-    return ss_is_handle(data) || is_static(data) || SS_ALLOCATOR_HAS_LIFETIMES(ss_alloc_get_allocator(data));
+    return ss_is_handle(data) || Lent_IsStatic(data) || SS_ALLOCATOR_HAS_LIFETIMES(ss_alloc_get_allocator(data));
 }
 
 // Has memory outlive the call where it is, or else a copy, which data is then
 static int keep(void **data, size_t size, ProxyObject **holder)
 {
-    if (*holder || !*data || !size || is_static(*data)) return 0;
+    if (*holder || !*data || !size || Lent_IsStatic(*data)) return 0;
     *holder = Proxy_GetOrCreateBase(*data);
     if (*holder) return 0;
     if (PyErr_Occurred()) return -1;
@@ -328,20 +328,34 @@ static const struct uniqtype *type_at(const struct uniqtype *type, size_t offset
     return offset == 0 ? type : NULL;
 }
 
+// A negative one becomes one that is refused for its size
+static size_t read_length(const void *from, int size)
+{
+    switch (size)
+    {
+        case 1: return *(const uint8_t *) from;
+        case 2: return *(const uint16_t *) from;
+        case 4: return *(const uint32_t *) from;
+        case -1: return *(const int8_t *) from;
+        case -2: return *(const int16_t *) from;
+        case -4: return *(const int32_t *) from;
+        default: return *(const size_t *) from;
+    }
+}
+
 SS_SCRUBBED(PyObject *, lent_struct, (void *address, const struct linkpy_shape *shape, int flags, PyObject *call), (address, shape, flags, call))
 {
     const struct uniqtype *type = NULL;
     if (shape->type && !(type = shape_type(shape))) return NULL;
-    if (shape->kind == LINKPY_VALUE) return shape->value(address, call);
+    if (shape->kind == LINKPY_VALUE) return shape->value(address, flags, call);
     if (shape->kind == LINKPY_MEMBERS)
         return new_lent(&MembersProxy_Type, address, 0, shape, type, flags & LINKPY_READONLY, call);
 
     struct ss_access access;
     char *raw = ss_begin_access(&access, address);
     void *data;
-    size_t len;
     memcpy(&data, raw + shape->data, sizeof data);
-    memcpy(&len, raw + shape->len, sizeof len);
+    const size_t len = read_length(raw + shape->len, shape->len_size);
     ss_end_access(&access);
     if (shape->kind == LINKPY_TEXT || shape->kind == LINKPY_BYTES)
         return lent_data(data, len, shape->kind, shape->flags, call);
@@ -525,10 +539,11 @@ SS_SCRUBBED(PyObject *, lent_adopt, (void *block, ptrdiff_t len), (block, len))
 
 static int lent_data_of(PyObject *object, void **data, size_t *len)
 {
-    if (!Py_IS_TYPE(object, &TextProxy_Type) && !Py_IS_TYPE(object, &BytesProxy_Type)) return 0;
-    *data = ((DataProxyObject *) object)->p_base.p_ptr;
-    *len = ((DataProxyObject *) object)->len;
-    return 1;
+    if (!is_data(object)) return LINKPY_NO_DATA;
+    DataProxyObject *self = (DataProxyObject *) object;
+    *data = self->p_base.p_ptr;
+    *len = self->len;
+    return self->holder || !self->len || !*data || Lent_CanStay(*data) ? LINKPY_STAYS : LINKPY_MOVES;
 }
 
 static const struct linkpy_proxies linkpy_proxies = {

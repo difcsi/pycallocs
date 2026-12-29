@@ -18,7 +18,7 @@ struct kept_texts { const struct kept_text *items; size_t len; };
 struct kept_node { int number; struct kept_text name; struct kept_node *next; };
 
 static const struct linkpy_proxies *api;
-static PyObject *read_value(void *address, PyObject *call);
+static PyObject *read_value(void *address, int flags, PyObject *call);
 
 static const struct linkpy_shape text_shape = {
     .type = "kept_text", .size = sizeof(struct kept_text), .kind = LINKPY_TEXT,
@@ -45,7 +45,7 @@ static const struct linkpy_slot node_slots[] = {
 static const struct linkpy_shape node_shape = {
     .type = "kept_node", .size = sizeof(struct kept_node), .kind = LINKPY_MEMBERS, .slots = node_slots, .slot_count = 3 };
 
-static PyObject *read_value(void *address, PyObject *call)
+static PyObject *read_value(void *address, int flags, PyObject *call)
 {
     struct kept_value *v = address;
     switch (v->kind)

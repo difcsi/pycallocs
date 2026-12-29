@@ -31,7 +31,8 @@ struct shape_all
 
 static const struct linkpy_proxies *api;
 
-static PyObject *read_value(void *address, PyObject *call);
+static PyObject *read_value(void *address, int flags, PyObject *call);
+static int last_flags;
 
 #define TEXT(t, s, d, l) { .type = t, .size = s, .kind = LINKPY_TEXT, .data = d, .len = l }
 static const struct linkpy_shape text_shape = TEXT("shape_text", sizeof(struct shape_text),
@@ -94,8 +95,9 @@ static const struct linkpy_slot loose_slots[] = { { "id", offsetof(struct shape_
 static const struct linkpy_shape loose_shape = {
     .type = "shape_loose", .size = sizeof(struct shape_loose), .kind = LINKPY_MEMBERS, .slots = loose_slots, .slot_count = 4 };
 
-static PyObject *read_value(void *address, PyObject *call)
+static PyObject *read_value(void *address, int flags, PyObject *call)
 {
+    last_flags = flags;
     struct shape_value *v = address;
     switch (v->kind)
     {
@@ -189,6 +191,16 @@ void *lend_const(void *call)
     static const struct shape_all fixed = { .number = 3, .inner = { .a = 4 } };
     return api->lend((void *) &fixed, &all_shape, LINKPY_READONLY, call);
 }
+int value_flags(void) { return last_flags; }
+void *lend_const_dict(void *call)
+{
+    static struct linkpy_shape fixed;
+    fixed = dict_shape;
+    fixed.flags = LINKPY_READONLY;
+    struct shape_dict d = { entries, count };
+    return api->lend(&d, &fixed, 0, call);
+}
+
 static struct shape_loose *loose;
 void *lend_loose(void *call)
 {

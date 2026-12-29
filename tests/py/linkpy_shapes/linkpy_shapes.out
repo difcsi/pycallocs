@@ -1,4 +1,4 @@
-version 1
+version 2
 == text
 33 checked
 20 checked
@@ -18,6 +18,10 @@ ValueError: a length of 5 in a block of 4
 ValueError: a length of 11 in a block of 10
 ValueError: a NULL pointer with a length of 3
 ValueError: a length of -1
+ValueError: a length of 5 in a block of 0
+2 checked
+ValueError: a length of -1
+4 checked
 ValueError: a length of 11 in a block of 10
 ValueError: liballocs has no type 'struct no_such_struct'
 ValueError: liballocs has a 'struct text' of 16 bytes, not 24
