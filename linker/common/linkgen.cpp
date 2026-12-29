@@ -269,8 +269,13 @@ std::string generate(const std::vector<FunLinkEntry> &linkmap, const Options &op
     else if (opts.callee == Callee::Python)
         out << R"(extern "C" void linkpy_release(void (*fn)(void))
 {
-    if (fn != nullptr)
-        fprintf(stderr, "linkpy: ERROR: linkpy_release: not a function LinkPy returned\n");
+    if (fn == nullptr)
+        return;
+    std::optional<linkpy::py::GilGuard> gil;
+    if (Py_IsInitialized())
+        gil.emplace();
+    if (!linkpy::py::release_bytes(reinterpret_cast<void *>(fn)))
+        fprintf(stderr, "linkpy: ERROR: linkpy_release: not something LinkPy returned\n");
 }
 )";
 

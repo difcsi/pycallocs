@@ -179,10 +179,11 @@ foreach(_case no_dwarf compile_failure usage_error output_is_input no_template n
 endforeach()
 
 # refused_types: the tagged structs, unions and functions a stub header may not use.
+linkstub_build_cmd(_refused_types_cmd CALLEE python)
 add_test(NAME linkpygen_refused_types
     COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_refused_types.sh"
             $<TARGET_FILE:pystubgen> $<TARGET_FILE:linkpygen> "${LINKPY_TEMPLATE}" "${CMAKE_C_COMPILER}"
-            "${LINKPY_ROOT}/lua/template_host_lua.cpp" "${LINKPY_ROOT}/include")
+            "${LINKPY_ROOT}/lua/template_host_lua.cpp" "${LINKPY_ROOT}/include" "${_refused_types_cmd}")
 
 # prelink_missing_function: linkpygen checks the Python functions as the
 # auditor does, unless --no-check.
@@ -425,7 +426,7 @@ add_test(NAME python_tagged_messages
             "^linkpy: ERROR: mytest\\.get: no arm of its return type takes a Python str$"
             "^linkpy: ERROR: mytest\\.get_tiny: no arm of its return type takes a Python NoneType$"
             "^ValueError: boom$" "^SystemExit: 3$" "^OverflowError: "
-            "^linkpy: ERROR: linkpy_release: not a function LinkPy returned$"
+            "^linkpy: ERROR: linkpy_release: not something LinkPy returned$"
             "^AttributeError: module 'mytest' has no attribute 'gone'")
 set_tests_properties(python_tagged_messages PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tagged_return"
@@ -443,7 +444,7 @@ if(LINKPY_FFI_LIB)
     get_test_property(python_iter_return ENVIRONMENT _iter_return_env)
     add_test(NAME python_iter_messages
         COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_tagged_messages.sh" $<TARGET_FILE:python_iter_return_main>
-                "^linkpy: ERROR: linkpy_release: not a function LinkPy returned$"
+                "^linkpy: ERROR: linkpy_release: not something LinkPy returned$"
                 "^linkpy: ERROR: streams\\.open_stream: an item is None$"
                 "^linkpy: ERROR: streams\\.open_stream: no arm of its return type takes a Python str$"
                 "^linkpy: ERROR: streams\\.get_op: no arm of its return type takes a Python list$"
@@ -489,6 +490,35 @@ if(LINKPY_FFI_LIB)
                 "${CMAKE_CURRENT_SOURCE_DIR}/dlfcn/lib/header.cpp")
     # dlfcn_types: a stub library with types and no functions.
     add_linkpy_test(dlfcn_types LANG python PRELINK)
+
+    # by_reference: pointers to structs in casts and in functions that are returned
+    # lend C's memory. The program is built by the plain compiler; liballocs has its
+    # types from its debugging information. by_reference_no_allocs and _no_types: what
+    # stderr says without the extension, and without those types.
+    if(LINKPY_BYREF_TESTS)
+        add_linkpy_test(by_reference LANG python PRELINK)
+        foreach(_test python_by_reference python_by_reference_prelinked)
+            target_compile_options(${_test}_main PRIVATE -g)
+            target_link_libraries(${_test}_main PRIVATE pthread)
+            linkpy_run_with_allocs(${_test})
+        endforeach()
+        add_linkpy_alaska_twin(by_reference ALLOCS)
+        get_test_property(python_by_reference ENVIRONMENT _ref_env)
+        set(_ref_env "${_ref_env};BY_REFERENCE_FAILS=1")
+        set(_no_allocs "by reference needs the allocs module of pycallocs, run under liballocs (ModuleNotFoundError: ")
+        set(_no_types "ValueError: liballocs has no type 'struct point'$")
+        foreach(_case allocs types)
+            add_test(NAME python_by_reference_no_${_case}
+                COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_tagged_messages.sh" $<TARGET_FILE:python_by_reference_main>
+                        "^linkpy: ERROR: app\\.read_point: argument 1: ${_no_${_case}}")
+        endforeach()
+        list(FILTER _ref_env EXCLUDE REGEX "^META_BASE=")
+        set_tests_properties(python_by_reference_no_types PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/by_reference" ENVIRONMENT "${_ref_env};META_BASE=/nonexistent")
+        list(FILTER _ref_env EXCLUDE REGEX "^(PYTHONPATH|LD_PRELOAD)=")
+        set_tests_properties(python_by_reference_no_allocs PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/by_reference" ENVIRONMENT "${_ref_env}")
+    endif()
 endif()
 
 # callback: C functions passed to Python as callables, their arguments, results
@@ -516,6 +546,23 @@ add_test(NAME python_values_messages
 set_tests_properties(python_values_messages PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/values"
     ENVIRONMENT "${_values_env}")
+
+# str_len: linkpy_str, and a pointer and its linkpy_len as one value among members
+# and parameters.
+add_linkpy_test(str_len LANG python PRELINK)
+add_linkpy_alaska_twin(str_len)
+
+# lent_bytes: const data in a result is that of Python's bytes object itself.
+add_linkpy_test(lent_bytes LANG python PRELINK)
+add_linkpy_alaska_twin(lent_bytes)
+get_test_property(python_lent_bytes ENVIRONMENT _lent_env)
+add_test(NAME python_lent_bytes_messages
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_tagged_messages.sh" $<TARGET_FILE:python_lent_bytes_main>
+            "^linkpy: ERROR: linkpy_release: not something LinkPy returned$"
+            "^linkpy: ERROR: lent\\.body: no arm of its return type takes a Python int$")
+set_tests_properties(python_lent_bytes_messages PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/lent_bytes"
+    ENVIRONMENT "${_lent_env}")
 
 # object: a struct of C functions and their void *self as a Python object.
 add_linkpy_test(object LANG python PRELINK)

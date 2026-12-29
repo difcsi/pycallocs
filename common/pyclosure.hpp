@@ -8,6 +8,7 @@
 #include <unordered_map>
 #include <vector>
 #include "pycpputils.hpp"
+#include "pyproxy.hpp"
 
 namespace linkpy::py {
 
@@ -111,6 +112,11 @@ struct OwnOrigin
     Origin get() const { return {module.c_str(), function.c_str()}; }
 };
 
+// Alaska passes a function pointer it does not know addresses, from which the memory may
+// move away. One of functions that lend gets handles.
+extern "C" void alaska_add_handle_callee(void *fn) __attribute__((weak));
+extern "C" void alaska_remove_handle_callee(void *fn) __attribute__((weak));
+
 struct Closure
 {
     ffi_closure *closure = nullptr;
@@ -119,6 +125,7 @@ struct Closure
     PyObject *target = nullptr;   // the callable, or the iterator over object
     bool iterates = false;
     bool ended = false;
+    bool takes_handles = false;
     std::shared_ptr<const OwnOrigin> from;
 };
 
@@ -194,11 +201,13 @@ void closure_call(Closure &c, void *ret, void **args, std::index_sequence<I...>)
     // C may release the function while it runs.
     PyRef target(Py_NewRef(c.target));
     const std::shared_ptr<const OwnOrigin> from = c.from;
+    [[maybe_unused]] static constexpr auto kept = arguments_of<Args...>();
+    [[maybe_unused]] Lending lending;
     if constexpr (std::is_void_v<R>)
-        call_void(target.get(), *static_cast<Args *>(args[I])...);
+        call_void(target.get(), argument<kept[I], Args...>(args, lending)...);
     else
     {
-        R result = enter<R>(c, target.get(), from->get(), *static_cast<Args *>(args[I])...);
+        R result = enter<R>(c, target.get(), from->get(), argument<kept[I], Args...>(args, lending)...);
         // libffi wants a small integer widened to a register.
         if constexpr ((std::is_integral_v<R> || std::is_enum_v<R>) && sizeof(R) < sizeof(ffi_arg))
             *static_cast<ffi_arg *>(ret) = static_cast<ffi_arg>(result);
@@ -211,13 +220,16 @@ template <typename R, typename... Args>
 void closure_entry(ffi_cif *, void *ret, void **args, void *user) noexcept
 {
     GilGuard gil;
-    closure_call<R, Args...>(*static_cast<Closure *>(user), ret, args, std::index_sequence_for<Args...>());
+    closure_call<R, Args...>(*static_cast<Closure *>(user), ret, args,
+                             std::make_index_sequence<arguments_of<Args...>().size()>());
 }
 
 inline void destroy(Closure *c)
 {
     Py_XDECREF(c->target);
     Py_XDECREF(c->object);
+    if (c->takes_handles)
+        alaska_remove_handle_callee(c->code);
     if (c->closure != nullptr)
         ffi_closure_free(c->closure);
     delete c;
@@ -255,6 +267,12 @@ struct ClosureMaker<R (*)(Args...)>
             PyErr_SetString(PyExc_MemoryError, "libffi cannot make a closure");
             return nullptr;
         }
+        if constexpr ((is_struct_pointer<Args> || ...) || (std::is_same_v<Args, data_len> || ...))
+            if (alaska_add_handle_callee != nullptr)
+            {
+                alaska_add_handle_callee(c->code);
+                c->takes_handles = true;
+            }
         closures().emplace(c->code, c);
         return c->code;
     }
@@ -269,6 +287,8 @@ F make_closure(PyObject *value, Origin from)
 // linkpy_release; false for an address C did not get to release.
 inline bool release(void *address)
 {
+    if (release_bytes(address))
+        return true;
     const auto it = closures().find(address);
     if (it == closures().end())
         return handles != nullptr && handles->release(address);
@@ -293,5 +313,5 @@ extern "C" void linkpy_release(void (*fn)(void))
     if (Py_IsInitialized())
         gil.emplace();
     if (!release(reinterpret_cast<void *>(fn)))
-        std::fprintf(stderr, "linkpy: ERROR: linkpy_release: not a function LinkPy returned\n");
+        std::fprintf(stderr, "linkpy: ERROR: linkpy_release: not something LinkPy returned\n");
 }

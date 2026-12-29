@@ -441,8 +441,9 @@ function(add_linkpy_byref_test name)
     set(main_exe "${work_dir}/${test_name}_main")
     add_custom_command(
         OUTPUT "${main_exe}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${work_dir}/meta"
         COMMAND ${CMAKE_COMMAND} -E env "LIBALLOCS=${LINKPY_LIBALLOCS_DIR}"
-                "LIBALLOCS_OCAML_PREFIX=${LINKPY_OCAML_PREFIX}"
+                "LIBALLOCS_OCAML_PREFIX=${LINKPY_OCAML_PREFIX}" "META_BASE=${work_dir}/meta"
                 "${LINKPY_ALLOCSCC}" -std=gnu11 -g
                 "-I${include_dir}" "${test_dir}/src/main.c"
                 -o "${main_exe}" "-L${work_dir}" -linit "-Wl,-rpath,${work_dir}"
@@ -456,7 +457,7 @@ function(add_linkpy_byref_test name)
     add_test(NAME ${test_name} COMMAND "${main_exe}")
     set_tests_properties(${test_name} PROPERTIES
         WORKING_DIRECTORY "${work_dir}"
-        ENVIRONMENT "LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache;LD_AUDIT=$<TARGET_FILE:${audit_lib}>;TEMPLATE_PATH=${template};LINKSTUB_BUILD_CMD=${linkstub_cmd};INIT_DWARF_PATH=${work_dir}/libinit.so;LD_PRELOAD=${LINKPY_LIBALLOCS_PRELOAD}:${LINKPY_BASETYPES_PROVIDER};${vm_env};LD_LIBRARY_PATH=${LINKPY_LIBALLOCS_DIR}/lib;GLIBC_TUNABLES=glibc.rtld.optional_static_tls=524288")
+        ENVIRONMENT "LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache;LD_AUDIT=$<TARGET_FILE:${audit_lib}>;TEMPLATE_PATH=${template};LINKSTUB_BUILD_CMD=${linkstub_cmd};INIT_DWARF_PATH=${work_dir}/libinit.so;META_BASE=${work_dir}/meta;LD_PRELOAD=${LINKPY_LIBALLOCS_PRELOAD}:${LINKPY_BASETYPES_PROVIDER};${vm_env};LD_LIBRARY_PATH=${LINKPY_LIBALLOCS_DIR}/lib;GLIBC_TUNABLES=glibc.rtld.optional_static_tls=524288")
 
     if(NOT (ARG_UNIQTYPE AND LINKPY_UNIQTYPE))
         return()
@@ -483,6 +484,86 @@ function(add_linkpy_byref_test name)
     set_tests_properties(${uq_name} PROPERTIES
         WORKING_DIRECTORY "${uq_dir}"
         ENVIRONMENT "LINKPY_CACHE_DIR=${CMAKE_BINARY_DIR}/linkpy-cache-uq;${LINKPY_UQ_ENV};${vm_env};META_BASE=${uq_dir}/meta")
+endfunction()
+
+# ---------------------------------------------------------------------------
+# linkpy_run_with_allocs(<test>)
+#
+# Runs a test of add_linkpy_test under liballocs, with the allocs extension on
+# Python's path and the types of <test>_main, which has debugging information, under
+# the META_BASE it runs with.
+# ---------------------------------------------------------------------------
+function(linkpy_run_with_allocs test)
+    set(meta "${CMAKE_CURRENT_BINARY_DIR}/${test}_meta")
+    add_custom_command(TARGET ${test}_main POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E rm -rf "${meta}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${meta}"
+        COMMAND make -s -f "${LINKPY_LIBALLOCS_DIR}/tools/Makefile.meta" "META_BASE=${meta}"
+                "${meta}$<TARGET_FILE:${test}_main>-meta.so" > "${meta}/log" 2>&1
+        COMMENT "linkpy ${test}: liballocs' types"
+        VERBATIM)
+    get_test_property(${test} ENVIRONMENT env)
+    set_tests_properties(${test} PROPERTIES ENVIRONMENT
+        "${env};META_BASE=${meta};PYTHONPATH=${LINKPY_ALLOCS_PYTHONPATH};LD_PRELOAD=${LINKPY_LIBALLOCS_PRELOAD}:${LINKPY_BASETYPES_PROVIDER};LD_LIBRARY_PATH=${LINKPY_LIBALLOCS_DIR}/lib;GLIBC_TUNABLES=glibc.rtld.optional_static_tls=524288")
+endfunction()
+
+# ---------------------------------------------------------------------------
+# add_linkpy_alaska_twin(<name> [ALLOCS])
+#
+# python_<name>_alaska: the program of add_linkpy_test's python_<name>, compiled by
+# Alaska with WITH_ALASKA defined, so that all pointers to its heap are handles. With
+# ALLOCS it runs as linkpy_run_with_allocs has it, with an extension that was built for
+# Alaska. Needs LINKPY_ALASKA_TESTS and the paths below.
+# ---------------------------------------------------------------------------
+option(LINKPY_ALASKA_TESTS "Register linkpy tests of C that Alaska compiled" OFF)
+set(LINKPY_ALASKA_DIR "${PYCALLOCS_ROOT}/contrib/alaska" CACHE PATH "a built Alaska, with its LLVM")
+set(LINKPY_ALASKA_CONFIG alaska-refcount-gc-anchorage CACHE STRING "which of its runtimes")
+set(LINKPY_ALASKA_ALLOCS_PYTHONPATH "${PYCALLOCS_ROOT}"
+    CACHE PATH "directory containing an `allocs` extension that was built for Alaska")
+
+function(add_linkpy_alaska_twin name)
+    cmake_parse_arguments(ARG "ALLOCS" "" "" ${ARGN})
+    if(NOT LINKPY_ALASKA_TESTS)
+        return()
+    endif()
+    set(test python_${name}_alaska)
+    set(dir "${CMAKE_CURRENT_SOURCE_DIR}/${name}")
+    set(work "${CMAKE_CURRENT_BINARY_DIR}/${name}")
+    set(alaska "${LINKPY_ALASKA_DIR}/opt/${LINKPY_ALASKA_CONFIG}")
+    set(llvm "${LINKPY_ALASKA_DIR}/opt/llvm")
+    set(main "${work}/${test}_main")
+    set(meta "${work}/alaska_meta")
+    set(types "")
+    if(ARG_ALLOCS)
+        set(types COMMAND make -s -f "${LINKPY_LIBALLOCS_DIR}/tools/Makefile.meta" "META_BASE=${meta}"
+                "${meta}${main}-meta.so" > "${work}/alaska_meta.log" 2>&1)
+    endif()
+    file(GLOB headers CONFIGURE_DEPENDS "${dir}/include/*.h")
+    add_custom_command(OUTPUT "${main}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${meta}"
+        COMMAND ${CMAKE_COMMAND} -E env "PATH=${llvm}/bin:${LINKPY_ALASKA_DIR}/opt/gllvm/bin:$ENV{PATH}"
+                "LD_LIBRARY_PATH=${alaska}/lib:${llvm}/lib"
+                "${alaska}/bin/alaska" -DWITH_ALASKA -std=gnu11 -O2 -g "-I${dir}/include" "-I${LINKPY_ROOT}/include"
+                "${dir}/src/main.c" -o "${main}" "-L${work}" -linit "-Wl,-rpath,${work}" -lpthread
+                > "${work}/alaska.log" 2>&1
+        ${types}
+        DEPENDS "${dir}/src/main.c" ${headers} "${LINKPY_ROOT}/include/linkpy.h" "${LINKPY_TESTS_DIR}/cpython/memory.h"
+                python_${name}_init "${alaska}/bin/alaska" "${alaska}/lib/libalaska.so"
+        # The driver leaves its intermediates, named for main.c, in the working directory.
+        WORKING_DIRECTORY "${work}"
+        COMMENT "linkpy ${test}: building main with alaska"
+        VERBATIM)
+    add_custom_target(${test}_main ALL DEPENDS "${main}")
+    get_test_property(python_${name} ENVIRONMENT env)
+    set(libs "${alaska}/lib")
+    if(ARG_ALLOCS)
+        list(FILTER env EXCLUDE REGEX "^(PYTHONPATH|META_BASE|LD_LIBRARY_PATH)=")
+        list(APPEND env "PYTHONPATH=${LINKPY_ALASKA_ALLOCS_PYTHONPATH}" "META_BASE=${meta}")
+        string(APPEND libs ":${LINKPY_LIBALLOCS_DIR}/lib")
+    endif()
+    add_test(NAME ${test} COMMAND "${main}")
+    set_tests_properties(${test} PROPERTIES WORKING_DIRECTORY "${work}"
+        ENVIRONMENT "${env};LD_LIBRARY_PATH=${libs}" TIMEOUT 300)
 endfunction()
 
 # ---------------------------------------------------------------------------

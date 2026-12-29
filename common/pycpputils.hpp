@@ -64,14 +64,6 @@ PyObject *field_name()
     return name;
 }
 
-// The address of a string C passed: a program alaska compiled may pass a handle.
-extern "C" void *alaska_translate(void *ptr) __attribute__((weak));
-inline const char *c_address(const char *s)
-{
-    if (reinterpret_cast<std::intptr_t>(s) >= 0 || !alaska_translate) return s;
-    return static_cast<const char *>(alaska_translate(const_cast<char *>(s)));
-}
-
 // Wrap a raw C pointer in a pycallocs proxy via allocs.proxy_from_address.
 // Returns a NEW reference, or NULL with a Python exception set.
 PyObject *proxy_from_c_ptr(const void *ptr);
@@ -97,10 +89,13 @@ void PyObject_into_array(PyObject *obj, T &dest, const char *field)
                   "only char arrays cross as bytes");
     const char *buf;
     Py_ssize_t n;
-    if (PyBytes_Check(obj))
+    PyRef encoded;
+    if (Bytes bytes; has_bytes(obj, false, bytes, encoded))
     {
-        buf = PyBytes_AS_STRING(obj);
-        n = PyBytes_GET_SIZE(obj);
+        if (PyErr_Occurred())
+            throw std::runtime_error(std::string("field '") + field + "': " + take_exception(false));
+        buf = bytes.data;
+        n = static_cast<Py_ssize_t>(bytes.len);
     }
     else if (PyByteArray_Check(obj))
     {
@@ -116,7 +111,8 @@ void PyObject_into_array(PyObject *obj, T &dest, const char *field)
         throw std::runtime_error(std::string("field '") + field + "': " + std::to_string(n)
                                  + " bytes do not fit a char[" + std::to_string(std::extent_v<T>) + "]");
     }
-    std::memcpy(dest, buf, static_cast<size_t>(n));
+    if (n != 0)
+        copy_from_c(dest, buf, static_cast<size_t>(n));
     std::memset(reinterpret_cast<char *>(dest) + n, 0, static_cast<size_t>(std::extent_v<T>) - static_cast<size_t>(n));
 }
 
@@ -315,7 +311,7 @@ PyObject *T_to_PyObject(const T &value)
         // A char* FIELD of a by-value struct: the same string mapping a top-level
         // char* argument gets (arg_to_PyObject), NULL included.
         if (value == nullptr) Py_RETURN_NONE;
-        PyObject *str = PyUnicode_FromString(c_address(value));
+        PyObject *str = PyUnicode_FromString(InPlace(value).get());
         if (str == nullptr)
         {
             PyErr_Print();
@@ -336,6 +332,8 @@ PyObject *T_to_PyObject(const T &value)
     }
     else if constexpr (std::is_same_v<T, ::linkpy_object *>)
         return object_from_c(value);
+    else if constexpr (std::is_same_v<T, unsigned char *>)
+        return adopt(value);
     else if constexpr (is_tuple<T>())
         return tuple_to_python(value);
     else if constexpr (is_bound<T>())
@@ -393,13 +391,24 @@ PyObject *T_to_PyObject(const T &value)
         template for (constexpr auto member : std::define_static_array(
                           std::meta::nonstatic_data_members_of(^^T, ctx)))
         {
-            constexpr const char *field =
-                std::define_static_string(std::meta::identifier_of(member));
-            PyRef attr(part_to_python(value.[:member:], field));
-            if (PyObject_SetAttr(obj.get(), field_name<member>(), attr.get()) < 0)
+            if constexpr (is_len(member))
+                continue;
+            else
             {
-                PyErr_Print();
-                throw std::runtime_error(std::string("T_to_PyObject: cannot set attribute '") + field + "'");
+                constexpr auto len = len_of<T>(member);
+                constexpr const char *field =
+                    std::define_static_string(std::meta::identifier_of(member));
+                PyRef attr([&] {
+                    if constexpr (len != std::meta::info{})
+                        return part_to_python(Counted{value.[:member:], static_cast<std::size_t>(value.[:len:])}, field);
+                    else
+                        return part_to_python(value.[:member:], field);
+                }());
+                if (PyObject_SetAttr(obj.get(), field_name<member>(), attr.get()) < 0)
+                {
+                    PyErr_Print();
+                    throw std::runtime_error(std::string("T_to_PyObject: cannot set attribute '") + field + "'");
+                }
             }
         }
         return Py_NewRef(obj.get());
@@ -424,7 +433,7 @@ PyObject *arg_to_PyObject(const T &value)
     if constexpr (std::is_same_v<T, const char *> || std::is_same_v<T, char *>)
     {
         if (value == nullptr) Py_RETURN_NONE;
-        PyObject *str = PyUnicode_FromString(c_address(value));
+        PyObject *str = PyUnicode_FromString(InPlace(value).get());
         if (str == nullptr)
         {
             PyErr_Print();
@@ -491,6 +500,10 @@ static void pack_argv(PyObject **out, const Args &... args)
     ((out[idx] = pack_arg(idx, args), ++idx), ...);
 }
 
+// An argument's part of the end of a call: pyproxy.hpp has one for what is lent.
+template <typename T>
+void returned(const T &) noexcept {}
+
 // Keeps the Python state of a thread of C's from its first call until it ends,
 // and so its threading.local data, which would go with every call otherwise.
 struct ThreadState
@@ -529,9 +542,14 @@ struct GilGuard
 template <typename... Args>
 PyObject *call(PyObject *function, const Args &... args)
 {
-    ArgArray<sizeof...(Args)> argv;
-    pack_argv(argv.args(), args...);
-    return PyObject_Vectorcall(function, argv.args(), sizeof...(Args) | PY_VECTORCALL_ARGUMENTS_OFFSET, nullptr);
+    PyObject *result;
+    {
+        ArgArray<sizeof...(Args)> argv;
+        pack_argv(argv.args(), args...);
+        result = PyObject_Vectorcall(function, argv.args(), sizeof...(Args) | PY_VECTORCALL_ARGUMENTS_OFFSET, nullptr);
+    }
+    (returned(args), ...);
+    return result;
 }
 
 template <typename... Args>

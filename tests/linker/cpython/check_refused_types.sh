@@ -1,6 +1,6 @@
 #!/bin/sh
 # $1 = pystubgen, $2 = linkpygen, $3 = the Python template, $4 = the C compiler,
-# $5 = a Lua host template, $6 = linkpy.h's directory. Which tagged structs,
+# $5 = a Lua host template, $6 = linkpy.h's directory, $7 = the linkstub's build command. Which tagged structs,
 # unions and functions a stub header may use: the refused ones exit 1 with a
 # reason, before anything is compiled.
 set -e
@@ -10,6 +10,7 @@ template=$3
 cc=$4
 host_template=$5
 include=$6
+build=$7
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -50,6 +51,10 @@ accepted() { # case, header, extra arguments
 tagged() { # enumerators, arms
     printf 'struct s { enum { %s } kind; union { %s } u; };' "$1" "$2"
 }
+compiled() { # case, header: accepted, and its linkstub compiles
+    accepted "$@" --keep-source "$tmp/stub.cpp"
+    (cd "$tmp/out" && cp ../stub.cpp linkstub.cpp && sh -c "$build") || { echo "$1: does not compile"; exit 1; }
+}
 f='extern struct s f(int a);'
 only='a union can only be in a tagged struct that is returned'
 
@@ -61,6 +66,8 @@ refused bad_arm "$(tagged 'E, A' 'int *p;') $f" \
     "return type 'struct s': arm 'p' of type 'int \*' takes no Python value"
 refused same_kind "$(tagged 'E, A, B' 'int i; long l;') $f" \
     "return type 'struct s': arms 'i' and 'l' both take a Python int"
+refused const_and_copy "$(tagged 'E, A, B' 'struct { const unsigned char *data; unsigned long len; } own; struct { unsigned char *data; unsigned long len; } copy;') $f" \
+    "return type 'struct s': arms 'own' and 'copy' both take a Python bytes"
 refused no_end "$(tagged 'E, A' 'int (*next)(void);') $f" \
     "return type 'struct s': arm 'next' takes no parameters, so it must return a tagged struct with a no-value tag"
 refused fn_parameter "struct v { union { int i; float f; } u; }; $(tagged 'E, A' 'int (*g)(struct v x);') $f" \
@@ -263,6 +270,21 @@ has 'struct wsgi_input { struct wsgi_data (*read)(void *, const long int *); str
 has 'struct environ_item { struct wsgi_str key; struct { enum : unsigned int { e0 = 0, e1 = 1, e2 = 2 } kind; union { struct wsgi_str str; struct wsgi_input input; } u; } value; };'
 has 'struct wsgi_environ { const struct environ_item *items; linkpy::py::dict_len len; };'
 
+lengths='#include "linkpy.h"
+'
+alone="a linkpy_len has to follow a pointer to its data"
+refused len_alone "${lengths}extern int f(linkpy_len n);" "parameter 'n': $alone"
+refused len_after_number "${lengths}struct o { int n; linkpy_len len; }; extern int f(struct o p);" "parameter 'p': $alone (member 'len')"
+refused len_twice "${lengths}struct o { const unsigned char *p; linkpy_len len; linkpy_len more; }; extern int f(struct o p);" "parameter 'p': $alone (member 'more')"
+refused len_of_pointer "${lengths}struct o { int n; int *p; linkpy_len len; }; extern int f(struct o p);" "parameter 'p': $alone (member 'len')"
+refused len_in_function "${lengths}struct cb { int (*fn)(void *s, linkpy_len n); void *self; }; extern int f(struct cb c);" \
+    "parameter 'c': argument 1 of its function, 'linkpy_len': $alone"
+refused len_not_const "${lengths}struct cb { int (*fn)(void *s, unsigned char *p, linkpy_len n); void *self; }; extern int f(struct cb c);" \
+    "parameter 'c': argument 1 of its function, 'unsigned char \*': takes no Python value"
+refused len_result "${lengths}extern linkpy_len f(int a);" "return type 'linkpy_len': the types of linkpy.h cannot be returned to C"
+refused len_parameter "${lengths}extern int f(const unsigned char *p, linkpy_len n);" \
+    "parameter 'p': a pointer with a linkpy_len cannot be passed to Python; pass a struct of them"
+
 casts='#include "linkpy_dlfcn.h"
 '
 of=h
@@ -304,4 +326,100 @@ has 'struct reply { enum : unsigned int { e0 = 0, e1 = 1 } kind; union { int sta
 has '{"handler", linkpy::py::cast_to<struct reply (*)(struct request)>},'
 has '{"put", linkpy::py::cast_to<void (*)(int, const char *)>},'
 case $source in *linkpy_module_open*|*not_a_cast*|*nor_this*) echo "more than the types in the source"; exit 1 ;; esac
+
+# By reference: pointers to structs in casts and in functions that are returned.
+environ='struct cb { int (*fn)(void *self, int n); void *self; };
+struct item { linkpy_str key; struct { enum { E, S, C } kind; union { linkpy_str s; struct cb *c; } u; } value; };
+struct environ { const struct item *items; linkpy_dict_len len; };
+'
+accepted ref_dict "${casts}${environ}typedef int h(const struct environ *e, struct cb *c);" --keep-source "$tmp/stub.cpp"
+source=$(tr -s ' \n' '  ' < "$tmp/stub.cpp" | sed 's/\* /*/g')
+has '{"h", linkpy::py::cast_to<int (*)(const struct environ *, struct cb *)>},'
+has 'struct item { struct linkpy_str key; struct { enum : unsigned int { e0 = 0, e1 = 1, e2 = 2 } kind; union { struct linkpy_str s; struct cb *c; } u; } value; };'
+has 'struct cb { int (*fn)(void *, int); void *self; };'
+accepted ref_members "${casts}struct in { double d; }; struct node { int n; char name[8]; const char *s; struct in in; const struct in *far; struct node *next;
+    const unsigned char *body; linkpy_len len; struct in *ins; linkpy_len count; };
+typedef int h(struct node *n);" --keep-source "$tmp/stub.cpp"
+source=$(tr -s ' \n' '  ' < "$tmp/stub.cpp" | sed 's/\* /*/g')
+has 'struct node { int n; char name[8]; const char *s; struct in in; const struct in *far; struct node *next; const unsigned char *body; linkpy::py::data_len len; struct in *ins; linkpy::py::data_len count; };'
+accepted ref_pairs "${casts}struct in { double d; }; typedef int h(const unsigned char *body, linkpy_len len, struct in *ins, linkpy_len count);" --keep-source "$tmp/stub.cpp"
+source=$(tr -s ' \n' '  ' < "$tmp/stub.cpp" | sed 's/\* /*/g')
+has '{"h", linkpy::py::cast_to<int (*)(const unsigned char *, linkpy::py::data_len, struct in *, linkpy::py::data_len)>},'
+has 'struct in { double d; };'
+refused ref_undefined "${casts}struct in; typedef int h(int n, const struct in *i);" "parameter 2: 'struct in' cannot be passed to Python"
+refused ref_void_member "${casts}struct in { int n; void *p; }; typedef int h(const struct in *i);" "parameter 1: 'void \*' cannot be passed to Python (member 'p')"
+refused ref_undefined_member "${casts}struct un; struct in { int n; struct un *p; }; typedef int h(const struct in *i);" "parameter 1: 'struct un' cannot be passed to Python (member 'p')"
+refused ref_unnamed_member "${casts}struct in { int n; struct { int m; } p; }; typedef int h(const struct in *i);" "parameter 1: is an unnamed struct; give it a name (member 'p')"
+refused ref_unnamed "${casts}typedef struct { int n; } in; typedef int h(const in *i);" "parameter 1: is an unnamed struct; give it a name"
+refused ref_len_alone "${casts}typedef int h(int n, linkpy_len len);" "parameter 1: $alone"
+refused ref_len_first "${casts}typedef int h(linkpy_len len);" "parameter 1: $alone"
+refused ref_in_value "${casts}struct in { int n; }; struct o { int n; struct in *p; }; typedef int h(struct o p);" "parameter 1: 'struct in \*' cannot be passed to Python (member 'p')"
+refused ref_in_both "${casts}struct in { int n; }; struct o { int n; struct in *p; }; struct both { int n; struct o o; struct in *i; };
+typedef int h(const struct both *b, struct o p);" "parameter 2: 'struct in \*' cannot be passed to Python (member 'p')"
+refused ref_result "${casts}struct in { int n; }; struct o { struct in *(*fn)(void *s); void *self; }; typedef int h(const struct o *p);" \
+    "parameter 1: its function returns 'struct in \*': 'struct in \*' cannot be passed to Python"
+refused ref_host "${casts}${environ}typedef int h(const struct environ *e);" "linkpy_cast is only supported from C to Python" \
+    --host lua --host-template "$host_template"
+arms="struct in { int n; }; struct s { enum { E, A } kind; union { int (*g)(struct in *i, const unsigned char *body, linkpy_len len); } u; }; $f"
+accepted ref_arm "${lengths}$arms" --keep-source "$tmp/stub.cpp"
+source=$(tr -s ' \n' '  ' < "$tmp/stub.cpp" | sed 's/\* /*/g')
+has 'union { int (*g)(struct in *, const unsigned char *, linkpy::py::data_len); } u;'
+has 'struct in { int n; };'
+accepted ref_arm_address "struct in { void *p; }; struct s { enum { E, A } kind; union { int (*g)(struct in *i); } u; }; $f" --keep-source "$tmp/stub.cpp"
+source=$(tr -s ' \n' '  ' < "$tmp/stub.cpp" | sed 's/\* /*/g')
+has 'union { int (*g)(void *); } u;'
+
+# What C gives away: a block of bytes without a length has the block's.
+of='m\.f'
+accepted body_result "struct lines { unsigned char **items; long len; }; struct line { enum { E, L, N } kind; union { unsigned char *line; } u; };
+struct in { unsigned char *(*read)(void *s, const long *n); struct lines (*lines)(void *s); struct line (*next)(void *s); void *self; };
+extern int f(int a, struct in i);" --keep-source "$tmp/stub.cpp"
+source=$(tr -s ' \n' '  ' < "$tmp/stub.cpp" | sed 's/\* /*/g')
+has 'struct lines { unsigned char **items; long int len; };'
+has 'struct in { unsigned char *(*read)(void *, const long int *); struct lines (*lines)(void *); struct line (*next)(void *); void *self; };'
+refused body_const "$(bound 'const unsigned char *(*fn)(void *s)')" \
+    "parameter 'c': its function returns 'const unsigned char \*': 'const unsigned char \*' cannot be passed to Python"
+refused body_const_items "struct lines { unsigned char *const *items; long len; }; $(bound 'struct lines (*fn)(void *s)')" \
+    "parameter 'c': its function returns 'struct lines': .* cannot be passed to Python (member 'items')"
+refused body_argument "${lengths}struct o { unsigned char *p; int n; int m; linkpy_object x; }; extern int f(int a, struct o c);" \
+    "parameter 'c': 'unsigned char \*' cannot be passed to Python (member 'p')"
+of=h
+refused body_lent "${casts}struct o { unsigned char *p; int n; int m; }; typedef int h(const struct o *c);" \
+    "parameter 1: 'unsigned char \*' cannot be passed to Python (member 'p')"
+
+of=h
+unnamed="parameter 1: is an unnamed struct; give it a name"
+for body in "const unsigned char *data; size_t len;" "const struct in *items; size_t len;" "const struct item *items; linkpy_dict_len len;" \
+    "int (*fn)(void *s); void *self;" "int _0; int _1;" "int x;"; do
+    refused ref_unnamed_kind "${casts}struct in { int n; }; struct item { int key; int value; }; typedef struct { $body } body_t; typedef int h(const body_t *b);" "$unnamed"
+done
+refused ref_unnamed_dict "${casts}struct item { int key; int value; }; struct o { int n; struct { const struct item *items; linkpy_dict_len len; } d; }; typedef int h(const struct o *b);" \
+    "$unnamed (member 'd')"
+refused ref_nameless "${casts}struct o { int n; struct { int m; int k; }; }; typedef int h(const struct o *b);" "parameter 1: has a member without a name"
+refused ref_volatile "${casts}struct in { int n; }; typedef int h(volatile struct in *b);" "parameter 1: 'volatile struct in \*' cannot be passed to Python"
+refused ref_keyword "${casts}struct in { int class; }; typedef int h(struct in *b);" "parameter 1: 'class' is a keyword of C++"
+refused ref_empty "${casts}struct in { int n; char z[0]; }; typedef int h(struct in *b);" "parameter 1: 'z' has no size"
+refused ref_empty_struct "${casts}struct e { }; struct in { int n; struct e z; }; typedef int h(struct in *b);" "parameter 1: 'z' has no size"
+refused ref_system "${casts}#include <time.h>
+typedef int h(const struct timespec *t);" "parameter 1: 'struct timespec' is defined by a system header"
+refused ref_char_len "${casts}typedef int h(const char *p, linkpy_len n);" "parameter 1: a char \* with a linkpy_len has to be a linkpy_latin1 \* or unsigned char \*"
+arm='struct s { enum { E, A } kind; union { int (*g)'
+of='m\.f'
+compiled arm_addresses "#include <time.h>
+typedef struct { const unsigned char *data; size_t len; } body_t; struct k { int class; }; struct in { int n; };
+$arm(const body_t *b, struct timespec *t, struct k *k, volatile struct in *v); } u; }; $f"
+source=$(tr -s ' \n' '  ' < "$tmp/stub.cpp" | sed 's/\* /*/g')
+has 'union { int (*g)(void *, void *, void *, void *); } u;'
+compiled every_kind "${casts}struct in { int n; const struct in *next; }; struct plain { int n; }; struct plains { struct plain *items; short len; };
+struct text { linkpy_latin1 *data; int len; }; struct bytes { unsigned char *data; unsigned char len; }; struct ins { struct in *items; short len; };
+struct item { struct text key; int value; }; struct items { struct item *items; linkpy_dict_len len; };
+struct cb { struct plain (*fn)(void *s, struct plains i, const char *t, linkpy_object o); void *self; };
+struct obj { unsigned char *(*a)(void *s); struct plains (*b)(void *s, const long *n); void *self; };
+struct tup { struct in *_0; int _1; }; struct tag { enum { E, T, U, V, N } kind; union { struct tup t; struct in in; struct ins *i; } u; };
+typedef struct { enum { E2, T2 } kind; union { struct in in; } u; } any;
+struct all { struct text t; struct bytes b; struct ins i; struct items d; struct cb c; struct obj o; struct tup p; struct tag g; any a;
+    const struct text *tp; struct bytes *bp; struct ins *ip; const struct items *dp; struct cb *cp; struct obj *op; struct tup *pp; struct tag *gp; const any *ap;
+    struct { const linkpy_latin1 *data; size_t len; } inside; struct { int _0; int _1; } pair; char name[4]; const char *s; };
+typedef void h(const struct all *a, struct text *t, const struct bytes *b, struct ins *i, struct items *d, struct cb *c, struct obj *o, struct tup *p, struct tag *g, const any *y,
+    struct plains v, struct tup *n, linkpy_len m);"
 echo "refused_types: ok"

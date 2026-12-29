@@ -27,10 +27,10 @@ int main(void)
 
     GET(v, get(0));
     CHECK(v.kind == V_BYTES && v.u.bytes.len == 3 && memcmp(v.u.bytes.data, "a\0b", 3) == 0);
-    free((void *) v.u.bytes.data);
+    free(v.u.bytes.data);
     GET(v, get(1));
     CHECK(v.kind == V_BYTES && v.u.bytes.len == 0 && v.u.bytes.data != NULL);
-    free((void *) v.u.bytes.data);
+    free(v.u.bytes.data);
     GET(v, get(2));
     CHECK(only_int_set(&v));
     GET(v, get(3));
@@ -69,6 +69,10 @@ int main(void)
     CHECK(n.kind == new && n.u.f > 1e38f);
     GET(n, get_narrow(4));
     CHECK(n.kind == 0);
+
+    struct own o = get_own();
+    CHECK(o.kind == O_BYTES && o.u.bytes.len == 9 && (unsigned long) o.u.bytes.data == own_address());
+    linkpy_release(o.u.bytes.data);
 
     /* There, though nothing here returns a function pointer. */
     linkpy_release(NULL);

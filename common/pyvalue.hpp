@@ -5,9 +5,11 @@
 #include <Python.h>
 #include <charconv>
 #include <cstdlib>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include "pytagged.hpp"
 
 namespace linkpy::py {
@@ -15,12 +17,30 @@ namespace linkpy::py {
 template <typename T>
 PyObject *T_to_PyObject(const T &value);
 
-// linkpy.h's typedefs, as types C++ tells from char and size_t.
-enum class latin1 : char {};
-enum class dict_len : std::size_t {};
+// A pointer among members or parameters and the linkpy_len after it, as the struct they
+// would be.
+template <typename Data>
+struct Counted
+{
+    Data data;
+    std::size_t len;
+};
 
+// The linkpy_len after `member` in T, or a null reflection.
 template <typename T>
-constexpr bool is_length = std::is_integral_v<T> && !std::is_same_v<T, bool>;
+consteval std::meta::info len_of(std::meta::info member)
+{
+    const auto members = std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::current());
+    for (std::size_t i = 0; i + 1 < members.size(); ++i)
+        if (members[i] == member && std::meta::type_of(members[i + 1]) == ^^data_len)
+            return members[i + 1];
+    return {};
+}
+
+consteval bool is_len(std::meta::info member)
+{
+    return std::meta::type_of(member) == ^^data_len;
+}
 
 // The name of a struct, for Python.
 template <typename T>
@@ -28,6 +48,20 @@ consteval const char *struct_name()
 {
     return std::define_static_string(std::meta::has_identifier(^^T) ? std::string(std::meta::identifier_of(^^T)) : "unnamed");
 }
+
+// While the result of a C function is converted, which gives its memory away.
+struct Taking
+{
+    static inline thread_local bool active = false;
+    const bool outer = std::exchange(active, true);
+    Taking() = default;
+    ~Taking() { active = outer; }
+    Taking(const Taking &) = delete;
+    Taking &operator=(const Taking &) = delete;
+};
+
+// A block of bytes that C gives away, as a body that is Python's (pyproxy.hpp).
+PyObject *adopt(unsigned char *block);
 
 // The types of the two members of a struct of two, else void.
 template <typename T, std::size_t I>
@@ -57,25 +91,26 @@ consteval bool is_bytes()
 }
 
 template <typename T>
-consteval bool points_to_structs()
+consteval bool points_to_items()
 {
     using Data = [:member_type<T, 0>():];
     using Item = std::remove_cv_t<std::remove_pointer_t<Data>>;
-    return std::is_pointer_v<Data> && std::is_class_v<Item> && !std::is_same_v<Item, ::linkpy_object>;
+    return std::is_pointer_v<Data> && !std::is_same_v<Item, ::linkpy_object>
+        && (std::is_class_v<Item> || std::is_same_v<Data, unsigned char **>);
 }
 
 template <typename T>
 consteval bool is_list()
 {
     using Length = [:member_type<T, 1>():];
-    return points_to_structs<T>() && is_length<Length>;
+    return points_to_items<T>() && is_length<Length>;
 }
 
 template <typename T>
 consteval bool is_dict()
 {
     using Length = [:member_type<T, 1>():];
-    return points_to_structs<T>() && std::is_same_v<Length, dict_len>;
+    return points_to_items<T>() && std::is_same_v<Length, dict_len>;
 }
 
 // A struct whose members are _0, _1, ... in order.
@@ -161,7 +196,7 @@ PyObject *text_to_python(const T &text)
 {
     Py_ssize_t n;
     const auto *data = items_of(text, n);
-    return checked(PyUnicode_DecodeLatin1(n ? reinterpret_cast<const char *>(data) : "", n, "strict"));
+    return checked(PyUnicode_DecodeLatin1(n ? reinterpret_cast<const char *>(InPlace(data).get()) : "", n, "strict"));
 }
 
 template <typename T>
@@ -169,7 +204,7 @@ PyObject *bytes_to_python(const T &bytes)
 {
     Py_ssize_t n;
     const auto *data = items_of(bytes, n);
-    return checked(PyBytes_FromStringAndSize(n ? reinterpret_cast<const char *>(data) : "", n));
+    return checked(PyBytes_FromStringAndSize(n ? reinterpret_cast<const char *>(InPlace(data).get()) : "", n));
 }
 
 // T_to_PyObject for a value in another: `where` it is, for messages.
@@ -210,7 +245,7 @@ template <typename T>
 PyObject *list_to_python(const T &list)
 {
     Py_ssize_t n;
-    const auto *items = items_of(list, n);
+    const InPlace items(items_of(list, n));
     PyRef result(checked(PyList_New(n)));
     for (Py_ssize_t i = 0; i < n; ++i)
         try
@@ -228,7 +263,7 @@ template <typename T>
 PyObject *dict_to_python(const T &dict)
 {
     Py_ssize_t n;
-    const auto *items = items_of(dict, n);
+    const InPlace items(items_of(dict, n));
     PyRef result(checked(PyDict_New()));
     for (Py_ssize_t i = 0; i < n; ++i)
         try
@@ -289,7 +324,7 @@ void free_data(const T &counted) noexcept
     constexpr auto data = members_of<T>()[0];
     using Data = [:std::meta::type_of(data):];
     if constexpr (!std::is_const_v<std::remove_pointer_t<Data>>)
-        std::free(counted.[:data:]);
+        free_from_c(counted.[:data:]);
 }
 
 template <typename T>
@@ -298,8 +333,11 @@ void free_items(const T &counted) noexcept
     constexpr auto data = members_of<T>()[0];
     constexpr auto len = members_of<T>()[1];
     if (counted.[:data:] != nullptr)
+    {
+        const InPlace items(counted.[:data:]);
         for (long long i = 0; i < static_cast<long long>(counted.[:len:]); ++i)
-            free_given(counted.[:data:][i]);
+            free_given(items[static_cast<std::size_t>(i)]);
+    }
     free_data(counted);
 }
 
@@ -318,15 +356,21 @@ void free_arm(const T &tagged) noexcept
 template <typename T>
 void free_given(const T &value) noexcept
 {
-    if constexpr (is_text<T>() || is_bytes<T>())
+    if constexpr ((is_text<T>() || is_bytes<T>()) && !is_tuple<T>())
         free_data(value);
-    else if constexpr (is_list<T>() || is_dict<T>())
+    else if constexpr ((is_list<T>() || is_dict<T>()) && !is_tuple<T>())
         free_items(value);
     else if constexpr (is_tagged<T>())
         free_arm(value);
     else if constexpr (std::is_class_v<T>)
         template for (constexpr auto member : members_of<T>())
-            free_given(value.[:member:]);
+        {
+            constexpr auto len = len_of<T>(member);
+            if constexpr (len != std::meta::info{})
+                free_given(Counted{value.[:member:], static_cast<std::size_t>(value.[:len:])});
+            else
+                free_given(value.[:member:]);
+        }
 }
 
 } // namespace linkpy::py
