@@ -45,3 +45,30 @@ def shared(a, b=100):
 
 
 shared_as_one = shared
+
+
+class Closing:
+    closes = 0
+
+    def __call__(self, a, b=0):
+        return a + b
+
+    def close(self):
+        Closing.closes += 1
+
+
+closing = Closing()
+
+
+def make(kind):
+    if kind == 1:
+        raise ValueError('no')
+    return 5 if kind == 2 else None if kind == 3 else closing
+
+
+def make_attempts(kind):
+    return make(kind)
+
+
+def make_maker():
+    return make

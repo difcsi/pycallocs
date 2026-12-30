@@ -3,7 +3,7 @@ import sys
 
 def refs():
     import app
-    return sum(sys.getrefcount(o) for o in (app, app.first_add, app.instance, app.Class, app.shared))
+    return sum(sys.getrefcount(o) for o in (app, app.first_add, app.instance, app.Class, app.shared, app.closing))
 
 
 def replace_add(with_other):
@@ -14,6 +14,11 @@ def replace_add(with_other):
 def is_add(object):
     import app
     return object is app.add
+
+
+def closes():
+    import app
+    return app.Closing.closes
 
 
 def is_number(object):

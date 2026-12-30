@@ -14,3 +14,7 @@ extern two number;
 extern two gone;
 extern two shared;
 extern one shared_as_one;
+
+extern maker make;
+extern make_attempt make_attempts;
+extern maker *make_maker(void);

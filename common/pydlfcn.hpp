@@ -134,7 +134,8 @@ struct Handle
 {
     PyObject *object;
     Symbol *symbol;              // a function to cast
-    const Type *type = nullptr;  // a function of that type
+    const Type *type = nullptr;  // a symbol that is a function of that type
+    bool has_function = false;   // a closure of closures()
     PyText module, function;     // where it came from
     bool result;                 // of the function
     std::vector<Owner *, PyAllocator<Owner *>> owners{};
@@ -192,8 +193,6 @@ struct Registry
                     address = (symbol = Symbol::make(Handle(object, nullptr, from).name())) != nullptr ? symbol->code : nullptr;
                 if (address == nullptr)
                     return nullptr;
-                if (type != nullptr)
-                    closures().at(address)->of_handle = true;
                 symbols.emplace(SymbolKey{object, type}, address);
             }
         }
@@ -201,9 +200,32 @@ struct Registry
         {
             it->second.type = type;
             Py_INCREF(object);
+            if (type != nullptr)
+                has_function(it->second, address);
         }
         used = true;
         keep(address, owners);
+        return address;
+    }
+
+    // The function at `address` ends with the handle.
+    static void has_function(Handle &handle, void *address)
+    {
+        handle.has_function = true;
+        closures().at(address)->of_handle = true;
+    }
+
+    // A function that calls `object`, for one linkpy_release.
+    void *give_function(void *address, PyObject *object, Origin from)
+    {
+        Owner *owner = new_owner();
+        owner->uses = 1;
+        results.emplace(address, owner);
+        Handle &handle = handles.try_emplace(address, object, nullptr, from).first->second;
+        Py_INCREF(object);
+        has_function(handle, address);
+        used = true;
+        keep(address, {&owner, 1});
         return address;
     }
 
@@ -270,7 +292,7 @@ struct Registry
                 continue;
             if (it->second.symbol != nullptr || it->second.type != nullptr)
                 symbols.erase({it->second.object, it->second.type});
-            if (it->second.type != nullptr)
+            if (it->second.has_function)
                 drop_function(address);
             Symbol::destroy(it->second.symbol);
             objects.push_back(it->second.object);
@@ -502,7 +524,7 @@ inline const HandleTable handle_table{
         const auto of = registry.results.find(address);
         if (of == registry.results.end() || !Py_IsInitialized())
             return of != registry.results.end();
-        if (of->second->uses == 1)
+        if (of->second->uses == 1 && !registry.find(address)->has_function)
             RaiseScope::keep(static_cast<PyObject *>(address));
         return registry.unuse(registry.results, address);
     },
@@ -519,6 +541,17 @@ R give_object(PyObject *value, Origin from)
     if (value == Py_None)
         return static_cast<R>(registry.none());
     return static_cast<R>(registry.use(registry.results, value, {from.module, from.function, true}));
+}
+
+template <typename R>
+R give_function(PyObject *value, Origin from)
+{
+    if (value == nullptr)
+        return dl_failed(take_exception(true));
+    void *address = ClosureMaker<R>::make(value, {from.module, from.function, true}, false);
+    if (address == nullptr)
+        return dl_failed(take_exception(false));
+    return reinterpret_cast<R>(Registry::get().give_function(address, value, {from.module, from.function, true}));
 }
 
 } // namespace linkpy::py

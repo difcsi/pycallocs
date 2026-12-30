@@ -454,4 +454,12 @@ dl='#include "linkpy_dlfcn.h"
 typedef linkpy_object made(void); struct methods { int (*size)(void); };'
 accepted 'a name by its typedef' "$dl extern made f;"
 refused 'a struct of methods' "$dl extern struct methods f;" 'structs of methods are not supported yet'
+
+compiled 'a function that returns a function' '#include "linkpy_dlfcn.h"
+typedef int g(int a, int b); typedef g *h(void); typedef h *f(const char *s);'
+of=f
+refused 'a returned function of a refused type' '#include "linkpy_dlfcn.h"
+typedef int g(int a, ...); typedef g *f(void);' 'returns a function that is variadic'
+of='m\.f'
+refused 'a function to link that returns a function' 'typedef int g(int a); extern g * f(void);' "return type 'g \*': a function can only be returned in a tagged struct"
 echo "refused_types: ok"

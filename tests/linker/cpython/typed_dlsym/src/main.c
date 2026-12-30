@@ -111,6 +111,45 @@ static int modules(void)
     return 0;
 }
 
+static int functions(void)
+{
+    void *app = dlopen("app.py", RTLD_NOW);
+    maker *make = dlsym(app, "make");
+    two *f = make(0), *g = make(0);
+    CHECK(f != NULL && g != NULL && f(2, 3) == 5 && g(3, 3) == 6 && dlsym(f, "close") != NULL && dlerror() == NULL);
+    linkpy_release(f);
+    CHECK(!linkpy_is_handle(f) && g(1, 1) == 2);
+    linkpy_release(g);
+    CHECK(closes() == 0);
+    CHECK(make(1) == NULL && error_has("ValueError: no", ""));
+
+    make_attempt *attempts = dlsym(app, "make_attempts");
+    attempt *good = attempts(0), *five = attempts(2), *none = attempts(3);
+    CHECK(good(4).kind == NUMBER && good(4).u.number == 4);
+    CHECK(five != NULL && five(4).kind == FAILED && none != NULL && none(4).kind == FAILED);
+    CHECK(dlsym(five, "__call__") == NULL && error_has("AttributeError", "__call__"));
+    linkpy_release(good);
+    linkpy_release(five);
+    linkpy_release(none);
+
+    maker_maker *make_maker = dlsym(app, "make_maker");
+    maker *made = make_maker();
+    f = made(0);
+    linkpy_release(made);
+    CHECK(f(2, 2) == 4);
+    linkpy_release(f);
+
+    const int before = refs();
+    for (int i = 0; i < 1000; i++)
+    {
+        f = make(0);
+        CHECK(f(i, 1) == i + 1);
+        linkpy_release(f);
+    }
+    CHECK(refs() == before && dlclose(app) == 0 && dlerror() == NULL);
+    return 0;
+}
+
 static void *look_up(void *app)
 {
     for (int i = 0; i < 1000; i++)
@@ -150,6 +189,7 @@ int main(void)
     TRY(typed);
     TRY(failures);
     TRY(modules);
+    TRY(functions);
     TRY(again);
     printf("typed_dlsym: ok\n");
     return 0;

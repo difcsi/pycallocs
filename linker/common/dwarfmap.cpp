@@ -415,7 +415,8 @@ std::pair<std::string, std::string> plain_declaration(Dwarf_Die *owner, const st
             std::string params;
             for (Dwarf_Die &p : children(&fn, DW_TAG_formal_parameter))
                 params += (params.empty() ? "" : ", ") + plain_declaration(&p, "").first;
-            return {plain_declaration(&fn, "").first + " (*", name + ")(" + params + ")"};
+            const auto [before, after] = plain_declaration(&fn, "");
+            return {before + " (*", name + ")(" + params + ")" + after};
         }
         return {type_name(&t), name};
     case DW_TAG_array_type:
@@ -789,6 +790,11 @@ std::string function_refusal(Dwarf_Die *fn, const std::string &arm, std::set<Dwa
         return "";
     const bool tagged = tagged_parts(&ret, &tag, &arms);
     const std::string returns = prefix + "returns '" + referenced_type(fn) + "'";
+    if (Dwarf_Die returned; cast && pointed_function(&ret, &returned))
+    {
+        const std::string why = function_refusal(&returned, "", checking, entry);
+        return why.empty() ? "" : "returns a function that " + why;
+    }
     if (dwarf_tag(&ret) == DW_TAG_structure_type && die_name(&ret).empty() && (!tagged || referenced_type(fn) == "void"))
         return prefix + "returns an unnamed struct; give it a name";
     if (tagged)
