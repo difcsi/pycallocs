@@ -25,6 +25,7 @@ namespace linkpy::py {
 enum class latin1 : char {};
 enum class dict_len : std::size_t {};
 enum class data_len : std::size_t {};
+using held_self = struct HeldBlock *;
 
 template <typename T>
 constexpr bool is_length = (std::is_integral_v<T> && !std::is_same_v<T, bool>) || std::is_same_v<T, data_len>;

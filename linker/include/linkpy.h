@@ -18,6 +18,11 @@ typedef size_t linkpy_len;
  * this. With any other integer it is a list. */
 typedef size_t linkpy_dict_len;
 
+/* As the last member of a struct of functions, in place of its void *self: Python holds
+ * the block of the heap that it points to as long as it has one of the functions, so C may
+ * free() it as soon as it is done with it. For programs that run under liballocs. */
+typedef void *linkpy_self;
+
 /* Any Python object, which C can only compare with NULL: None, or left out. */
 typedef struct linkpy_any *linkpy_object;
 

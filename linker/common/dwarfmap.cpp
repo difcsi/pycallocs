@@ -391,6 +391,8 @@ std::pair<std::string, std::string> plain_declaration(Dwarf_Die *owner, const st
         return {"linkpy::py::dict_len", name};
     if (named_type(owner, "linkpy_len"))
         return {"linkpy::py::data_len", name};
+    if (named_type(owner, "linkpy_self"))
+        return {"linkpy::py::held_self", name};
     if (!peeled_type(owner, &t))
         return {"void", name};
     switch (dwarf_tag(&t))

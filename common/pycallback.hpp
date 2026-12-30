@@ -466,9 +466,7 @@ PyObject *result_to_python(const R &result, const char *name)
 {
     if (is_error(result))
         return PyErr_Format(PyExc_RuntimeError, "%s() failed", name);
-    if constexpr (is_bound<R>())
-        return callable(result);
-    else if constexpr (std::is_same_v<R, const char *>)
+    if constexpr (std::is_same_v<R, const char *>)
     {
         if (result == nullptr)
             Py_RETURN_NONE;
@@ -613,7 +611,11 @@ struct Callable
         return BoundCall<F>::call(bound.[:members_of<T>()[0]:], bound.[:members_of<T>()[1]:], name, args, given);
     }
 
-    static void destroy(PyObject *capsule) { delete static_cast<T *>(PyCapsule_GetPointer(capsule, nullptr)); }
+    static void destroy(PyObject *capsule)
+    {
+        delete static_cast<T *>(PyCapsule_GetPointer(capsule, nullptr));
+        Py_XDECREF(static_cast<PyObject *>(PyCapsule_GetContext(capsule)));
+    }
 
     static inline PyMethodDef method{name, reinterpret_cast<PyCFunction>(reinterpret_cast<void (*)()>(call)),
                                      METH_FASTCALL, nullptr};
@@ -626,6 +628,7 @@ PyObject *callable(const T &bound)
 {
     if (bound.[:members_of<T>()[0]:] == nullptr)
         Py_RETURN_NONE;
+    PyRef held(hold_self(bound));
     T *copy = new T(bound);
     PyRef capsule(PyCapsule_New(copy, nullptr, Callable<T>::destroy));
     if (capsule.get() == nullptr)
@@ -633,6 +636,7 @@ PyObject *callable(const T &bound)
         delete copy;
         return nullptr;
     }
+    PyCapsule_SetContext(capsule.get(), Py_XNewRef(held.get()));
     return PyCFunction_New(&Callable<T>::method, capsule.get());
 }
 

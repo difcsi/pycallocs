@@ -529,7 +529,12 @@ extern int respond(int req, struct writer write);
 In Python, `write` is an ordinary callable: `write(b"data")` calls
 `fn(self, data)`. Its name is the struct's. If `fn` is NULL, Python gets `None`.
 Python may keep the callable and call it later or from another thread, so
-whatever `self` points to must live as long as Python can call it.
+whatever `self` points to must live as long as Python can call it. For a block of the
+heap Python can see to that: declared as `linkpy_self self` instead of `void *self`, the
+block lives as long as Python has the function, and C calls `free()` on it as soon as it is
+done with it. This needs the `allocs` extension of pycallocs, and the program run under
+liballocs, whose `free()` lets go of a block that is held and leaves it. The hold is on the
+memory only: what C keeps there, such as Python objects, it releases before.
 
 **Several functions** before one `void *self` arrive as an object with methods of
 the members' names:

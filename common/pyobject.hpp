@@ -11,6 +11,7 @@ struct Object
 {
     PyObject_HEAD
     T functions;
+    PyObject *held;   // the block that self points to, or nullptr
 };
 
 // The members that are functions: all but the void *self.
@@ -73,7 +74,9 @@ template <typename T>
 void destroy_object(PyObject *self)
 {
     PyTypeObject *type = Py_TYPE(self);
+    PyObject *held = reinterpret_cast<Object<T> *>(self)->held;
     PyObject_Free(self);
+    Py_XDECREF(held);
     Py_DECREF(type);
 }
 
@@ -132,9 +135,11 @@ PyObject *object_to_python(const T &functions)
     static PyObject *type = nullptr;
     if (type == nullptr)
         type = checked(make_type<T>());
+    PyRef held(hold_self(functions));
     auto *object = PyObject_New(Object<T>, reinterpret_cast<PyTypeObject *>(type));
     checked(reinterpret_cast<PyObject *>(object));
     object->functions = functions;
+    object->held = Py_XNewRef(held.get());
     return reinterpret_cast<PyObject *>(object);
 }
 

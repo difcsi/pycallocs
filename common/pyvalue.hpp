@@ -133,14 +133,19 @@ consteval bool is_tuple()
         return false;
 }
 
-// A struct of two or more functions and the void *self they take, which is last.
+consteval bool is_self(std::meta::info type)
+{
+    return type == ^^void * || type == std::meta::dealias(^^held_self);
+}
+
+// A struct of two or more functions and the self they take, which is last.
 template <typename T>
 consteval bool is_object()
 {
     if constexpr (std::is_class_v<T> && std::is_aggregate_v<T>)
     {
         const auto m = std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::current());
-        if (m.size() < 3 || std::meta::type_of(m.back()) != ^^void *)
+        if (m.size() < 3 || !is_self(std::meta::type_of(m.back())))
             return false;
         for (std::size_t i = 0; i + 1 < m.size(); ++i)
             if (!std::meta::is_pointer_type(std::meta::type_of(m[i]))
