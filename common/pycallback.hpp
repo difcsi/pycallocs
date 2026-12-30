@@ -214,11 +214,11 @@ bool array_from_python(PyObject *value, T &out, Arguments &held, const Place &at
     return set_length(n, out.[:len:], at);
 }
 
-// What the key `name` of a dict has, borrowed; nullptr if nothing, and with an exception if that failed.
+// What the key `name` of a dict has, which `held` holds; nullptr if nothing, and with an exception if that failed.
 inline PyObject *value_of_key(PyObject *dict, PyObject *name, Arguments &held)
 {
     if (PyDict_Check(dict))
-        return PyDict_GetItemWithError(dict, name);
+        return held.own(Py_XNewRef(PyDict_GetItemWithError(dict, name)));
     PyObject *value = PyObject_GetItem(dict, name);
     if (value == nullptr && PyErr_ExceptionMatches(PyExc_KeyError))
         PyErr_Clear();
@@ -435,21 +435,28 @@ inline void join_alaska()
         alaska_join_thread();
 }
 
-// One call of a C function from Python, while linkpy_raise can be used.
+// One call of a C function from Python, while linkpy_raise can be used. If its result may
+// be an object, it holds what C releases meanwhile until that is converted.
 class RaiseScope
 {
     RaiseScope *outer;
     char *message = nullptr;
+    const bool returns_object;
+    std::vector<PyObject *> released;
 
 public:
-    RaiseScope() noexcept;
+    explicit RaiseScope(bool returns_object) noexcept;
     ~RaiseScope();
     RaiseScope(const RaiseScope &) = delete;
     RaiseScope &operator=(const RaiseScope &) = delete;
     static bool set(const char *message) noexcept;
+    static void keep(PyObject *object);
     // Raise what C asked for, if it did.
     bool raised() const noexcept;
 };
+
+template <typename R>
+constexpr bool may_have_object = std::is_same_v<R, ::linkpy_object *> || std::is_class_v<R>;
 
 template <typename R>
 bool is_error(const R &result)
@@ -560,7 +567,7 @@ struct BoundCall<R (*)(void *, Args...)>
         const Place function{nullptr, "%s() ", name, 0};
         if (!(convert<I>(values, args, given, held, function) && ...))
             return nullptr;
-        RaiseScope scope;
+        RaiseScope scope(may_have_object<R>);
         if constexpr (std::is_void_v<R>)
         {
             fn(self, std::get<I>(values)...);
@@ -584,7 +591,7 @@ struct BoundCall<R (*)(void *, Args...)>
     static PyObject *next(R (*fn)(void *, Args...), void *self, const char *name)
     {
         join_alaska();
-        RaiseScope scope;
+        RaiseScope scope(may_have_object<R>);
         const R result = fn(self);
         if (scope.raised() || is_no_value(result))
             return nullptr;

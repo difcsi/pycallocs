@@ -40,7 +40,8 @@ extern "C" {
 
 /* Give back a function pointer, linkpy_object or const data that a function written in
  * Python returned, or what linkpy_cast made. Call it once for each, when done with it;
- * NULL is ignored. (Data that is not const is a copy, for free().) */
+ * NULL is ignored. A linkpy_object released in a function called from Python can still be
+ * the result of that function. (Data that is not const is a copy, for free().) */
 void linkpy_release(void (*fn)(void)) LINKPY_TAKES_HANDLES;
 #define linkpy_release(fn) linkpy_release((void (*)(void)) (fn))
 

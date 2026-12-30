@@ -82,6 +82,28 @@ def check_all(d):
             and d['null'] is None and d['text'] == 'text' and d['items'] is items)
 
 
+class New:
+    alive = 0
+
+    def __init__(self):
+        self.data = [New.alive] * 100
+        New.alive += 1
+
+    def __del__(self):
+        New.alive -= 1
+
+
+def make_new():
+    return New()
+
+
+def visit_new(visitor):
+    new = visitor(None)
+    right = new.data == [0] * 100 and New.alive == 1 and sys.getrefcount(new) <= 2
+    del new
+    return right and New.alive == 0
+
+
 def visit(visitor):
     o = Thing()
     before = sys.getrefcount(o)

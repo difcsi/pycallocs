@@ -318,7 +318,12 @@ inline const HandleTable handle_table{
     .end = [](void *call) { Registry::get().drop(static_cast<Owner *>(call)); },
     .release = [](void *address) {
         Registry &registry = Registry::get();
-        return Py_IsInitialized() ? registry.unuse(registry.results, address) : registry.results.contains(address);
+        const auto of = registry.results.find(address);
+        if (of == registry.results.end() || !Py_IsInitialized())
+            return of != registry.results.end();
+        if (of->second->uses == 1)
+            RaiseScope::keep(static_cast<PyObject *>(address));
+        return registry.unuse(registry.results, address);
     },
 };
 // When the linkstub is loaded, before Python can call C.

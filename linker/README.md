@@ -536,7 +536,9 @@ heap Python can see to that: declared as `linkpy_self self` instead of `void *se
 block lives as long as Python has the function, and C calls `free()` on it as soon as it is
 done with it. This needs the `allocs` extension of pycallocs, and the program run under
 liballocs, whose `free()` lets go of a block that is held and leaves it. The hold is on the
-memory only: what C keeps there, such as Python objects, it releases before.
+memory only: what C keeps there, such as Python objects, it releases before. A compiler
+leaves out what is written to a block right before `free()`, so that the functions would
+still see the old values; `-fno-builtin-free`, or a call of `free()` in another file, prevents it.
 
 **Several functions** before one `void *self` arrive as an object with methods of
 the members' names:
@@ -579,7 +581,8 @@ void (*send)(void *self, struct message m);     /* send({"type": "start", "statu
 ```
 
 `linkpy_latin1`, `linkpy_utf8` and `linkpy_object` are in `linkpy.h`. C can give a
-`linkpy_object` back to Python while it has it. `linkpy_object` arguments and pointers to numbers may be
+`linkpy_object` back to Python while it has it, and as the result of the function in
+which it released it. `linkpy_object` arguments and pointers to numbers may be
 left out at the end, and are then NULL. What C gets is only valid until it
 returns, and is not C's to free.
 
@@ -752,7 +755,8 @@ module is closed. That does not call the Python function's `close()`.
 LinkPy's, has the interpreter use a virtual environment (a directory with a
 `pyvenv.cfg`) or another installation of the same version. It is then isolated:
 `PYTHONPATH` and the like are ignored. If Python cannot start from there, the first
-`dlopen` of a module fails and `dlerror()` has the reason. Once Python runs the function
+`dlopen` of a module fails and `dlerror()` has the reason; if an `extern` function is called
+first, the program ends with status 1 and prints it. Once Python runs the function
 returns -1. The check of `extern` functions when the library is loaded does not know of
 this home: if their modules are in a virtual environment, set
 `LINKPY_PYTHON=<it>/bin/python`.

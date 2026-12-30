@@ -59,6 +59,21 @@ def run(send, move):
             return 1
     refuses(TypeError, "argument 1", send, Raising())
 
+    # C has what was in the message, whatever happens to it meanwhile.
+    m = {"type": "".join(["ty", "pe"] * 9), "body": b"".join([b"bo", b"dy"] * 9)}
+
+    def clear():
+        m.clear()
+        return [str(i) * 36 for i in range(10)], [b"%d" % i * 36 for i in range(10)]
+    m["extra"] = clear
+    assert sent(m) == "type" * 9 + " body=" + "body" * 9 + " extra"
+
+    def clearing():
+        clear()
+        yield b"n", b"v"
+    m = {"type": "".join(["ty", "pe"] * 9), "body": b"".join([b"bo", b"dy"] * 9), "headers": clearing()}
+    assert sent(m) == "type" * 9 + " n:v"
+
     # C has the bytearray's memory, so that nobody can resize it meanwhile.
     data = bytearray(b"abc")
     assert sent({"type": "a", "body": data, "extra": lambda: refuses(BufferError, "", data.extend, b"d" * 1000)}) == "a body=abc extra"
