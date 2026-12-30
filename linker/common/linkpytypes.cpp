@@ -87,11 +87,11 @@ static std::string own_text(const std::string &path, const std::string &header)
 static bool from_hints(const std::string &module, const std::vector<std::string> &include_dirs, const std::string &out)
 {
     const char *python = linkpy_getenv("LINKPY_PYTHON");
-    std::string command = quoted(python != nullptr && *python != '\0' ? python : LINKPY_PYTHON_EXE) + " "
+    std::string command = quoted(python != nullptr && *python != '\0' ? python : LINKPY_PYTHON_EXE) + " -I "
         + quoted(LINKPY_PYHGEN) + " --module " + quoted(module) + " --out " + quoted(out);
     for (const std::string &dir : include_dirs)
         command += " -I " + quoted(dir);
-    return linkpy::gen::run_build_command(fs::path(out).parent_path().string(), command, false) == 0;
+    return linkpy::gen::run_build_command(".", command, false) == 0; // as PYTHONPATH may be relative
 }
 
 // `module` is what the header is of, or empty for one written by hand.
@@ -218,12 +218,16 @@ int main(int argc, char **argv)
     linkpy_capture_environment(environ);
     const std::string work = make_workdir("linkpytypes");
     if (work.empty())
-        return failed(std::string("cannot create a work directory: ") + strerror(errno));
+    {
+        const std::string why = strerror(errno);
+        fs::remove(out, ec);
+        return failed("cannot create a work directory: " + why);
+    }
     int status = 1;
     if (!module.empty())
     {
         module = fs::absolute(module, ec).string();
-        header = work + "/" + fs::path(header).filename().string();
+        header = fs::absolute(work, ec).string() + "/" + fs::path(header).filename().string();
     }
     if (module.empty() || from_hints(module, include_dirs, header))
         status = make(header, module, include_dirs, work, out, print);

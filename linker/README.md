@@ -790,21 +790,24 @@ application: WSGIApplication = make_application()     # extern WSGIApplication a
 | `def make() -> WSGIApplication` | a function that returns a pointer to one |
 | parameters and results that are `int`, `float`, `bool` | `int`, `double`, `bool` |
 | `str`, as a parameter only | `const char *` |
-| a class of the module whose members have hints | a struct of its name, by value |
+| a class of the module whose members have hints, with bases like it or none | a struct of its name, by value |
 | a function whose hints are those of a `Callable` that a module of its hints defines | the typedef of that `Callable` |
 
 The last one is for functions such as `def application(environ: WSGIEnvironment,
 start_response: StartResponse) -> Iterable[bytes]`: `wsgiref.types` defines `WSGIApplication`
-as exactly this. Aliases count as what they stand for, and an `async def` as a function
-that returns an `Awaitable`.
+as exactly this. Aliases count as what they stand for, and an `async def` without `yield`
+as a function that returns an `Awaitable`.
 
 Neither the module nor those it imports are run. The source of the latter is looked up beside the
-module and on the path of the interpreter that LinkPy was built for (`LINKPY_PYTHON` names
-another). A decorator is taken to keep the type that the hints say.
+module, or beside the package it is in, and on the path of the interpreter that LinkPy was built
+for (`LINKPY_PYTHON` names another). A decorator is taken to keep the type that the hints say, as
+is `f = wrap(f)`. Of `if TYPE_CHECKING:` that branch counts; a function that another condition
+defines with other hints has no type. Relative imports are not followed.
 
-What has no such type is left out, as is a name that C or a header of the program uses for
-something else, and `linkpytypes` says why; it fails only if nothing is
-left. `--print` shows the header that it made.
+A function without such a type is left out, as is a name that C or a header of the program uses
+for something else, and `linkpytypes` says why. A variable whose hint is of no module with a
+header is data, and left out without a word if something else is left. If nothing is, `linkpytypes`
+fails. `--print` shows the header that it made.
 
 **A function that returns a function** gives C a pointer to call, until `linkpy_release`,
 which does not call the Python function's `close()`. It is NULL after an exception. If the

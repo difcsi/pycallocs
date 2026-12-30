@@ -32,13 +32,19 @@ import ast
 import os
 import shlex
 import shutil
+import site
 import subprocess
 import sys
 
-# linktypes (the shared vocabulary/model module) lives in ../common, which is
-# not on sys.path when this tool is run by absolute path.
-PYTHON_PATH = sys.path[1:]
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "common"))
+# The tools' own modules: linktypes (the shared vocabulary/model module) is in
+# ../common, and neither directory need be on sys.path.
+_HERE = os.path.dirname(os.path.realpath(__file__))
+# Where Python finds modules. linkpytypes runs this with -I, so that nothing in there
+# is imported here.
+PYTHON_PATH = [*filter(None, os.environ.get("PYTHONPATH", "").split(os.pathsep)),
+               *(d for d in sys.path if os.path.realpath(d or ".") != _HERE),
+               site.getusersitepackages()]
+sys.path[:0] = [_HERE, os.path.join(_HERE, "..", "common")]
 
 import linktypes
 import pyhints
@@ -213,7 +219,8 @@ class Program:
         cc = shlex.split(os.environ.get("CC") or "cc")
         dirs = [arg for d in self.dirs for arg in ("-I", d)]
         done = subprocess.run([*cc, *dirs, "-w", "-fsyntax-only", "-x", "c", "-"],
-                              input=code, text=True, stderr=subprocess.PIPE)
+                              input=code, stderr=subprocess.PIPE,
+                              encoding="utf-8", errors="surrogateescape")
         return done.stderr or "failed" if done.returncode else ""
 
     def header(self, module):
@@ -231,7 +238,9 @@ class Program:
             if errors:
                 raise SystemExit(f"{errors}linkpytypes: {path} does not compile")
             kind = None
-            if not self.compiles(f"{include}typedef {name} linkpy_probe;\n"):
+            # Only a typedef, no word of C, can be the name of something else in a block.
+            if not self.compiles(f"{include}typedef {name} linkpy_probe;\n"
+                                 f"void linkpy_probe_name(void) {{ int {name} = 0; }}\n"):
                 # As a parameter, only a function is the same as a pointer to it.
                 same = f"void linkpy_probe({name}); void linkpy_probe({name} *);\n"
                 kind = "type" if self.compiles(include + same) else "function"
@@ -270,7 +279,10 @@ class ModuleHeader:
     def __init__(self, module, program):
         self.module = module
         self.program = program
-        self.sources = pyhints.Sources([os.path.dirname(module.path), *PYTHON_PATH])
+        above = os.path.dirname(module.path)
+        while os.path.isfile(os.path.join(above, "__init__.py")):
+            above = os.path.dirname(above)
+        self.sources = pyhints.Sources([above, *PYTHON_PATH])
         self.structs = {}    # class -> [(c_type, field, class or None), ...]
         self.functions = []  # (name, C result, [(c_type, "")], classes, includes)
         self.variables = []  # (name, c_type, includes)
@@ -280,6 +292,10 @@ class ModuleHeader:
     def named(self, node):
         """(header, name) for a hint from a module that the program has a header
         for, else None."""
+        try:
+            node = pyhints.unquoted(node)
+        except SyntaxError:
+            return None
         for what in self.module.origins(node):
             module, _, name = what.rpartition(".")
             path = self.program.header(module)
@@ -291,8 +307,10 @@ class ModuleHeader:
         """(c_type, kind, header) for a hint from another module, else None."""
         found = self.named(node)
         if found is None:
-            if self.module.origins(node):
-                module, _, name = self.module.origins(node)[0].rpartition(".")
+            for origin in self.module.origins(node)[:1]:
+                module, _, name = origin.rpartition(".")
+                if module in pyhints.OWN:
+                    break
                 raise UnsupportedType(f"no {module}.py.h for '{name}'")
             return None
         path, name = found
@@ -305,7 +323,7 @@ class ModuleHeader:
         """The C type of a parameter, a member or a result."""
         node = pyhints.unquoted(node)
         name = _name_of(node)
-        if name in self.module.classes:
+        if name and self.module.class_(name):
             self.add_struct(name, includes)
             classes.add(name)
             return f"struct {name}"
@@ -318,6 +336,26 @@ class ModuleHeader:
             return SCALAR_C_TYPES[name]
         raise UnsupportedType(f"'{ast.unparse(node)}' has no C type")
 
+    def members(self, name):
+        """The members of a class and its bases that have hints, {name: hint}."""
+        found = {}
+        for base in self.module.class_(name).bases:
+            origin = base.value if isinstance(base, ast.Subscript) else base
+            if _name_of(origin) and self.module.class_(_name_of(origin)):
+                found.update(self.members(_name_of(origin)))
+            elif _name_of(origin) != "object" and \
+                    self.module.origins(origin) != ["typing.Generic"]:
+                raise UnsupportedType(f"its base '{ast.unparse(base)}' is no class of "
+                                      f"this module")
+        for s in self.module.class_(name).body:
+            if isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name):
+                hint = pyhints.unquoted(s.annotation)
+                if isinstance(hint, ast.Subscript):
+                    hint = hint.value
+                if self.module.origins(hint) != ["typing.ClassVar"]:
+                    found[s.target.id] = s.annotation
+        return found
+
     def add_struct(self, name, includes):
         if name in self.structs:
             includes.extend(self.structs[name][1])
@@ -326,11 +364,10 @@ class ModuleHeader:
         fields, needs = [], []
         self.structs[name] = (fields, needs)
         try:
-            for s in self.module.classes[name].body:
-                if isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name):
-                    used = set()
-                    c_type = self.c_type(s.annotation, used, needs)
-                    fields.append((c_type, s.target.id, next(iter(used), None)))
+            for member, hint in self.members(name).items():
+                used = set()
+                c_type = self.c_type(hint, used, needs)
+                fields.append((c_type, member, next(iter(used), None)))
             if not fields:
                 raise UnsupportedType("no fields with hints")
         except UnsupportedType as e:
@@ -345,10 +382,10 @@ class ModuleHeader:
         hints = [a.annotation for a in fn.args.posonlyargs + fn.args.args] + [fn.returns]
         same = pyhints.Comparison(self.sources, self.program.header)
         found, missing, seen = [], None, set()
-        for node in (n for hint in hints for n in pyhints.names_in(hint)):
+        for node in (n for hint in hints for n in pyhints.names_in(self.module, hint)):
             for module in (o.rpartition(".")[0] for o in self.module.origins(node)):
                 path = self.program.header(module)
-                if not path or module in seen:
+                if not path or module in seen or module in pyhints.OWN:
                     continue
                 seen.add(module)
                 source = self.sources(module)
@@ -375,7 +412,7 @@ class ModuleHeader:
             if len(found) > 1:
                 raise UnsupportedType("has the hints of both " + " and ".join(
                     f"'{c_type}'" for c_type, _ in found[:2])) from None
-            if missing:
+            if missing and not found:
                 raise UnsupportedType(f"{why}, and there is no source of '{missing}' "
                                       f"on Python's path") from None
             if not found:
@@ -396,7 +433,7 @@ class ModuleHeader:
         returns = pyhints.unquoted(fn.returns)
         if _name_of(returns) == "None":
             result = "void"
-        elif _name_of(returns) == "str" and "str" not in self.module.classes:
+        elif _name_of(returns) == "str" and "str" not in self.module.names:
             raise UnsupportedType("the result: 'str' has no C type")
         else:
             try:
@@ -406,23 +443,29 @@ class ModuleHeader:
         return result, params, classes, includes
 
     def read(self):
-        for name, fn in self.module.functions.items():
+        for name, bindings in self.module.names.items():
+            kinds = {b.kind for b in bindings}
+            hint = bindings[0].node
             try:
-                self.function(name, fn)
+                if not kinds & {"def", "variable"}:
+                    if kinds == {"value"}:
+                        self.data.append((name, "no hint"))
+                elif len({b.typed_as() for b in bindings}) > 1:
+                    raise UnsupportedType("is defined in several ways")
+                elif kinds == {"def"}:
+                    self.function(name, hint)
+                else:
+                    self.variable(name, hint)
             except (UnsupportedType, SyntaxError) as e:
-                self.skipped.append((name, e))
-        for name, hint in self.module.variables.items():
-            try:
-                hint = pyhints.unquoted(hint)
-                typedef = self.typedef(hint)
-                if typedef is None:
-                    raise UnsupportedType(f"'{ast.unparse(hint)}' has no C type")
-                self.variables.append((name, typedef[0], [typedef[2]]))
-            except (UnsupportedType, SyntaxError) as e:
-                (self.skipped if self.named(hint) else self.data).append((name, e))
-        for name in self.module.assigned:
-            if name not in self.module.variables:
-                self.data.append((name, "no hint"))
+                is_data = kinds == {"variable"} and not self.named(hint)
+                (self.data if is_data else self.skipped).append((name, e))
+
+    def variable(self, name, hint):
+        hint = pyhints.unquoted(hint)
+        typedef = self.typedef(hint)
+        if typedef is None:
+            raise UnsupportedType(f"'{ast.unparse(hint)}' has no C type")
+        self.variables.append((name, typedef[0], [typedef[2]]))
 
     def render(self, functions, variables):
         includes = []
@@ -442,9 +485,10 @@ class ModuleHeader:
         used = set().union(*(f[3] for f in functions))
         return linktypes.order_structs(used, fields)
 
-    def other_struct(self, functions, variables):
-        """The first class in these that the program has as a struct of other members."""
-        includes = [i for one in [*functions, *variables] for i in one[-1]]
+    def other_struct(self, functions):
+        """The first class in these that the program has as a struct of other members,
+        in any of the headers that this one may include."""
+        includes = [i for one in [*self.functions, *self.variables] for i in one[-1]]
         for name in self.classes(functions):
             members = [m[:2] for m in self.structs[name][0]]
             if self.program.defines(includes, name) and \
@@ -458,12 +502,12 @@ class ModuleHeader:
         for name in self.classes(functions):
             names += [name, *(field for _, field, _ in self.structs[name][0])]
         return not "".join(names).isascii() or \
-            self.other_struct(functions, variables) or \
+            self.other_struct(functions) or \
             self.program.compiles(self.render(functions, variables))
 
     def why_refused(self, functions, variables):
         """Why C refuses the last of these."""
-        other = self.other_struct(functions, variables)
+        other = self.other_struct([] if variables else functions[-1:])
         if other:
             return f"class '{other}' has other members than the program's struct"
         *others, last = variables or functions
@@ -510,7 +554,7 @@ def module_header(path, dirs, out):
     text = header.text()
     for name, why in header.skipped:
         print(f"linkpytypes: {file}: {name}: {why}", file=sys.stderr)
-    with open(out, "w", encoding="utf-8") as f:
+    with open(out, "w", encoding="utf-8", errors="surrogateescape") as f:
         f.write(text)
     return 0
 

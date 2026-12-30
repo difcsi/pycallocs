@@ -117,6 +117,52 @@ class pair:
 def f(i: In, o: out) -> pair: ...
 def g(o: out) -> int: ...' 'struct pair { _Bool b; struct out o; };
 extern struct pair f(struct in i, struct out o); extern int g(struct out o);'
+same 'a class with a base' 'from typing import ClassVar, Generic, TypeVar
+T = TypeVar("T")
+class Base(Generic[T]):
+    x: int
+    kind: ClassVar[int] = 1
+class Derived(Base[int]):
+    y: int
+def f(d: Derived) -> int: ...' 'struct Derived { int x; int y; }; extern int f(struct Derived d);'
+
+# What a name is bound to last, or in the branch that counts.
+same 'a hint for a wrapped function' 'from lib.types import App
+def app(environ, start): ...
+app: App = wrap(app)' "$app"
+same 'a function that is wrapped' 'def f(a: int) -> int: ...
+f = wrap(f)' 'extern int f(int a);'
+same 'a hint before the value' 'from lib.types import App
+app: App
+app = make()' "$app"
+same 'a class as a fallback' 'try:
+    from lib.types import App
+except ImportError:
+    class App: ...
+app: App = make()' "$app"
+same 'an import that may fail' 'from contextlib import suppress
+with suppress(ImportError):
+    from lib.types import App
+app: App = make()' "$app"
+same 'for type checkers or not' 'from typing import TYPE_CHECKING
+if TYPE_CHECKING:
+    def f(a: int) -> int: ...
+else:
+    def f(a: float) -> int: ...' 'extern int f(int a);'
+same 'both branches the same' 'if x:
+    def f(a: int) -> int: return 1
+else:
+    def f(a: int) -> int: return 2' 'extern int f(int a);'
+same 'no longer there' 'def f(a: int) -> int: ...
+def g(a: int) -> int: ...
+def h(a: int) -> int: ...
+def i(a: int) -> int: ...
+del f
+class g: ...
+from other import h' 'extern int i(int a);'
+same 'not when imported' 'def f(a: int) -> int: ...
+if __name__ == "__main__":
+    def f(a: float) -> float: ...' 'extern int f(int a);'
 same 'a parameter that C has a word for' 'def f(register: int, exit: int) -> int: ...' 'extern int f(int a, int b);'
 same 'data' 'import os
 VERSION: str = "1"
@@ -152,6 +198,23 @@ skipped 'a result without a hint' 'def f(a: int): ...' 'f: no hint for its resul
 skipped 'more parameters' 'def f(*a: int) -> int: ...' 'f: takes \*args, \*\*kwargs or parameters by name'
 skipped 'text as a result' 'def f() -> str: ...' "f: the result: 'str' has no C type"
 skipped 'a list' 'def f(a: list[int]) -> int: ...' "f: parameter 'a': 'list\[int\]' has no C type"
+skipped 'two functions' 'import sys
+if sys.version_info >= (3, 11):
+    def f(a: int) -> int: ...
+else:
+    def f(a: float) -> float: ...' 'f: is defined in several ways'
+skipped 'an import or a function' 'try:
+    from fast import f
+except ImportError:
+    def f(a: float) -> float: ...' 'f: is defined in several ways'
+for base in TypedDict NamedTuple; do
+    skipped "a $base" "from typing import $base
+class P($base):
+    x: int
+def f(p: P) -> int: ..." "f: parameter 'p': class 'P': its base '$base' is no class of this module"
+done
+skipped 'a word of C as a type' 'from lib.types import short
+def f(a: short) -> int: ...' "f: parameter 'a': $lib_re has no typedef 'short'"
 skipped 'a coroutine' 'async def f() -> int: ...' "f: the result of an 'async def' has no C type"
 skipped 'no typedef' 'from lib.types import Stream
 log: Stream = 1' "log: $lib_re has no typedef 'Stream'"
@@ -183,6 +246,15 @@ skipped 'a member that it cannot' 'class P:
 def f(p: P) -> int: ...' 'f: cannot be declared in C'
 skipped 'a name that a header has' 'from lib.types import In
 def f(i: In) -> str: ...' "f: the result: 'str' has no C type"
+# A struct of the program counts for every function, whatever comes first.
+hinted 'from lib.types import In, App
+class out:
+    n: float
+def f(o: out) -> int: ...
+app: App = 1
+def kept(i: In) -> int: ...' --print
+[ "$(cat "$tmp/err")" = "linkpytypes: app.py: f: class 'out' has other members than the program's struct" ] \
+    && grep -q '^app	' "$tmp/out" && grep -q '^kept	' "$tmp/out" || { cat "$tmp/err"; fail 'a class before the header'; }
 hinted 'class A:
     b: "B"
     c: list[int]
@@ -209,8 +281,8 @@ def kept(p: P) -> int: ...' --print
 mkdir -p "$tmp/path/defs"
 cat > "$tmp/path/defs/types.py" <<'END'
 raise SystemExit(3)
-from collections.abc import Awaitable, Callable, Iterable
-from typing import Any, Protocol, TypeAlias
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Set
+from typing import TYPE_CHECKING, Any, Protocol, TypeAlias, Union
 class Start(Protocol):
     def __call__(self, status: str, /) -> None: ...
 class Extra: ...
@@ -218,6 +290,15 @@ Env: TypeAlias = dict[str, Any]
 App: TypeAlias = Callable[[Env, Start], Iterable[bytes]]
 AsyncApp = Callable[[Env], Awaitable[None]]
 Maybe = Callable[[Env, "Extra | None"], Iterable[bytes]]
+SetApp = Callable[[Env], Set[bytes]]
+if TYPE_CHECKING:
+    Hidden = dict[str, bytes]
+else:
+    Hidden = Any
+HApp = Callable[[Hidden, Start], Iterable[bytes]]
+GenApp = Callable[[Env, bytes], Awaitable[AsyncIterator[bytes]]]
+IterApp = Callable[[Env, int], AsyncIterator[bytes]]
+UApp = Callable[[Env, Union[None, dict[str, Union[int, str]], list[Union[int, tuple]]]], Iterable[bytes]]
 Undeclared = Callable[[Env, Env], Iterable[bytes]]
 Loop = Callable[["Loop"], Iterable[bytes]]
 Twice = Callable[[Extra], Iterable[bytes]]
@@ -231,13 +312,19 @@ typedef app1 App;
 typedef app2 AsyncApp;
 typedef app1 Maybe;
 typedef app2 Loop;
+typedef app2 SetApp;
+typedef app1 HApp;
+typedef app1 GenApp;
+typedef app1 IterApp;
+typedef app1 UApp;
 typedef app2 Twice;
 typedef app2 Again;
 END
 sed -i '/typedef struct out App/d' "$lib/lib.types.py.h"
 from='from defs.types import App, AsyncApp, Env, Extra, Loop, Start
-from collections.abc import Iterable, Awaitable
-from typing import Any, Optional, Union, Annotated
+from collections.abc import AsyncIterator, Iterable, Awaitable
+import collections.abc
+from typing import Any, Literal, Optional, Union, Annotated
 import typing, typing as t'
 defined() { # case, a def of f, the typedef
     want=$(printf '#include "defs.types.py.h"\nextern %s f;\n' "$3" > "$tmp/app.py.h"; run "$tmp/app.py.h" --print; cat "$tmp/out")
@@ -261,6 +348,17 @@ defined 'a union' 'def f(environ: Env, extra: Union[None, Extra] = None) -> Iter
 defined 'a coroutine of a type' 'async def f(environ: Env) -> None: ...' app2
 defined 'an awaitable' 'def f(environ: Env) -> Awaitable[None]: ...' app2
 defined 'a type with itself in it' 'def f(loop: Loop) -> Iterable[bytes]: ...' app2
+defined 'a set of collections.abc' 'def f(environ: Env) -> collections.abc.Set[bytes]: ...' app2
+defined 'its name in typing' 'def f(environ: Env) -> t.AbstractSet[bytes]: ...' app2
+defined 'the branch for type checkers' 'def f(hidden: dict[str, bytes], start: Start) -> Iterable[bytes]: ...' app1
+defined 'an asynchronous generator' 'async def f(environ: Env, n: int) -> AsyncIterator[bytes]: yield b""' app1
+defined 'one that has a generator in it' 'async def f(environ: Env, b: bytes) -> AsyncIterator[bytes]:
+    def g(): yield 1' app1
+defined 'text beside a hint' 'def f(environ: Annotated[Env, "the environ"], start: Start) -> Iterable[bytes]: ...' app1
+defined 'a union with unions in it' 'def f(e: Env, u: Optional[list[tuple | int] | dict[str, Union[str, int]]]) -> Iterable[bytes]: ...' app1
+: > "$lib/collections.abc.py.h"
+defined 'a header for collections.abc' 'def f(environ: Env, start: Start) -> Iterable[bytes]: ...' app1
+rm "$lib/collections.abc.py.h"
 
 no="the result: 'Iterable\[bytes\]' has no C type"
 other 'no coroutine' 'def f(environ: Env) -> None: ...' "parameter 'environ': .*/defs\.types\.py\.h has no typedef 'Env'"
@@ -275,8 +373,29 @@ other 'an asynchronous one' 'async def f(environ: Env, start: Start) -> Iterable
 other 'a class of the same name' 'class Start:
     n: int
 def f(environ: Env, start: Start) -> Iterable[bytes]: ...' "$no"
+other 'a set for a Set' 'def f(environ: Env) -> t.Set[bytes]: ...' "the result: 't.Set\[bytes\]' has no C type"
+other 'the other branch' 'def f(hidden: Any, start: Start) -> Iterable[bytes]: ...' "parameter 'hidden': 'Any' has no C type"
+other 'a generator for a coroutine' 'async def f(environ: Env, b: bytes) -> AsyncIterator[bytes]: yield b""' "parameter 'b': 'bytes' has no C type"
+other 'another union' 'def f(e: Env, u: Optional[Union[dict[str, Union[int, tuple]], list[Union[int, str]]]]) -> Iterable[bytes]: ...' "parameter 'u': .* has no C type"
+other 'a literal' 'def f(environ: Literal["GET /x y"], start: Start) -> Iterable[bytes]: ...' "parameter 'environ': .* has no C type"
 other 'a type without a typedef' 'def f(environ: Env, start: Env) -> Iterable[bytes]: ...' "$no"
 other 'two types' 'def f(extra: Extra) -> Iterable[bytes]: ...' "has the hints of both 'Twice' and 'Again'"
+# The path is Python's, but nothing on it is run, and the module's package is where it starts.
+echo "raise SystemExit('ran')" > "$tmp/path/signal.py"
+defined 'a module that Python has too' 'def f(environ: Env, start: Start) -> Iterable[bytes]: ...' app1
+rm "$tmp/path/signal.py"
+PYTHONSAFEPATH=1 defined 'a safe path' 'def f(environ: Env, start: Start) -> Iterable[bytes]: ...' app1
+tool=$(realpath "$tool")
+include=$(realpath "$include")
+cd "$tmp"
+PYTHONPATH=path defined 'a relative path' 'def f(environ: Env, start: Start) -> Iterable[bytes]: ...' app1
+cd - > /dev/null
+mkdir -p "$tmp/top/shop/defs"
+touch "$tmp/top/shop/__init__.py"
+echo 'Env = int' > "$tmp/top/shop/defs/types.py"
+printf '%s\ndef f(environ: Env, start: Start) -> Iterable[bytes]: ...\n' "$from" > "$tmp/top/shop/web.py"
+run "$tmp/top/shop/web.py"
+[ "$status" -eq 0 ] || { cat "$tmp/err"; fail 'a package with a module of that name'; }
 rm -r "$tmp/path/defs"
 other 'a module that is not there' 'def f(environ: Env, start: Start) -> Iterable[bytes]: ...' "$no, and there is no source of 'defs.types' on Python's path"
 if "${LINKPY_PYTHON:-$4}" -c 'import wsgiref.types' 2> /dev/null; then
@@ -306,6 +425,9 @@ refused 'not Python' 'app\.py:2: '
 printf 'x = 1\0\n' > "$m"
 run "$m"
 refused 'a null byte' 'app\.py: .*null bytes'
+hinted 'def f() -> int: ...'
+TMPDIR=/nonexistent hinted 'def f() -> int: ...'
+refused 'no work directory' 'cannot create a work directory'
 LINKPY_PYTHON=/nonexistent hinted 'def f() -> int: ...'
 refused 'no Python' '/nonexistent'
 rm "$m"
