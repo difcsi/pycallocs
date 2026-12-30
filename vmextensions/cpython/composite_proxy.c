@@ -98,6 +98,46 @@ SS_SCRUBBED(int, compositeproxy_setfield, (ProxyObject *self, PyObject *value, s
     return ftype->ft_storeinto(value, field, ftype);
 }
 
+// The member called `key`, of the struct or of one that is its first member.
+static PyGetSetDef *compositeproxy_findfield(ProxyObject *self, PyObject *key)
+{
+    if (!PyUnicode_Check(key))
+    {
+        PyErr_Format(PyExc_TypeError, "a struct's members are found by name, not by %s",
+            Py_TYPE(key)->tp_name);
+        return NULL;
+    }
+    for (PyTypeObject *type = Py_TYPE(self) ; type != &Proxy_Type ; type = type->tp_base)
+        for (PyGetSetDef *def = type->tp_getset ; def && def->name ; ++def)
+            if (PyUnicode_EqualToUTF8(key, def->name)) return def;
+    PyErr_SetObject(PyExc_KeyError, key);
+    return NULL;
+}
+
+PyObject *CompositeProxy_Subscript(ProxyObject *self, PyObject *key)
+{
+    PyGetSetDef *def = compositeproxy_findfield(self, key);
+    return def ? def->get((PyObject *) self, def->closure) : NULL;
+}
+
+int CompositeProxy_AssSubscript(ProxyObject *self, PyObject *key, PyObject *value)
+{
+    PyGetSetDef *def = compositeproxy_findfield(self, key);
+    if (!def) return -1;
+    if (!value || !def->set)
+    {
+        PyErr_Format(PyExc_TypeError, value ? "member '%s' cannot be assigned"
+            : "member '%s' cannot be deleted", def->name);
+        return -1;
+    }
+    return def->set((PyObject *) self, value, def->closure);
+}
+
+static PyMappingMethods compositeproxy_mappingmethods = {
+    .mp_subscript = (binaryfunc) CompositeProxy_Subscript,
+    .mp_ass_subscript = (objobjargproc) CompositeProxy_AssSubscript,
+};
+
 SS_SCRUBBED(int, compositeproxy_init, (ProxyObject *self, PyObject *args, PyObject *kwargs), (self, args, kwargs))
 {
     PyTypeObject *type = Py_TYPE(self);
@@ -368,6 +408,7 @@ ForeignTypeObject *CompositeProxy_NewType(const struct uniqtype *type)
         .tp_getset = getsetdefs,
         .tp_init = (initproc) compositeproxy_init,
         .tp_repr = (reprfunc) compositeproxy_repr,
+        .tp_as_mapping = &compositeproxy_mappingmethods,
         .tp_traverse = (traverseproc) compositeproxy_traverse_py,
         .tp_clear = (inquiry) compositeproxy_clear_py,
         .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC,

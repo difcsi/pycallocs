@@ -1,0 +1,52 @@
+version 2
+== text
+33 checked
+20 checked
+3 checked
+10 checked
+3 checked
+TypeError: sequence item 0: expected str instance, allocs.TextProxy found
+TypeError: 'allocs.TextProxy' object does not support item assignment
+AttributeError: 'str' object has no attribute 'nope'
+IndexError: string index out of range
+TypeError: can only concatenate str (not "int") to str
+ValueError: invalid literal for int() with base 10: '/Hello'
+5 checked
+== lengths
+ValueError: a length of 20 in a block of 10
+ValueError: a length of 5 in a block of 4
+ValueError: a length of 11 in a block of 10
+ValueError: a NULL pointer with a length of 3
+ValueError: a length of -1
+ValueError: a length of 5 in a block of 0
+2 checked
+ValueError: a length of -1
+4 checked
+ValueError: a length of 11 in a block of 10
+ValueError: liballocs has no type 'struct no_such_struct'
+ValueError: liballocs has a 'struct text' of 16 bytes, not 24
+== bytes
+35 checked
+3 checked
+ValueError: byte must be in range(0, 256)
+IndexError: index out of range
+TypeError: the size of C's memory cannot change
+TypeError: the size of C's memory cannot change
+3 checked
+TypeError: C's memory is constant
+TypeError: cannot modify read-only memory
+2 checked
+== views
+45 checked
+14 checked
+6 checked
+4 checked
+== adopted
+2 checked
+2 checked
+2 checked
+2 checked
+60000 level
+70000 level
+== moving
+4 checked

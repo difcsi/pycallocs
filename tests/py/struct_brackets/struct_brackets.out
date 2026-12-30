@@ -1,0 +1,24 @@
+1 2.5 True
+5
+7.5
+2 3
+(outstruct){a: (instruct){data1: 1, data2: 2}, b: (instruct){data1: 30, data2: 4}}
+2 2 2
+KeyError: 'nope'
+KeyError: '__class__'
+TypeError: a struct's members are found by name, not by int
+KeyError: 'nope'
+TypeError: 'str' object cannot be interpreted as an integer
+TypeError: 'str' object cannot be interpreted as an integer
+True
+TypeError: member 'hello' cannot be deleted
+TypeError: 'hello_world' object is not iterable
+TypeError: object of type 'hello_world' has no len()
+<'Sam'> 2
+7 9
+IndexError: address proxy index out of range
+TypeError: cannot assign to item 'x' of an address proxy
+TypeError: cannot assign to item slice(0, 1, None) of an address proxy
+TypeError: cannot delete item 0 of an address proxy
+False True 1
+KeyError: 'nope'

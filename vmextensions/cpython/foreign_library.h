@@ -50,6 +50,9 @@ typedef struct {
     // that liballocs has no type with a proxy for: a byte array, never handed
     // to user code. Only read on proxies found in proxy_dict, as p_query_base.
     unsigned char p_untyped;
+    // Of a base proxy: the open buffers on its allocation, which stays pinned
+    // meanwhile. Set to 0 where p_query_base is.
+    unsigned p_exports;
 } ProxyObject;
 extern PyTypeObject Proxy_Type;
 
@@ -167,6 +170,8 @@ ForeignTypeObject *FunctionProxy_NewType(const struct uniqtype *type);
 extern PyTypeObject CompositeProxy_Metatype;
 ForeignTypeObject *CompositeProxy_NewType(const struct uniqtype *type);
 void CompositeProxy_InitType(ForeignTypeObject *self, const struct uniqtype *type);
+PyObject *CompositeProxy_Subscript(ProxyObject *self, PyObject *key);
+int CompositeProxy_AssSubscript(ProxyObject *self, PyObject *key, PyObject *value);
 
 extern PyTypeObject AddressProxy_Metatype;
 
@@ -191,5 +196,38 @@ int Specialise_Convert(PyObject *obj, ForeignTypeObject *pointee, PyObject **out
 // type `type`) into a plain Python object (types.SimpleNamespace)
 int Specialise_FromValue(void *src, ForeignTypeObject *type, PyObject **out);
 #endif
+
+// Proxies on memory that C lends or gives away, for LinkPy (linkpy_proxies.h)
+// Text looks like a str and bytes like a bytes; a call of theirs that is not
+// implemented here is made on a real one.
+typedef struct {
+    ProxyObject p_base;
+    size_t len;
+    ProxyObject *holder; // the base proxy of the allocation, if this proxy holds it
+    bool readonly;
+} DataProxyObject;
+
+extern PyTypeObject TextProxy_Type;
+extern PyTypeObject BytesProxy_Type;
+extern PyTypeObject ViewProxy_Type; // looks like a memoryview of a bytes proxy
+PyObject *DataProxy_New(PyTypeObject *type, void *data, size_t len, bool readonly);
+// Whether its memory could not be kept after the call; then with an exception
+bool DataProxy_IsGone(DataProxyObject *self);
+// -1 with an exception if there are no len items of that size at data, as far as
+// liballocs knows
+int DataProxy_Check(void *data, size_t len, size_t item_size);
+void DataProxy_Dealloc(DataProxyObject *self);
+// name of a real object made of self, as a function that takes text proxies too
+PyObject *DataProxy_GetAttr(DataProxyObject *self, PyObject *name, PyObject *(*real)(DataProxyObject *));
+// obj, or a real str for a text proxy; a new reference
+PyObject *TextProxy_Real(PyObject *obj);
+// obj, or a real bytes for a bytes proxy; a new reference
+PyObject *BytesProxy_Real(PyObject *obj);
+// Has memoryview() give a proxy for a bytes proxy
+void ViewProxy_Install(void);
+// Whether other, a str or a text proxy, is the text of that length at data
+bool Text_Equal(void *data, size_t len, PyObject *other);
+
+PyObject *Linkpy_NewCapsule(void);
 
 #endif

@@ -63,6 +63,13 @@ SS_SCRUBBED(PyObject *, addrproxy_item, (AddressProxyObject *self, Py_ssize_t in
     return addrproxy_item_at(self, index);
 }
 
+static bool addrproxy_to_composite(AddressProxyObject *self)
+{
+    ForeignTypeObject *pointee = ((AddressProxyTypeObject *) Py_TYPE(self))->pointee_type;
+    return pointee && pointee->ft_proxy_type
+        && Py_TYPE(pointee->ft_proxy_type) == &CompositeProxy_Metatype;
+}
+
 SS_SCRUBBED(PyObject *, addrproxy_subscript, (AddressProxyObject *self, PyObject *index), (self, index))
 {
     if (PyLong_Check(index))
@@ -102,6 +109,10 @@ SS_SCRUBBED(PyObject *, addrproxy_subscript, (AddressProxyObject *self, PyObject
         }
         return (PyObject *) sliceobj;
     }
+    else if (PyUnicode_Check(index) && addrproxy_to_composite(self))
+    {
+        return CompositeProxy_Subscript(&self->p_base, index);
+    }
     else
     {
         PyErr_Format(PyExc_TypeError,
@@ -134,9 +145,27 @@ static PySequenceMethods addrproxy_sequencemethods_readonly = {
     .sq_item = (ssizeargfunc) addrproxy_item,
 };
 
+static int addrproxy_ass_subscript(AddressProxyObject *self, PyObject *index, PyObject *value)
+{
+    if (PyUnicode_Check(index) && addrproxy_to_composite(self))
+        return CompositeProxy_AssSubscript(&self->p_base, index, value);
+
+    PySequenceMethods *seq = Py_TYPE(self)->tp_as_sequence;
+    if (!PyIndex_Check(index) || !value || !seq || !seq->sq_ass_item)
+    {
+        PyErr_Format(PyExc_TypeError, "cannot %s item %R of an address proxy",
+            value ? "assign to" : "delete", index);
+        return -1;
+    }
+    Py_ssize_t i = PyNumber_AsSsize_t(index, PyExc_IndexError);
+    if (i == -1 && PyErr_Occurred()) return -1;
+    return seq->sq_ass_item((PyObject *) self, i < 0 ? i + addrproxy_length(self) : i, value);
+}
+
 static PyMappingMethods addrproxy_mappingmethods = {
     .mp_length = (lenfunc) addrproxy_length,
     .mp_subscript = (binaryfunc) addrproxy_subscript,
+    .mp_ass_subscript = (objobjargproc) addrproxy_ass_subscript,
 };
 
 SS_SCRUBBED(int, addrproxy_init, (AddressProxyObject *self, PyObject *args, PyObject *kwargs), (self, args, kwargs))

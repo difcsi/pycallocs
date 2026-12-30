@@ -142,6 +142,26 @@ SS_ALWAYS_INLINE void *ss_translate(void *ptr)
 #endif
 }
 
+/* Read or write an object in place, whatever other threads do meanwhile: Alaska
+ * leaves it where it is while the handle is in a stopped thread's stack, and an
+ * address does not count. Use the address only until ss_end_access. The asm has the
+ * slot's address, so that the compiler keeps the slot: a volatile one is not enough
+ * for gcc 10. */
+struct ss_access { void *handle; };
+#define SS_KEEP_SLOT(access) __asm__ volatile("" : : "r"(access) : "memory")
+SS_ALWAYS_INLINE void *ss_begin_access(struct ss_access *access, void *ptr)
+{
+	access->handle = ptr;
+	SS_KEEP_SLOT(access);
+	return ss_translate(ptr);
+}
+SS_ALWAYS_INLINE void ss_end_access(struct ss_access *access)
+{
+	SS_KEEP_SLOT(access);
+	access->handle = 0;
+	SS_KEEP_SLOT(access);
+}
+
 /* Pin a handle so its backing object cannot be relocated by the GC until the
  * matching ss_unpin(). Translate after pinning to obtain a backing pointer that
  * stays valid across a GC safepoint. No-op without Alaska / on non-handles. */

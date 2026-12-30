@@ -32,6 +32,7 @@ INCLUDE_PATHS = list(map(str, [
     LIBALLOCS / 'contrib/liballocstool/include',
     CPYTHON_EXT,
     VMEXT_COMMON,
+    ROOT / 'common',
 ]))
 
 LIBRARY_PATHS = list(map(str, [
