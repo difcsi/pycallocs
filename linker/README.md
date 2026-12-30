@@ -611,7 +611,7 @@ not support functions. See the `python_callback`, `python_object` and `python_ws
 
 A struct in a declaration is copied. A *pointer* to one gives Python the struct itself,
 as a proxy on C's memory: nothing is copied, and Python can change C's numbers. This
-works for the functions that `linkpy_cast` makes (below) and for those that Python
+works for the functions that `dlsym` and `linkpy_cast` give (below) and for those that Python
 returns:
 
 ```c
@@ -699,27 +699,41 @@ follows the object. Three things are to be known:
 
 The functions above are fixed when the program is built. A module or function
 whose name is only known at run time, from a configuration file say, is opened as
-a library is:
+a library is. Like a library, the module comes with a header:
 
 ```c
-/* server.py.h, a stub header */
+/* server.py.h, a stub header of the program */
 #include "linkpy_dlfcn.h"        /* linker/include; instead of <dlfcn.h> */
 typedef struct reply handler(struct request r);
 
+/* wsgi.py.h, the header of the module wsgi.py */
+#include "server.py.h"
+extern handler application;      /* or a prototype */
+
 /* server.c */
 void *module = dlopen("wsgi.py", RTLD_NOW);
-void *symbol = dlsym(module, "application");
-handler *application = linkpy_cast(symbol, handler);
+handler *application = dlsym(module, "application");
 
 if (application == NULL)
     fprintf(stderr, "%s\n", dlerror());
 ```
 
+The module's header becomes its *type library*, which `dlopen` finds beside the module:
+
+```text
+linkpytypes -I <server.py.h's directory> -I linker/include wsgi.py.h -o wsgi.py-types.so
+```
+
+`linkpytypes` compiles the header as `pystubgen` and the C compiler (`$CC`, else `cc`) do
+a stub header, and reads the types from the DWARF. CMake projects use `linkpy_types()`
+(`linkstub.cmake`). Python needs none of this, and an ordinary import of the module
+ignores it.
+
 | | |
 |---|---|
-| `dlopen("shop.web.py", flags)` | imports the module `shop.web`, starting Python if needed; the flags have no meaning |
+| `dlopen("shop.web.py", flags)` | imports the module `shop.web`, starting Python if needed, and loads its type library |
 | `dlsym(handle, name)` | the attribute `name` of a module, or of anything else LinkPy gave C |
-| `linkpy_cast(symbol, type)` | a C function of that type that calls the symbol |
+| `linkpy_cast(symbol, type)` | a C function of that type that calls the symbol, whatever its header says |
 | `dlclose(module)` | gives the module back; it stays imported |
 | `dlerror()` | why the last of these failed on this thread, such as `ModuleNotFoundError: No module named 'wsgi'`; NULL the second time |
 
@@ -727,13 +741,48 @@ Names that do not end in `.py` and handles that are not LinkPy's go to the C
 library's functions as before. A Python module is named as in `import`, not by a
 path, and is looked up on `sys.path`.
 
-**The type comes from the cast.** It is a typedef of a function type in a stub
-header. For something callable `dlsym` returns the address of a function that
-says `linkpy: ERROR: wsgi.application was called without linkpy_cast` and aborts:
-a symbol cannot be called without a cast. One symbol can be cast to several types.
-The parameters can be all that C can pass to Python (above and below). The result
+**The flags** say what happens without types:
+
+| | `RTLD_NOW` | `RTLD_LAZY` |
+|---|---|---|
+| the module has no types | `dlopen` fails | it opens |
+| a function of the module that is not declared | `dlsym` gives NULL | a function to be cast |
+
+A module that is open both ways follows `RTLD_NOW` until its last `dlclose`. The rule is
+for names in modules: what is looked up on other objects is as with `RTLD_LAZY`.
+
+**The type** in the module's header has to be the type of one of the program's typedefs:
+the same parameters and result, with the same structs, member for member, and the same
+types of `linkpy.h`. The typedefs' names do not matter. For another type `dlsym` gives NULL, and
+`dlerror()` has both headers' view. The parameters can be all that C can pass to Python (above and below). The result
 is what a function pointer returned by Python can have, or a `linkpy_object`, which
-is NULL after an exception.
+is NULL after an exception, or a function pointer.
+
+**A function that returns a function** gives C a pointer to call, until `linkpy_release`,
+which does not call the Python function's `close()`. It is NULL after an exception. If the
+result cannot be called, calling the pointer is a `TypeError` in Python.
+
+```c
+typedef handler *factory(const char *name);
+```
+
+**Modules without a header of their own**, such as those of the standard library, can be
+declared in the program's stub headers, in a file with the module's name:
+
+```c
+/* math.py.h, a stub header of the program */
+#include "server.py.h"           /* typedef int of_two(int a, int b); */
+extern of_two gcd;
+```
+
+With a typedef's name, this is only a type for `dlsym`: nothing is linked, and nothing checked when the
+program is loaded. A prototype in the program's stub headers is still a function to link. If the
+module has a type library, that counts instead. C has one meaning for a name, so a name
+that an included header declares, as `<string.h>` does `index`, cannot be declared again.
+
+**Without a type**, a function's symbol is one to cast. Called as it is, it says that it has no type
+and aborts. `linkpy_cast` takes a typedef of a function type in a stub header and
+makes a function of it, also from a symbol that has a type. One symbol can be cast to several types.
 
 **Other values** are a `linkpy_object`: `dlsym(module, "settings")`. C can look up
 their attributes with `dlsym`, cast them if they can be called, and pass them to
@@ -761,11 +810,11 @@ returns -1. The check of `extern` functions when the library is loaded does not 
 this home: if their modules are in a virtual environment, set
 `LINKPY_PYTHON=<it>/bin/python`.
 
-A stub header may have only typedefs. When the library is loaded or prelinked,
+A stub header may have only typedefs and names for `dlsym`. When the library is loaded or prelinked,
 LinkPy refuses a typedef with a type it cannot pass, and two of the same name for
 different types. Headers that do not include `linkpy_dlfcn.h` are not affected.
 This needs libffi, as above. Lua, VM hosts and the uniqtype mode do not support it.
-See the `python_dlfcn` and `python_home` tests.
+See the `python_typed_dlsym`, `python_dlfcn` and `python_home` tests.
 
 ## Hosting in a long-running program
 

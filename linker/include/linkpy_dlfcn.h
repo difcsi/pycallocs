@@ -2,15 +2,17 @@
 #define LINKPY_DLFCN_H
 
 /* <dlfcn.h>, also for Python modules: a name that ends in .py is a module's.
- * To be included by a stub header, whose function typedefs are then the types
- * linkpy_cast knows:
+ * To be included by a stub header, with the types of the functions:
  *
  *     typedef struct reply handler(struct request r);
  *
  *     void *module = dlopen("wsgi.py", RTLD_NOW);
- *     handler *application = linkpy_cast(dlsym(module, "application"), handler);
+ *     handler *application = dlsym(module, "application");
  *     if (application == NULL)
  *         fprintf(stderr, "%s\n", dlerror());
+ *
+ * The module's own header, wsgi.py.h, says `extern handler application;`, and linkpytypes
+ * makes wsgi.py-types.so of it. RTLD_LAZY opens a module without that, for linkpy_cast.
  */
 #include <dlfcn.h>
 #include <string.h>
