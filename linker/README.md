@@ -428,6 +428,7 @@ iteration ended).
 |---|---|
 | struct of a `char` / `unsigned char` pointer and an integer, in that order | `bytes` |
 | the same with a `linkpy_latin1` pointer, such as `linkpy_str` | `str`, as Latin-1, or `bytes` |
+| the same with a `linkpy_utf8` pointer | `str`, as UTF-8 |
 | function pointer without parameters | an iterable, else a callable |
 | function pointer with parameters | a callable |
 | integer or enum, floating-point number, `_Bool` | `int`, `float`, `bool` |
@@ -470,6 +471,7 @@ a Python function and as results of a C function called from Python:
 | C | Python |
 |---|---|
 | struct of a `linkpy_latin1 *` and an integer; `linkpy_str` in `linkpy.h` is one | `str`, from Latin-1 |
+| the same with a `linkpy_utf8 *` | `str`, from UTF-8; bytes that are none become U+FFFD |
 | struct of an `unsigned char *` and an integer | `bytes` |
 | struct of a pointer to structs and an integer | `list` |
 | the same with a `linkpy_dict_len`, the structs being of exactly `key` and `value` | `dict` |
@@ -560,6 +562,7 @@ functions may be NULL.
 | `const char *` | `str`, as UTF-8 without NUL characters, or `None` for NULL |
 | struct of a `const char *` or `const unsigned char *` and an integer | `bytes` or `bytearray` |
 | the same with `const linkpy_latin1 *` | `str`, as Latin-1, `bytes` or `bytearray` |
+| the same with `const linkpy_utf8 *` | `str`, as UTF-8 |
 | struct of a pointer to structs and an integer | list, tuple or other iterable, but no text, bytes or dict, of what each struct takes |
 | any other struct | tuple with one item per member, object with the members as attributes, or `dict` with them as keys |
 | struct with the members `_0`, `_1`, ... | the same tuple, or a list |
@@ -575,7 +578,7 @@ struct message { linkpy_str type; const int *status; const struct bytes *body; }
 void (*send)(void *self, struct message m);     /* send({"type": "start", "status": 200}) */
 ```
 
-`linkpy_latin1` and `linkpy_object` are in `linkpy.h`. C can give a
+`linkpy_latin1`, `linkpy_utf8` and `linkpy_object` are in `linkpy.h`. C can give a
 `linkpy_object` back to Python while it has it. `linkpy_object` arguments and pointers to numbers may be
 left out at the end, and are then NULL. What C gets is only valid until it
 returns, and is not C's to free.

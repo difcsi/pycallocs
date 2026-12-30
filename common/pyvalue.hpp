@@ -78,7 +78,7 @@ consteval bool is_text()
 {
     using Data = [:member_type<T, 0>():];
     using Length = [:member_type<T, 1>():];
-    return std::is_pointer_v<Data> && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<Data>>, latin1> && is_length<Length>;
+    return std::is_pointer_v<Data> && as<Data> != As::Bytes && is_length<Length>;
 }
 
 template <typename T>
@@ -201,7 +201,12 @@ PyObject *text_to_python(const T &text)
 {
     Py_ssize_t n;
     const auto *data = items_of(text, n);
-    return checked(PyUnicode_DecodeLatin1(n ? reinterpret_cast<const char *>(InPlace(data).get()) : "", n, "strict"));
+    const InPlace in(data);
+    const char *characters = n ? reinterpret_cast<const char *>(in.get()) : "";
+    if constexpr (as<decltype(data)> == As::Utf8)
+        return checked(PyUnicode_DecodeUTF8(characters, n, "replace"));
+    else
+        return checked(PyUnicode_DecodeLatin1(characters, n, "strict"));
 }
 
 template <typename T>

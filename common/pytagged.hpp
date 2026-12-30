@@ -23,6 +23,7 @@ namespace linkpy::py {
 
 // linkpy.h's typedefs, as types C++ tells from char and size_t.
 enum class latin1 : char {};
+enum class utf8 : char {};
 enum class dict_len : std::size_t {};
 enum class data_len : std::size_t {};
 using held_self = struct HeldBlock *;
@@ -246,35 +247,76 @@ inline bool is_text_proxy(PyObject *value)
         && PyObject_IsInstance(value, reinterpret_cast<PyObject *>(&PyUnicode_Type)) == 1;
 }
 
-// Whether `value` is bytes or a body of C's, or, if `text`, a str or a text of C's:
-// then `out` has its data, unless there is an exception. `encoded` keeps what has to be
-// made for it.
-inline bool has_bytes(PyObject *value, bool text, Bytes &out, PyRef &encoded)
+// How C has the characters of text, or that it is none.
+enum class As { Bytes, Latin1, Utf8 };
+template <typename Data, typename Element = std::remove_const_t<std::remove_pointer_t<Data>>>
+constexpr As as = std::is_same_v<Element, latin1> ? As::Latin1 : std::is_same_v<Element, utf8> ? As::Utf8 : As::Bytes;
+
+inline bool is_ascii(const char *data, std::size_t len)
 {
-    if (PyBytes_Check(value))
-        out = {PyBytes_AS_STRING(value), static_cast<std::size_t>(PyBytes_GET_SIZE(value))};
-    else if (text && PyUnicode_Check(value))
-    {
+    const InPlace in(data);
+    unsigned char any = 0;
+    for (std::size_t i = 0; i < len; ++i)
+        any |= static_cast<unsigned char>(in[i]);
+    return any < 0x80;
+}
+
+// The data of a real str; with an exception set if it cannot be that.
+inline void text_bytes(PyObject *text, As as, Bytes &out, PyRef &encoded)
+{
 #if PY_VERSION_HEX < 0x030C0000
-        if (PyUnicode_READY(value) < 0)
-            return true;
+    if (PyUnicode_READY(text) < 0)
+        return;
 #endif
-        if (PyUnicode_KIND(value) == PyUnicode_1BYTE_KIND)
-            out = {reinterpret_cast<const char *>(PyUnicode_1BYTE_DATA(value)), static_cast<std::size_t>(PyUnicode_GET_LENGTH(value))};
-        else if ((encoded.p = PyUnicode_AsLatin1String(value)) != nullptr)
-            out = {PyBytes_AS_STRING(encoded.p), static_cast<std::size_t>(PyBytes_GET_SIZE(encoded.p))};
+    if (as == As::Utf8)
+    {
+        Py_ssize_t n = 0;
+        const char *data = PyUnicode_AsUTF8AndSize(text, &n);
+        out = {data, static_cast<std::size_t>(n)};
+    }
+    else if (PyUnicode_KIND(text) == PyUnicode_1BYTE_KIND)
+        out = {reinterpret_cast<const char *>(PyUnicode_1BYTE_DATA(text)), static_cast<std::size_t>(PyUnicode_GET_LENGTH(text))};
+    else if (PyObject *latin = PyUnicode_AsLatin1String(text))
+    {
+        Py_XDECREF(encoded.p);
+        encoded.p = latin;
+        out = {PyBytes_AS_STRING(latin), static_cast<std::size_t>(PyBytes_GET_SIZE(latin))};
+    }
+}
+
+// Whether `value` is what C can have as that: bytes or a body of C's, but not for UTF-8, or,
+// for text, a str or a text of C's. Then `out` has its data, unless there is an exception.
+// `encoded` keeps what has to be made for it.
+inline bool has_bytes(PyObject *value, As as, Bytes &out, PyRef &encoded)
+{
+    if (PyBytes_Check(value) && as != As::Utf8)
+    {
+        out = {PyBytes_AS_STRING(value), static_cast<std::size_t>(PyBytes_GET_SIZE(value))};
+        return true;
+    }
+    if (PyUnicode_Check(value) && as != As::Bytes)
+    {
+        text_bytes(value, as, out, encoded);
+        return true;
+    }
+    void *address;
+    std::size_t len;
+    const int found = proxy_data == nullptr ? LINKPY_NO_DATA : proxy_data(value, &address, &len);
+    if (found == LINKPY_NO_DATA)
+        return false;
+    const bool text = is_text_proxy(value);
+    if (text ? as == As::Bytes : as == As::Utf8)
+        return false;
+    const char *data = static_cast<const char *>(address);
+    if (data == nullptr && len != 0)
+        PyErr_SetString(PyExc_ReferenceError, "C's memory is gone");
+    else if (text && ((found & LINKPY_IS_UTF8) != 0 || as == As::Utf8) && !is_ascii(data, len))
+    {
+        if ((encoded.p = PyObject_Str(value)) != nullptr)
+            text_bytes(encoded.p, as, out, encoded);
     }
     else
-    {
-        void *data;
-        std::size_t len;
-        const int found = proxy_data == nullptr ? LINKPY_NO_DATA : proxy_data(value, &data, &len);
-        if (found == LINKPY_NO_DATA || (!text && is_text_proxy(value)))
-            return false;
-        if (data == nullptr && len != 0)
-            PyErr_SetString(PyExc_ReferenceError, "C's memory is gone");
-        out = {static_cast<const char *>(data), len, found == LINKPY_STAYS};
-    }
+        out = {data, len, (found & ~LINKPY_IS_UTF8) == LINKPY_STAYS};
     return true;
 }
 
@@ -310,9 +352,6 @@ inline bool release_bytes(const void *address)
     return true;
 }
 
-template <typename Data>
-constexpr bool is_latin1 = std::is_same_v<std::remove_const_t<std::remove_pointer_t<Data>>, latin1>;
-
 // Bytes, or text, and their length: the object's own if C has them as const, until linkpy_release,
 // else copied to a malloc()ed buffer that is C's to free.
 template <typename Buffer>
@@ -324,7 +363,7 @@ bool give_bytes(PyObject *value, Buffer &out)
     using Data = [:std::meta::type_of(data):];
     Bytes bytes;
     PyRef encoded;
-    if (!has_bytes(value, is_latin1<Data>, bytes, encoded) || PyErr_Occurred())
+    if (!has_bytes(value, as<Data>, bytes, encoded) || PyErr_Occurred())
         return false;
     const std::size_t n = bytes.len;
     if (n > max_length<Length>())
@@ -393,7 +432,7 @@ bool arm_takes(PyObject *value)
     {
         Bytes bytes;
         PyRef encoded;
-        const bool takes = has_bytes(value, is_latin1<typename[:std::meta::type_of(members_of<Arm>()[0]):]>, bytes, encoded);
+        const bool takes = has_bytes(value, as<typename[:std::meta::type_of(members_of<Arm>()[0]):]>, bytes, encoded);
         PyErr_Clear();
         return takes;
     }

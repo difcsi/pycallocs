@@ -174,13 +174,13 @@ bool buffer_from_python(PyObject *value, T &out, Arguments &held, const Place &a
     using Data = [:std::meta::type_of(data):];
     Bytes bytes;
     PyRef encoded;
-    if (PyByteArray_Check(value))
+    if (PyByteArray_Check(value) && as<Data> != As::Utf8)
     {
         if (!held.open(value, bytes))
             return failed_at(at);
     }
-    else if (!has_bytes(value, is_latin1<Data>, bytes, encoded))
-        return wrong_type(at, is_latin1<Data> ? "str or bytes" : "bytes", value);
+    else if (!has_bytes(value, as<Data>, bytes, encoded))
+        return wrong_type(at, as<Data> == As::Latin1 ? "str or bytes" : as<Data> == As::Utf8 ? "str" : "bytes", value);
     if (PyErr_Occurred())
         return failed_at(at);
     if (encoded.p != nullptr)

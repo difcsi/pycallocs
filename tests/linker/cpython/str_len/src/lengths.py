@@ -1,6 +1,14 @@
 def show(*args): return ", ".join(map(repr, args)).encode("latin-1")
 show_table = show_names = show
 
+def show_utf8(two): return ascii((two.text, two.more)).encode()
+
+def wide(which): return ("abc", "\xe9\u0151\u20ac\U0001f600", "", b"by\xff", "\ud800", bytearray(b"x"), 5)[which]
+wide_copy = wide
+
+def use_utf8(write):
+    return "\n".join([ascii(write("\u0151" * 3)), ascii(write("")), ascii(write("a\0b")), outcome(write, b"a"), outcome(write, "\ud800"), outcome(write, bytearray(b"x"))]).encode()
+
 def show_line(l): return show(l.number, l.text, [(p.x, p.y) for p in l.points], l.weight, sorted(vars(l)))
 
 def outcome(f, *args):

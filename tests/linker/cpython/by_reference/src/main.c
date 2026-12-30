@@ -498,6 +498,28 @@ static int not_taken(void)
     return 0;
 }
 
+static long utf8_length(void *self, const linkpy_utf8 *text, linkpy_len len)
+{
+    (void) self;
+    return len == 5 && (memcmp(text, "\xc3\xa9\xc5\x91!", 5) == 0 || memcmp(text, "caf\xc3\xa9", 5) == 0) ? 5 : -1;
+}
+static long latin1_length(void *self, const linkpy_latin1 *text, linkpy_len len) { (void) self; return memcmp(text, "caf\xe9", len) == 0 ? (long) len : -1; }
+
+static int wides(void)
+{
+    struct wide *w = malloc(sizeof *w);
+    char *data = malloc(5);
+    memcpy(data, "\xc3\xa9\xc5\x91!", 5);
+    *w = (struct wide) {{data, 5}, TEXT("caf\xe9")};
+    wide *f = linkpy_cast(dlsym(app, "wide"), wide);
+    for (int i = 0; i < 4; i++) {
+        struct wide_text r = f(w, (struct wide_taker) {utf8_length, latin1_length, NULL}, i);
+        CHECK(r.kind == WIDE && r.u.text.len == 5 && memcmp(r.u.text.data, i % 2 ? "caf\xc3\xa9" : "\xc3\xa9\xc5\x91!", 5) == 0);
+        linkpy_release(r.u.text.data);
+    }
+    return 0;
+}
+
 int main(void)
 {
     app = dlopen("app.py", RTLD_NOW);
@@ -507,7 +529,7 @@ int main(void)
         return 0;
     }
     if (structs() || members() || arguments() || calls() || gives() || given_back() || texts() || values() || others() || same_address() || nested_text() || threads()
-        || not_taken())
+        || not_taken() || wides())
         return 1;
     printf("by_reference: ok\n");
     return 0;

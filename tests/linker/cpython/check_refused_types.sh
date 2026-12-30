@@ -68,6 +68,11 @@ refused same_kind "$(tagged 'E, A, B' 'int i; long l;') $f" \
     "return type 'struct s': arms 'i' and 'l' both take a Python int"
 refused const_and_copy "$(tagged 'E, A, B' 'struct { const unsigned char *data; unsigned long len; } own; struct { unsigned char *data; unsigned long len; } copy;') $f" \
     "return type 'struct s': arms 'own' and 'copy' both take a Python bytes"
+utf8_arm='struct { const linkpy_utf8 *data; unsigned long len; } wide;'
+refused two_texts "#include \"linkpy.h\"
+$(tagged 'E, A, B' "linkpy_str latin; $utf8_arm") $f" "return type 'struct s': arms 'latin' and 'wide' both take a Python str"
+refused two_utf8 "#include \"linkpy.h\"
+$(tagged 'E, A, B' "$utf8_arm struct { linkpy_utf8 *data; unsigned long len; } copy;") $f" "return type 'struct s': arms 'wide' and 'copy' both take a Python str"
 refused no_end "$(tagged 'E, A' 'int (*next)(void);') $f" \
     "return type 'struct s': arm 'next' takes no parameters, so it must return a tagged struct with a no-value tag"
 refused fn_parameter "struct v { union { int i; float f; } u; }; $(tagged 'E, A' 'int (*g)(struct v x);') $f" \
@@ -402,7 +407,7 @@ refused ref_empty "${casts}struct in { int n; char z[0]; }; typedef int h(struct
 refused ref_empty_struct "${casts}struct e { }; struct in { int n; struct e z; }; typedef int h(struct in *b);" "parameter 1: 'z' has no size"
 refused ref_system "${casts}#include <time.h>
 typedef int h(const struct timespec *t);" "parameter 1: 'struct timespec' is defined by a system header"
-refused ref_char_len "${casts}typedef int h(const char *p, linkpy_len n);" "parameter 1: a char \* with a linkpy_len has to be a linkpy_latin1 \* or unsigned char \*"
+refused ref_char_len "${casts}typedef int h(const char *p, linkpy_len n);" "parameter 1: a char \* with a linkpy_len has to be a linkpy_latin1 \*, linkpy_utf8 \* or unsigned char \*"
 arm='struct s { enum { E, A } kind; union { int (*g)'
 of='m\.f'
 compiled arm_addresses "#include <time.h>

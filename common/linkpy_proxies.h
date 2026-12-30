@@ -12,14 +12,16 @@ extern "C" {
 
 typedef struct _object PyObject;
 
-enum linkpy_kind { LINKPY_MEMBERS, LINKPY_TEXT, LINKPY_BYTES, LINKPY_LIST, LINKPY_DICT, LINKPY_VALUE };
+/* TEXT is Latin-1; in UTF8 what is none is U+FFFD. */
+enum linkpy_kind { LINKPY_MEMBERS, LINKPY_TEXT, LINKPY_BYTES, LINKPY_LIST, LINKPY_DICT, LINKPY_VALUE, LINKPY_UTF8 };
 
 /* READONLY: C has it as const. Of a slot with POINTER, what it points to; of a shape, what
  * data points to; else the memory itself, with the structs in it. */
 enum { LINKPY_POINTER = 1, LINKPY_READONLY = 2 };
 
-/* Of data_of. MOVES: C's memory that cannot stay after the call, and is copied then. */
-enum { LINKPY_NO_DATA, LINKPY_STAYS, LINKPY_MOVES };
+/* Of data_of. MOVES: C's memory that cannot stay after the call, and is copied then.
+ * With IS_UTF8 for a text proxy that is UTF8. */
+enum { LINKPY_NO_DATA, LINKPY_STAYS, LINKPY_MOVES, LINKPY_IS_UTF8 = 4 };
 
 struct linkpy_shape;
 struct linkpy_slot {                    /* a member, an item, a key or a value */
@@ -52,7 +54,7 @@ struct linkpy_proxies {
      * outlive the call raises ReferenceError from now on. */
     void (*end)(PyObject *call);
     PyObject *(*lend)(void *address, const struct linkpy_shape *shape, int flags, PyObject *call);
-    PyObject *(*lend_data)(void *data, size_t len, enum linkpy_kind kind, int flags, PyObject *call);   /* text or bytes */
+    PyObject *(*lend_data)(void *data, size_t len, enum linkpy_kind kind, int flags, PyObject *call);   /* TEXT, BYTES or UTF8 */
     PyObject *(*adopt)(void *block, ptrdiff_t len);                 /* a body that C gives away; -1: the block's size */
     PyObject *(*hold)(void *block);     /* an object that keeps a block of the heap; C calls free() when it is done with it */
     int (*data_of)(PyObject *object, void **data, size_t *len);     /* of a text or body proxy; NO_DATA for any other object */

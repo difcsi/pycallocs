@@ -100,7 +100,7 @@ void PyObject_into_array(PyObject *obj, T &dest, const char *field)
     const char *buf;
     Py_ssize_t n;
     PyRef encoded;
-    if (Bytes bytes; has_bytes(obj, false, bytes, encoded))
+    if (Bytes bytes; has_bytes(obj, As::Bytes, bytes, encoded))
     {
         if (PyErr_Occurred())
             throw std::runtime_error(std::string("field '") + field + "': " + take_exception(false));

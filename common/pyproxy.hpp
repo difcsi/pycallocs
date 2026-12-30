@@ -99,7 +99,7 @@ consteval linkpy_kind kind_of()
     if constexpr (is_tuple<T>())
         return LINKPY_VALUE;
     else if constexpr (is_text<T>())
-        return LINKPY_TEXT;
+        return as<typename[:member_type<T, 0>():]> == As::Utf8 ? LINKPY_UTF8 : LINKPY_TEXT;
     else if constexpr (is_bytes<T>())
         return LINKPY_BYTES;
     else if constexpr (is_list<T>())

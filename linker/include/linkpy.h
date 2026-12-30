@@ -7,7 +7,10 @@
  * char * is UTF-8. */
 typedef char linkpy_latin1;
 
-/* The standard way to store it. */
+/* Text in UTF-8, in the same way. To Python, bytes that are none become U+FFFD. */
+typedef char linkpy_utf8;
+
+/* The standard way to store Latin-1. */
 typedef struct linkpy_str { const linkpy_latin1 *data; size_t len; } linkpy_str;
 
 /* The length of the pointer right before it, among members or parameters: the two are
