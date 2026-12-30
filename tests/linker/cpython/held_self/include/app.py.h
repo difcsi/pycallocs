@@ -1,4 +1,4 @@
-#include "linkpy.h"
+#include "linkpy_dlfcn.h"
 
 /* State of C's that lives as long as Python has one of the functions. */
 struct ask { long (*fn)(void *self); linkpy_self self; };
@@ -12,3 +12,8 @@ extern struct reply kept(void);
 extern struct reply drop(int in_thread);
 extern struct reply drops(struct ask a);
 extern struct reply same(struct both a, struct both b);
+
+/* For linkpy_cast: a state in what C passes, and in a struct in it. */
+struct named { linkpy_str name; struct add add; };
+typedef struct reply keep_more(struct ask a, struct named b);
+typedef struct reply ask_all(void);

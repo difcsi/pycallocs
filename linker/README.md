@@ -690,7 +690,7 @@ follows the object. Three things are to be known:
 * In a library loaded with `dlopen`, `pthread_create` is the C library's, and Alaska does
   not see the thread start. It must call `alaska_join_thread()` before it calls Python.
   LinkPy does this for Python's own threads.
-* An `extern` function that is given structs from the heap should be declared
+* An `extern` function that is given structs from the heap, or a `linkpy_self`, should be declared
   `LINKPY_TAKES_HANDLES`, as described for generated headers.
 * A block of 65 535 bytes or more is no handle and is not collected. A body that large is
   freed with its proxy. An array of structs that large is not freed.

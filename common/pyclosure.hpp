@@ -113,9 +113,26 @@ struct OwnOrigin
 };
 
 // Alaska passes a function pointer it does not know addresses, from which the memory may
-// move away. One of functions that lend gets handles.
+// move away. One of functions that lend, or that Python holds memory for, gets handles.
 extern "C" void alaska_add_handle_callee(void *fn) __attribute__((weak));
 extern "C" void alaska_remove_handle_callee(void *fn) __attribute__((weak));
+
+// Whether there is a linkpy_self in a T, not behind a pointer.
+template <typename T>
+consteval bool has_held_self()
+{
+    if constexpr (std::is_same_v<T, held_self>)
+        return true;
+    else if constexpr (std::is_class_v<T> || std::is_union_v<T>)
+    {
+        bool found = false;
+        template for (constexpr auto member : members_of<T>())
+            found = found || has_held_self<std::remove_cv_t<typename[:std::meta::type_of(member):]>>();
+        return found;
+    }
+    else
+        return false;
+}
 
 struct Closure
 {
@@ -267,7 +284,7 @@ struct ClosureMaker<R (*)(Args...)>
             PyErr_SetString(PyExc_MemoryError, "libffi cannot make a closure");
             return nullptr;
         }
-        if constexpr ((is_struct_pointer<Args> || ...) || (std::is_same_v<Args, data_len> || ...))
+        if constexpr ((is_struct_pointer<Args> || ...) || (std::is_same_v<Args, data_len> || ...) || (has_held_self<Args>() || ...))
             if (alaska_add_handle_callee != nullptr)
             {
                 alaska_add_handle_callee(c->code);

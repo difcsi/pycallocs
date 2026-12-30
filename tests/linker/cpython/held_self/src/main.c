@@ -29,6 +29,32 @@ static void overwrite(void)
 }
 #define THREE(s) (struct ask) {ask_state, (s)}, (struct add) {add_state, (s)}, (struct both) {ask_state, add_state, (s)}
 
+/* Every second of many blocks, so that Alaska moves them together. */
+static int many(void)
+{
+    enum { COUNT = 2000 };
+    static struct state *states[COUNT];
+    void *app = dlopen("app.py", RTLD_NOW);
+    keep_more *keep = linkpy_cast(dlsym(app, "keep_more"), keep_more);
+    ask_all *all = linkpy_cast(dlsym(app, "ask_all"), ask_all);
+    CHECK(keep != NULL && all != NULL);
+    for (int i = 0; i < COUNT; i++) {
+        states[i] = make_state();
+        states[i]->n = i;
+    }
+    for (int i = 0; i < COUNT; i++) {
+        if (i % 2 == 0)
+            CHECK(keep((struct ask) {ask_state, states[i]}, (struct named) {{"n", 1}, {add_state, states[i]}}).u.number == i / 2 + 1);
+        free(states[i]);
+        states[i] = NULL;
+    }
+    CHECK(all().u.number == COUNT / 2);
+    linkpy_release(keep);
+    linkpy_release(all);
+    CHECK(dlclose(app) == 0);
+    return 0;
+}
+
 int main(void)
 {
     if (getenv("HELD_SELF_FAILS") != NULL) {
@@ -57,6 +83,7 @@ int main(void)
         free(s);
     }
     CHECK(memory_in_use() < before + GROWTH);
+    CHECK(many() == 0);
 
     struct state *s = make_state();
     CHECK(same((struct both) {ask_state, add_state, s}, (struct both) {ask_state, add_state, s}).u.number == 1);
