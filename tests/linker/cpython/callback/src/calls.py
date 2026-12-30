@@ -81,7 +81,6 @@ def wrong_types():
     raises(TypeError, call, b=1, says="argument 4: expected bool, not int")
     raises(TypeError, call, s=b"x", says="argument 5: expected str or None, not bytes")
     raises(TypeError, call, bytes="x", says="argument 6: expected bytes, not str")
-    raises(TypeError, call, bytes=bytearray(b"x"), says="argument 6: expected bytes, not bytearray")
     raises(TypeError, call, latin=None, says="argument 7: expected str or bytes, not NoneType")
     raises(TypeError, call, p=5, says="argument 9: expected a tuple of 2 items or an object with attribute 'x', not int")
 
@@ -90,7 +89,6 @@ def wrong_headers():
            says="argument 8, item 0, member 'value': expected str or bytes, not int")
     raises(TypeError, call, headers=[("a", "b"), ("a", "b", "c")],
            says="argument 8, item 1: expected a tuple of 2 items or an object with attribute 'name', not a tuple of 3")
-    raises(TypeError, call, headers=(h for h in [("a", "b")]), says="argument 8: expected a list or tuple, not generator")
     raises(TypeError, call, headers={"a": "b"}, says="argument 8: expected a list or tuple, not dict")
 
 def does_not_fit():

@@ -245,6 +245,11 @@ static int objects(void)
 
     linkpy_object none = nothing();
     CHECK(none != NULL && linkpy_cast(none, make) == NULL && error_is("TypeError: 'NoneType' object is not callable"));
+    none = nothing();
+    CHECK(nothing() == none);
+    linkpy_release(none);
+    CHECK(dlsym(none, "__class__") != NULL && dlsym(none, "nope") == NULL
+          && error_is("AttributeError: 'NoneType' object has no attribute 'nope'"));
     linkpy_release(none);
     CHECK(boom() == NULL && linkpy_cast(NULL, make) == NULL && error_is("ValueError: boom"));
 
@@ -321,6 +326,28 @@ static int argument(void)
     return 0;
 }
 
+/* What C releases in a function called from Python it can still return. */
+static linkpy_object released(void *made, linkpy_object object)
+{
+    linkpy_object new = (*(make **) made)();
+    (void) object;
+    linkpy_release(new);
+    return new;
+}
+
+static int returned(void)
+{
+    void *app = dlopen("app.py", RTLD_NOW);
+    visit *visit_new = linkpy_cast(dlsym(app, "visit_new"), visit);
+    make *make_new = linkpy_cast(dlsym(app, "make_new"), make);
+    for (int i = 0; i < 1000; i++)
+        CHECK(visit_new((struct visitor) {released, &make_new}) == 1);
+    linkpy_release(visit_new);
+    linkpy_release(make_new);
+    CHECK(dlclose(app) == 0);
+    return 0;
+}
+
 /* From object to object, giving each back. */
 static int chain(void)
 {
@@ -393,6 +420,7 @@ int main(void)
     TRY(chain);
     TRY(passed_on);
     TRY(argument);
+    TRY(returned);
     TRY(libraries);
     TRY(references);
     TRY(cast_references);

@@ -52,6 +52,48 @@ static struct line do_make(void *self, linkpy_str text)
     return l;
 }
 
+/* U+00E9, U+0151, U+20AC, U+1F600 */
+#define WIDE "\xc3\xa9\xc5\x91\xe2\x82\xac\xf0\x9f\x98\x80"
+#define UTF8(s) ((struct utf8) STR(s))
+static struct utf8 do_write_utf8(void *self, const linkpy_utf8 *text, linkpy_len len)
+{
+    static char kept[64];
+    memcpy(kept, text, len);
+    kept[len] = (char) *(int *) self;
+    return (struct utf8) { kept, len + 1 };
+}
+static void utf8(void)
+{
+    is("utf8", show_utf8((struct two) { UTF8(WIDE), "b", 1 }), "('\\xe9\\u0151\\u20ac\\U0001f600', 'b')");
+    is("utf8 empty", show_utf8((struct two) { (struct utf8) { NULL, 0 }, "", 0 }), "('', '')");
+    is("utf8 wrong", show_utf8((struct two) { UTF8("a\xff\xc5"), "\xe9t", 2 }), "('a\\ufffd\\ufffd', '\\ufffdt')");
+    static const struct { int kind; const char *text; size_t len; } results[] = {
+        { WIDE_KEPT, "abc", 3 }, { WIDE_KEPT, WIDE, 11 }, { WIDE_KEPT, "", 0 }, { WIDE_BYTES, "by\xff", 3 }, { WIDE_ERROR }, { WIDE_ERROR }, { WIDE_ERROR } };
+    for (int i = 0; i < 7; i++) {
+        struct wide w = wide(i);
+        const char *data = w.kind == WIDE_KEPT ? w.u.kept.data : (char *) w.u.bytes.data;
+        size_t len = w.kind == WIDE_KEPT ? w.u.kept.len : w.u.bytes.len;
+        if ((int) w.kind != results[i].kind || (w.kind != WIDE_ERROR && (len != results[i].len || memcmp(data, results[i].text, len) != 0))) {
+            printf("wide(%d): %d\n", i, w.kind);
+            failed = 1;
+        }
+        if (w.kind == WIDE_KEPT) linkpy_release(w.u.kept.data);
+        if (w.kind == WIDE_BYTES) free(w.u.bytes.data);
+        struct wide_copy c = wide_copy(i);
+        if ((c.kind == COPY) != (i < 3) || (c.kind == COPY && (c.u.copy.len != results[i].len || memcmp(c.u.copy.data, results[i].text, c.u.copy.len) != 0))) {
+            printf("wide_copy(%d): %d\n", i, c.kind);
+            failed = 1;
+        }
+        if (c.kind == COPY) free(c.u.copy.data);
+    }
+    int end = '!';
+    is("use_utf8", use_utf8((struct wide_sink) { do_write_utf8, &end }),
+       "'\\u0151\\u0151\\u0151!'\n'!'\n'a\\x00b!'\n"
+       "TypeError: wide_sink() argument 1: expected str, not bytes\n"
+       "UnicodeEncodeError: 'utf-8' codec can't encode character '\\ud800' in position 0: surrogates not allowed\n"
+       "TypeError: wide_sink() argument 1: expected str, not bytearray");
+}
+
 int main(void)
 {
     linkpy_str text = STR("caf\xe9"), empty = { NULL, 0 };
@@ -85,6 +127,7 @@ int main(void)
        "TypeError: adder() argument 1, item 0: expected a tuple of 2 items or an object with attribute 'x', not a tuple of 1\n"
        "TypeError: adder() argument 1: expected a list or tuple, not int\n"
        "TypeError: taker() argument 1: expected a tuple of 4 items or an object with attribute 'number', not a tuple of 3");
+    utf8();
     if (!failed) puts("lengths: ok");
     return failed;
 }

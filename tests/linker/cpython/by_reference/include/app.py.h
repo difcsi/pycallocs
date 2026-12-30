@@ -102,5 +102,18 @@ struct status_caller { struct reply (*fn)(void *self, linkpy_object environ); vo
 typedef struct status give_text(linkpy_object environ);
 typedef struct reply calls_back(const struct environ *environ, struct status_caller c);
 
+/* Text in UTF-8, lent; and what C is given of it. */
+struct utf8 { const linkpy_utf8 *data; size_t len; };
+struct wide { struct utf8 text; linkpy_str latin; };
+struct wide_text { enum { NO_WIDE, WIDE } kind; union { struct utf8 text; } u; };
+struct wide_taker { long (*utf8)(void *self, const linkpy_utf8 *text, linkpy_len len); long (*latin1)(void *self, const linkpy_latin1 *text, linkpy_len len); void *self; };
+typedef struct wide_text wide(const struct wide *w, struct wide_taker t, int which);
+
 struct buffer { unsigned char *data; int n; int m; };
 extern int take(struct buffer b);
+
+/* What C lent, as an argument of a C function: a dict for a struct, a list for an array. */
+struct taken { linkpy_str text; const long *number; const long *missing; };
+struct const_inners { const struct inner *items; size_t len; };
+struct taker { long (*fn)(void *self, struct taken t, struct const_inners inners); void *self; };
+typedef struct reply echoes(const struct environ *environ, const struct lengths *l, struct taker t);

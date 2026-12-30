@@ -9,7 +9,7 @@
 
 namespace linkpy::py {
 
-inline const linkpy_proxies &proxies()
+inline const linkpy_proxies &proxies(const char *what = "by reference")
 {
     static const linkpy_proxies *api = nullptr;
     if (api == nullptr)
@@ -20,7 +20,7 @@ inline const linkpy_proxies &proxies()
             ? nullptr : static_cast<const linkpy_proxies *>(PyCapsule_Import("allocs._linkpy", 0));
         if (found == nullptr)
         {
-            throw Unconvertible("by reference needs the allocs module of pycallocs, run under liballocs ("
+            throw Unconvertible(std::string(what) + " needs the allocs module of pycallocs, run under liballocs ("
                                 + take_exception(false) + ")");
         }
         if (found->version != LINKPY_PROXIES_VERSION)
@@ -30,6 +30,17 @@ inline const linkpy_proxies &proxies()
         proxy_data = found->data_of;
     }
     return *api;
+}
+
+// What keeps the block that `functions`' linkpy_self points to, a new reference; nullptr if
+// there is none, or C has declared a void *self.
+template <typename T>
+PyObject *hold_self(const T &functions)
+{
+    if constexpr (std::is_same_v<typename[:std::meta::type_of(members_of<T>().back()):], held_self>)
+        if (void *self = functions.[:members_of<T>().back():]; self != nullptr)
+            return checked(proxies("linkpy_self").hold(self));
+    return nullptr;
 }
 
 // What one call from C lends. When it ends, Python keeps copies of what C may free.
@@ -80,7 +91,7 @@ constexpr bool is_number = std::is_arithmetic_v<T>;
 
 template <typename T>
 constexpr bool is_struct_pointer = std::is_pointer_v<T> && std::is_class_v<std::remove_pointer_t<T>>
-    && !std::is_same_v<T, ::linkpy_object *>;
+    && !std::is_same_v<T, ::linkpy_object *> && !std::is_same_v<T, held_self>;
 
 template <typename T>
 consteval linkpy_kind kind_of()
@@ -88,7 +99,7 @@ consteval linkpy_kind kind_of()
     if constexpr (is_tuple<T>())
         return LINKPY_VALUE;
     else if constexpr (is_text<T>())
-        return LINKPY_TEXT;
+        return as<typename[:member_type<T, 0>():]> == As::Utf8 ? LINKPY_UTF8 : LINKPY_TEXT;
     else if constexpr (is_bytes<T>())
         return LINKPY_BYTES;
     else if constexpr (is_list<T>())

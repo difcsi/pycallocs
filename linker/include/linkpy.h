@@ -7,7 +7,10 @@
  * char * is UTF-8. */
 typedef char linkpy_latin1;
 
-/* The standard way to store it. */
+/* Text in UTF-8, in the same way. To Python, bytes that are none become U+FFFD. */
+typedef char linkpy_utf8;
+
+/* The standard way to store Latin-1. */
 typedef struct linkpy_str { const linkpy_latin1 *data; size_t len; } linkpy_str;
 
 /* The length of the pointer right before it, among members or parameters: the two are
@@ -17,6 +20,11 @@ typedef size_t linkpy_len;
 /* The length of a dict: a struct of a pointer to structs of key and value, and
  * this. With any other integer it is a list. */
 typedef size_t linkpy_dict_len;
+
+/* As the last member of a struct of functions, in place of its void *self: Python holds
+ * the block of the heap that it points to as long as it has one of the functions, so C may
+ * free() it as soon as it is done with it. For programs that run under liballocs. */
+typedef void *linkpy_self;
 
 /* Any Python object, which C can only compare with NULL: None, or left out. */
 typedef struct linkpy_any *linkpy_object;
@@ -32,7 +40,8 @@ extern "C" {
 
 /* Give back a function pointer, linkpy_object or const data that a function written in
  * Python returned, or what linkpy_cast made. Call it once for each, when done with it;
- * NULL is ignored. (Data that is not const is a copy, for free().) */
+ * NULL is ignored. A linkpy_object released in a function called from Python can still be
+ * the result of that function. (Data that is not const is a copy, for free().) */
 void linkpy_release(void (*fn)(void)) LINKPY_TAKES_HANDLES;
 #define linkpy_release(fn) linkpy_release((void (*)(void)) (fn))
 

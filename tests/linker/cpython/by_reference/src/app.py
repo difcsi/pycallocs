@@ -298,3 +298,21 @@ def calls_back(environ, c):
 
 def take(b):
     return 1
+
+
+def echoes(environ, l, take):
+    assert take(environ, l.inners) == 4 - 5 + 2 + 1
+    environ["number"] = 7
+    assert take(environ, list(l.inners)) == 4 + 7 + 2 + 1
+    return 1
+
+
+def wide(w, t, which):
+    texts = ("\xe9\u0151!", "caf\xe9")
+    assert (w.text, w.latin) == texts and type(w.text) is not str and isinstance(w.text, str)
+    assert t.utf8(w.text) == 5 and t.utf8(w.latin) == 5 and t.latin1(w.latin) == 4
+    assert t.utf8(texts[0]) == 5
+    try:
+        t.latin1(w.text)
+    except UnicodeEncodeError:
+        return (w.text, w.latin, *texts)[which]

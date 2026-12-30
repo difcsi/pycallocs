@@ -100,7 +100,7 @@ void PyObject_into_array(PyObject *obj, T &dest, const char *field)
     const char *buf;
     Py_ssize_t n;
     PyRef encoded;
-    if (Bytes bytes; has_bytes(obj, false, bytes, encoded))
+    if (Bytes bytes; has_bytes(obj, As::Bytes, bytes, encoded))
     {
         if (PyErr_Occurred())
             throw std::runtime_error(std::string("field '") + field + "': " + take_exception(false));
@@ -274,7 +274,7 @@ consteval bool is_bound()
         const auto m = std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::current());
         return m.size() == 2 && std::meta::is_pointer_type(std::meta::type_of(m[0]))
             && std::meta::is_function_type(std::meta::remove_pointer(std::meta::type_of(m[0])))
-            && std::meta::type_of(m[1]) == ^^void *;
+            && is_self(std::meta::type_of(m[1]));
     }
     else
         return false;

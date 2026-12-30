@@ -491,6 +491,29 @@ if(LINKPY_FFI_LIB)
     # dlfcn_types: a stub library with types and no functions.
     add_linkpy_test(dlfcn_types LANG python PRELINK)
 
+    # held_self: Python holds the memory that linkpy_self points to; messages: memory that
+    # cannot be held, and without the extension.
+    if(LINKPY_BYREF_TESTS)
+        add_linkpy_test(held_self LANG python PRELINK)
+        get_test_property(python_held_self ENVIRONMENT _held_plain_env)
+        foreach(_test python_held_self python_held_self_prelinked)
+            target_compile_options(${_test}_main PRIVATE -g)
+            linkpy_run_with_allocs(${_test})
+        endforeach()
+        add_linkpy_alaska_twin(held_self ALLOCS)
+        get_test_property(python_held_self ENVIRONMENT _held_env)
+        add_test(NAME python_held_self_messages
+            COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_tagged_messages.sh" $<TARGET_FILE:python_held_self_main>
+                    "^linkpy: ERROR: app\\.drops: argument 1: ValueError: 0x[0-9a-f]* is no block of the heap that can be held$")
+        set_tests_properties(python_held_self_messages PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/held_self" ENVIRONMENT "${_held_env}")
+        add_test(NAME python_held_self_no_allocs
+            COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_tagged_messages.sh" $<TARGET_FILE:python_held_self_main>
+                    "^linkpy: ERROR: app\\.drops: argument 1: linkpy_self needs the allocs module of pycallocs, run under liballocs (ModuleNotFoundError: ")
+        set_tests_properties(python_held_self_no_allocs PROPERTIES
+            WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/held_self" ENVIRONMENT "${_held_plain_env};HELD_SELF_FAILS=1")
+    endif()
+
     # python_home: linkpy_python_home with a venv, an installation, a directory that is
     # neither, too late, and not at all.
     add_linkpy_test(python_home LANG python PRELINK)
@@ -569,6 +592,11 @@ add_test(NAME python_values_messages
 set_tests_properties(python_values_messages PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/values"
     ENVIRONMENT "${_values_env}")
+
+# messages: dicts where C functions take structs, with keys that may be missing, and what
+# else Python may pass for structs, arrays and bytes.
+add_linkpy_test(messages LANG python PRELINK)
+add_linkpy_alaska_twin(messages)
 
 # str_len: linkpy_str, and a pointer and its linkpy_len as one value among members
 # and parameters.

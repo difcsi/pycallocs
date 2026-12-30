@@ -141,12 +141,20 @@ void close_object(PyObject *object) noexcept
 
 static thread_local RaiseScope *raise_scope = nullptr;
 
-RaiseScope::RaiseScope() noexcept : outer(raise_scope) { raise_scope = this; }
+RaiseScope::RaiseScope(bool returns_object) noexcept : outer(raise_scope), returns_object(returns_object) { raise_scope = this; }
 
 RaiseScope::~RaiseScope()
 {
     raise_scope = outer;
     std::free(message);
+    for (PyObject *object : released)
+        Py_DECREF(object);
+}
+
+void RaiseScope::keep(PyObject *object)
+{
+    if (raise_scope != nullptr && raise_scope->returns_object)
+        raise_scope->released.push_back(Py_NewRef(object));
 }
 
 bool RaiseScope::set(const char *message) noexcept

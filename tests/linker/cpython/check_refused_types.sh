@@ -68,6 +68,11 @@ refused same_kind "$(tagged 'E, A, B' 'int i; long l;') $f" \
     "return type 'struct s': arms 'i' and 'l' both take a Python int"
 refused const_and_copy "$(tagged 'E, A, B' 'struct { const unsigned char *data; unsigned long len; } own; struct { unsigned char *data; unsigned long len; } copy;') $f" \
     "return type 'struct s': arms 'own' and 'copy' both take a Python bytes"
+utf8_arm='struct { const linkpy_utf8 *data; unsigned long len; } wide;'
+refused two_texts "#include \"linkpy.h\"
+$(tagged 'E, A, B' "linkpy_str latin; $utf8_arm") $f" "return type 'struct s': arms 'latin' and 'wide' both take a Python str"
+refused two_utf8 "#include \"linkpy.h\"
+$(tagged 'E, A, B' "$utf8_arm struct { linkpy_utf8 *data; unsigned long len; } copy;") $f" "return type 'struct s': arms 'wide' and 'copy' both take a Python str"
 refused no_end "$(tagged 'E, A' 'int (*next)(void);') $f" \
     "return type 'struct s': arm 'next' takes no parameters, so it must return a tagged struct with a no-value tag"
 refused fn_parameter "struct v { union { int i; float f; } u; }; $(tagged 'E, A' 'int (*g)(struct v x);') $f" \
@@ -402,7 +407,7 @@ refused ref_empty "${casts}struct in { int n; char z[0]; }; typedef int h(struct
 refused ref_empty_struct "${casts}struct e { }; struct in { int n; struct e z; }; typedef int h(struct in *b);" "parameter 1: 'z' has no size"
 refused ref_system "${casts}#include <time.h>
 typedef int h(const struct timespec *t);" "parameter 1: 'struct timespec' is defined by a system header"
-refused ref_char_len "${casts}typedef int h(const char *p, linkpy_len n);" "parameter 1: a char \* with a linkpy_len has to be a linkpy_latin1 \* or unsigned char \*"
+refused ref_char_len "${casts}typedef int h(const char *p, linkpy_len n);" "parameter 1: a char \* with a linkpy_len has to be a linkpy_latin1 \*, linkpy_utf8 \* or unsigned char \*"
 arm='struct s { enum { E, A } kind; union { int (*g)'
 of='m\.f'
 compiled arm_addresses "#include <time.h>
@@ -422,4 +427,20 @@ struct all { struct text t; struct bytes b; struct ins i; struct items d; struct
     struct { const linkpy_latin1 *data; size_t len; } inside; struct { int _0; int _1; } pair; char name[4]; const char *s; };
 typedef void h(const struct all *a, struct text *t, const struct bytes *b, struct ins *i, struct items *d, struct cb *c, struct obj *o, struct tup *p, struct tag *g, const any *y,
     struct plains v, struct tup *n, linkpy_len m);"
+
+# Members of a struct from Python that point to const: optional.
+of='m\.f'
+compiled optional_members "#include \"linkpy.h\"
+struct part { const unsigned char *data; linkpy_len len; }; struct parts { const struct part *items; size_t len; };
+struct message { linkpy_str type; const int *status; const struct parts *parts; const struct part *body; const _Bool *more; const char *text; };
+struct cb { void (*fn)(void *s, struct message m); void *self; }; extern int f(struct cb c);"
+source=$(tr -s ' \n' '  ' < "$tmp/stub.cpp" | sed 's/\* /*/g')
+has 'struct message { struct linkpy_str type; const int *status; const struct parts *parts; const struct part *body; const bool *more; const char *text; };'
+refused optional_not_const "struct part { int x; }; struct message { int n; struct part *p; }; struct cb { void (*fn)(void *s, struct message m); void *self; }; extern int f(int a, struct cb c);" \
+    "parameter 'c': argument 1 of its function, 'struct message': takes no Python value (member 'p')"
+refused optional_unknown "struct part; struct message { int n; const struct part *p; }; struct cb { void (*fn)(void *s, struct message m); void *self; }; extern int f(int a, struct cb c);" \
+    "parameter 'c': argument 1 of its function, 'struct message': takes no Python value (member 'p')"
+refused optional_system "#include <time.h>
+struct message { int n; const struct timespec *p; }; struct cb { void (*fn)(void *s, struct message m); void *self; }; extern int f(int a, struct cb c);" \
+    "parameter 'c': argument 1 of its function, 'struct message': 'struct timespec' is defined by a system header (member 'p')"
 echo "refused_types: ok"

@@ -28,7 +28,21 @@ struct adder  { int (*add)(void *self, const struct point *points, linkpy_len le
 struct taker  { double (*take)(void *self, struct line line); void *self; };
 struct maker  { struct line (*make)(void *self, linkpy_str text); void *self; };
 
+/* Text in UTF-8. */
+struct utf8 { const linkpy_utf8 *data; size_t len; };
+struct wide {
+    enum { WIDE_ERROR, WIDE_KEPT, WIDE_BYTES } kind;
+    union { struct { const linkpy_utf8 *data; linkpy_len len; } kept; struct { unsigned char *data; size_t len; } bytes; } u;
+};
+struct wide_copy { enum { COPY_ERROR, COPY } kind; union { struct { linkpy_utf8 *data; size_t len; } copy; } u; };
+struct wide_sink { struct utf8 (*write)(void *self, const linkpy_utf8 *text, linkpy_len len); void *self; };
+
 extern struct reply show(linkpy_str text);
+struct two { struct utf8 text; const linkpy_utf8 *more; linkpy_len more_len; };
+extern struct reply show_utf8(struct two two);
+extern struct wide wide(int which);
+extern struct wide_copy wide_copy(int which);
+extern struct reply use_utf8(struct wide_sink s);
 extern struct reply show_table(struct table t);
 extern struct reply show_names(struct names n);
 extern struct reply show_line(struct line l);

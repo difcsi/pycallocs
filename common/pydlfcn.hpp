@@ -3,8 +3,11 @@
 // Included by a linkstub only if a stub header includes that.
 #include <algorithm>
 #include <atomic>
+#include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include "pyclosure.hpp"
 #include "pyobject.hpp"
@@ -72,6 +75,11 @@ struct Symbol
     }
 };
 
+struct TextHash
+{
+    std::size_t operator()(const PyText &text) const { return std::hash<std::string_view>()(text); }
+};
+
 // Why an address in C's hands is valid: a module until its last dlclose, a
 // function's result until its last linkpy_release, a call of a C function for
 // its arguments. It also keeps all that was
@@ -79,7 +87,7 @@ struct Symbol
 struct Owner
 {
     std::size_t uses = 0;
-    std::vector<void *> keeps{};
+    std::vector<void *, PyAllocator<void *>> keeps{};
 };
 
 // An address that C has: a function to cast if the object is callable, else
@@ -88,14 +96,19 @@ struct Handle
 {
     PyObject *object;
     Symbol *symbol;
-    OwnOrigin from;
-    std::vector<Owner *> owners{};
-    std::unordered_map<std::string, void *> found{};   // the last symbol of each name
+    PyText module, function;     // where it came from
+    bool result;                 // of the function
+    std::vector<Owner *, PyAllocator<Owner *>> owners{};
+    PyMap<PyText, void *, TextHash> found{};   // the last symbol of each name
+
+    Handle(PyObject *object, Symbol *symbol, Origin from)
+        : object(object), symbol(symbol), module(from.module), function(from.function), result(from.result) {}
+    std::string function_name() const { return std::string(function.c_str()) + (result ? "()" : ""); }
 
     // The end of a long one: C may go from object to object without end.
     std::string name() const
     {
-        const std::string all = from.module.empty() ? from.function : from.module + "." + from.function;
+        const std::string all = (module.empty() ? "" : std::string(module) + ".") + function_name();
         return all.size() <= 200 ? all : "..." + all.substr(all.size() - 197);
     }
 };
@@ -104,10 +117,11 @@ struct Handle
 // it while the process exits.
 struct Registry
 {
-    std::unordered_map<void *, Handle> handles;
-    std::unordered_map<PyObject *, void *> symbols;    // of callables
-    std::unordered_map<void *, Owner *> modules;
-    std::unordered_map<void *, Owner *> results;
+    PyMap<void *, Handle> handles;
+    PyMap<PyObject *, void *> symbols;    // of callables
+    PyMap<void *, Owner *> modules;
+    PyMap<void *, Owner *> results;
+    bool has_none = false;      // for good: C gets it often
     static inline std::atomic<bool> used = false;
 
     static Registry &get()
@@ -123,7 +137,7 @@ struct Registry
     }
 
     // `object` as an address, kept by `owners`; nullptr if there is no memory for a function.
-    void *add(PyObject *object, Origin from, const std::vector<Owner *> &owners, bool as_symbol)
+    void *add(PyObject *object, Origin from, std::span<Owner *const> owners, bool as_symbol)
     {
         void *address = object;
         Symbol *symbol = nullptr;
@@ -131,19 +145,19 @@ struct Registry
         {
             if (const auto it = symbols.find(object); it != symbols.end())
                 address = it->second;
-            else if ((symbol = Symbol::make(Handle{object, nullptr, from}.name())) == nullptr)
+            else if ((symbol = Symbol::make(Handle(object, nullptr, from).name())) == nullptr)
                 return nullptr;
             else
                 symbols.emplace(object, address = symbol->code);
         }
-        if (handles.try_emplace(address, Handle{object, symbol, from}).second)
+        if (handles.try_emplace(address, object, symbol, from).second)
             Py_INCREF(object);
         used = true;
         keep(address, owners);
         return address;
     }
 
-    void keep(void *address, const std::vector<Owner *> &owners)
+    void keep(void *address, std::span<Owner *const> owners)
     {
         Handle &handle = handles.at(address);
         for (Owner *owner : owners)
@@ -155,20 +169,20 @@ struct Registry
     }
 
     // One more use of `object` in `all`, the modules or the results.
-    void *use(std::unordered_map<void *, Owner *> &all, PyObject *object, Origin from)
+    void *use(PyMap<void *, Owner *> &all, PyObject *object, Origin from)
     {
         Owner *&owner = all[object];
         if (owner == nullptr)
         {
-            owner = new Owner;
-            add(object, from, {owner}, false);
+            owner = new_owner();
+            add(object, from, {&owner, 1}, false);
         }
         ++owner->uses;
         return object;
     }
 
     // One less; false if there is none.
-    bool unuse(std::unordered_map<void *, Owner *> &all, void *address)
+    bool unuse(PyMap<void *, Owner *> &all, void *address)
     {
         const auto it = all.find(address);
         if (it == all.end())
@@ -181,10 +195,23 @@ struct Registry
         return true;
     }
 
+    static Owner *new_owner() { return py_new<Owner>(); }
+
+    void *none()
+    {
+        if (!std::exchange(has_none, true))
+        {
+            Owner *owner = new_owner();
+            add(Py_None, {"", "None"}, {&owner, 1}, false);
+        }
+        return Py_None;
+    }
+
     // Drop `owner` and what only it kept.
     void drop(Owner *owner)
     {
-        std::vector<PyObject *> objects;
+        std::vector<PyObject *, PyAllocator<PyObject *>> objects;
+        objects.reserve(owner->keeps.size());
         for (void *address : owner->keeps)
         {
             const auto it = handles.find(address);
@@ -197,7 +224,7 @@ struct Registry
             objects.push_back(it->second.object);
             handles.erase(it);
         }
-        delete owner;
+        py_delete(owner);
         // Last, as this may run Python code that comes back here.
         for (PyObject *object : objects)
             Py_DECREF(object);
@@ -301,7 +328,7 @@ inline void *cast_symbol(void *address, const char *type)
         return dl_failed("linkpy_cast: not a symbol or object of LinkPy's");
     if (!PyCallable_Check(handle->object))
         return dl_failed(std::string("TypeError: '") + Py_TYPE(handle->object)->tp_name + "' object is not callable");
-    void *function = cast->make(handle->object, handle->from.get());
+    void *function = cast->make(handle->object, {handle->module.c_str(), handle->function_name().c_str()});
     return function != nullptr ? function : dl_failed(take_exception(false));
 }
 
@@ -312,13 +339,21 @@ inline const HandleTable handle_table{
     },
     .lend = [](void *&call, PyObject *object) {
         if (call == nullptr)
-            call = new Owner;
-        Registry::get().add(object, {"", "an argument"}, {static_cast<Owner *>(call)}, false);
+            call = Registry::new_owner();
+        Owner *owner = static_cast<Owner *>(call);
+        Registry::get().add(object, {"", "an argument"}, {&owner, 1}, false);
     },
     .end = [](void *call) { Registry::get().drop(static_cast<Owner *>(call)); },
     .release = [](void *address) {
         Registry &registry = Registry::get();
-        return Py_IsInitialized() ? registry.unuse(registry.results, address) : registry.results.contains(address);
+        if (address == Py_None && registry.has_none)
+            return true;
+        const auto of = registry.results.find(address);
+        if (of == registry.results.end() || !Py_IsInitialized())
+            return of != registry.results.end();
+        if (of->second->uses == 1)
+            RaiseScope::keep(static_cast<PyObject *>(address));
+        return registry.unuse(registry.results, address);
     },
 };
 // When the linkstub is loaded, before Python can call C.
@@ -330,7 +365,9 @@ R give_object(PyObject *value, Origin from)
     if (value == nullptr)
         return dl_failed(take_exception(true));
     Registry &registry = Registry::get();
-    return static_cast<R>(registry.use(registry.results, value, {from.module, (std::string(from.function) + "()").c_str()}));
+    if (value == Py_None)
+        return static_cast<R>(registry.none());
+    return static_cast<R>(registry.use(registry.results, value, {from.module, from.function, true}));
 }
 
 } // namespace linkpy::py

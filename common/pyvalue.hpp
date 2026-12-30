@@ -78,7 +78,7 @@ consteval bool is_text()
 {
     using Data = [:member_type<T, 0>():];
     using Length = [:member_type<T, 1>():];
-    return std::is_pointer_v<Data> && std::is_same_v<std::remove_cv_t<std::remove_pointer_t<Data>>, latin1> && is_length<Length>;
+    return std::is_pointer_v<Data> && as<Data> != As::Bytes && is_length<Length>;
 }
 
 template <typename T>
@@ -133,14 +133,19 @@ consteval bool is_tuple()
         return false;
 }
 
-// A struct of two or more functions and the void *self they take, which is last.
+consteval bool is_self(std::meta::info type)
+{
+    return type == ^^void * || type == std::meta::dealias(^^held_self);
+}
+
+// A struct of two or more functions and the self they take, which is last.
 template <typename T>
 consteval bool is_object()
 {
     if constexpr (std::is_class_v<T> && std::is_aggregate_v<T>)
     {
         const auto m = std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::current());
-        if (m.size() < 3 || std::meta::type_of(m.back()) != ^^void *)
+        if (m.size() < 3 || !is_self(std::meta::type_of(m.back())))
             return false;
         for (std::size_t i = 0; i + 1 < m.size(); ++i)
             if (!std::meta::is_pointer_type(std::meta::type_of(m[i]))
@@ -196,7 +201,12 @@ PyObject *text_to_python(const T &text)
 {
     Py_ssize_t n;
     const auto *data = items_of(text, n);
-    return checked(PyUnicode_DecodeLatin1(n ? reinterpret_cast<const char *>(InPlace(data).get()) : "", n, "strict"));
+    const InPlace in(data);
+    const char *characters = n ? reinterpret_cast<const char *>(in.get()) : "";
+    if constexpr (as<decltype(data)> == As::Utf8)
+        return checked(PyUnicode_DecodeUTF8(characters, n, "replace"));
+    else
+        return checked(PyUnicode_DecodeLatin1(characters, n, "strict"));
 }
 
 template <typename T>

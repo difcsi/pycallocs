@@ -346,6 +346,9 @@ bool named_type(Dwarf_Die *owner, const std::string &name)
     return false;
 }
 
+// Whether a pointer type is to text of linkpy.h's.
+bool typed_text(Dwarf_Die *pointer) { return named_type(pointer, "linkpy_latin1") || named_type(pointer, "linkpy_utf8"); }
+
 // Whether `at` + 1 in `owners`, members or parameters, is the length of the pointer at `at`.
 bool has_len(std::vector<Dwarf_Die> &owners, std::size_t at)
 {
@@ -391,6 +394,8 @@ std::pair<std::string, std::string> plain_declaration(Dwarf_Die *owner, const st
         return {"linkpy::py::dict_len", name};
     if (named_type(owner, "linkpy_len"))
         return {"linkpy::py::data_len", name};
+    if (named_type(owner, "linkpy_self"))
+        return {"linkpy::py::held_self", name};
     if (!peeled_type(owner, &t))
         return {"void", name};
     switch (dwarf_tag(&t))
@@ -405,7 +410,7 @@ std::pair<std::string, std::string> plain_declaration(Dwarf_Die *owner, const st
             return {"void *", name};
         if (dwarf_tag(&pointee) == DW_TAG_base_type)
             return {(points_to_const(&t) ? "const " : "")
-                    + (named_type(&t, "linkpy_latin1") ? "linkpy::py::latin1" : cxx_type(&t)) + " *", name};
+                    + (named_type(&t, "linkpy_latin1") ? "linkpy::py::latin1" : named_type(&t, "linkpy_utf8") ? "linkpy::py::utf8" : cxx_type(&t)) + " *", name};
         if (pointed_function(&t, &fn))
         {
             std::string params;
@@ -517,7 +522,7 @@ bool contains_linkpy_type(Dwarf_Die *owner)
     if (!peeled_type(owner, &t))
         return false;
     if (dwarf_tag(&t) == DW_TAG_pointer_type)
-        return named_type(&t, "linkpy_latin1");
+        return typed_text(&t);
     if (dwarf_tag(&t) == DW_TAG_array_type)
         return contains_linkpy_type(&t);
     return dwarf_tag(&t) == DW_TAG_structure_type
@@ -557,7 +562,7 @@ bool array_item(Dwarf_Die *type, Dwarf_Die *item)
         && dwarf_tag(&len) == DW_TAG_base_type && arm_kind(&len) == "int";
 }
 
-// Whether a struct is text or bytes for Python: a pointer to linkpy_latin1 or unsigned char and an integer.
+// Whether a struct is text or bytes for Python: a pointer to linkpy_latin1, linkpy_utf8 or unsigned char and an integer.
 bool counted_bytes(Dwarf_Die *type)
 {
     if (dwarf_tag(type) != DW_TAG_structure_type || arm_kind(type) != "bytes")
@@ -565,7 +570,7 @@ bool counted_bytes(Dwarf_Die *type)
     std::vector<Dwarf_Die> members = children(type, DW_TAG_member);
     Dwarf_Die data, pointee;
     return !named_type(&members[1], "linkpy_dict_len") && peeled_type(&members[0], &data) && peeled_type(&data, &pointee)
-        && (named_type(&data, "linkpy_latin1") || die_name(&pointee) == "unsigned char");
+        && (typed_text(&data) || die_name(&pointee) == "unsigned char");
 }
 
 // Whether a struct is a tuple: its members are _0, _1, ... in order.
@@ -804,6 +809,14 @@ std::string function_refusal(Dwarf_Die *fn, const std::string &arm, std::set<Dwa
     return p ? returns + ": " + p.text() : "";
 }
 
+// Whether `type` is a struct of a pointer to `text`, one of linkpy.h's, and a length.
+bool text_struct(Dwarf_Die *type, const char *text)
+{
+    std::vector<Dwarf_Die> members = children(type, DW_TAG_member);
+    Dwarf_Die data;
+    return members.size() == 2 && peeled_type(&members[0], &data) && named_type(&data, text);
+}
+
 // Why the tagged struct `type` cannot be returned, "" if it can. `checking`
 // holds the structs being checked: an arm may return the struct it is in.
 std::string tagged_refusal(Dwarf_Die *type, std::set<Dwarf_Off> &checking, FunLinkEntry &entry)
@@ -817,18 +830,21 @@ std::string tagged_refusal(Dwarf_Die *type, std::set<Dwarf_Off> &checking, FunLi
         return why;
     std::vector<Dwarf_Die> arms = children(&arms_type, DW_TAG_member);
 
-    std::vector<std::pair<std::string, std::string>> kinds; // kind, arm
+    std::vector<std::pair<std::string, std::string>> kinds; // kind, arm; an arm of Latin-1 has two
     for (Dwarf_Die &arm : arms)
     {
         const std::string name = die_name(&arm);
         Dwarf_Die t, fn, ret, ret_tag, ret_arms;
-        const std::string kind = peeled_type(&arm, &t) ? arm_kind(&t) : "";
+        const std::string takes = peeled_type(&arm, &t) ? arm_kind(&t) : "";
+        const std::string kind = takes == "bytes" && text_struct(&t, "linkpy_utf8") ? "str" : takes;
         if (kind.empty())
             return "arm '" + name + "' of type '" + referenced_type(&arm) + "' takes no Python value";
         for (const auto &[other, other_name] : kinds)
             if (other == kind)
                 return "arms '" + other_name + "' and '" + name + "' both take a Python " + kind;
         kinds.emplace_back(kind, name);
+        if (kind == "bytes" && text_struct(&t, "linkpy_latin1"))
+            kinds.emplace_back("str", name);
         if (kind != "callable")
             continue;
 
@@ -850,6 +866,22 @@ std::string tagged_refusal(Dwarf_Die *type, std::set<Dwarf_Off> &checking, FunLi
 
 Problem from_python(Dwarf_Die *owner, std::set<Dwarf_Off> &seen);
 Problem struct_from_python(Dwarf_Die *type, std::set<Dwarf_Off> &seen);
+Problem lent_problem(Dwarf_Die *type);
+bool optional_number(Dwarf_Die *owner);
+bool points_to_struct(Dwarf_Die *owner);
+
+// Why a member of a struct from Python cannot be a pointer to const that may be NULL.
+Problem optional_from_python(Dwarf_Die *owner, std::set<Dwarf_Off> &seen)
+{
+    Dwarf_Die t, pointee;
+    if (optional_number(owner))
+        return {};
+    if (!points_to_struct(owner) || !peeled_type(owner, &t) || !points_to_const(&t) || !peeled_type(&t, &pointee)
+        || dwarf_hasattr(&pointee, DW_AT_declaration))
+        return from_python(owner, seen);
+    const Problem p = lent_problem(&pointee);
+    return p ? p : struct_from_python(&pointee, seen);
+}
 
 // What the pointer `owner` that a linkpy_len follows has for Python: "bytes", "structs",
 // whose type is then `item`, or "" for nothing.
@@ -901,7 +933,7 @@ Problem struct_from_python(Dwarf_Die *type, std::set<Dwarf_Off> &seen)
     for (std::size_t i = 0; i < members.size(); ++i)
     {
         const bool counted = has_len(members, i);
-        if (const Problem p = counted ? counted_from_python(&members[i], seen) : from_python(&members[i], seen))
+        if (const Problem p = counted ? counted_from_python(&members[i], seen) : optional_from_python(&members[i], seen))
             return p.in(&members[p.what == LONE_LEN && counted ? i + 1 : i]);
         i += counted;
     }
@@ -925,7 +957,7 @@ Problem from_python(Dwarf_Die *owner, std::set<Dwarf_Off> &seen)
         return arm_kind(&t).empty() ? none : Problem{};
     case DW_TAG_pointer_type:
         return peeled_type(&t, &pointee) && die_name(&pointee) == "char" && points_to_const(&t)
-                && !named_type(&t, "linkpy_latin1") ? Problem{} : none;
+                && !typed_text(&t) ? Problem{} : none;
     case DW_TAG_structure_type:
         return struct_from_python(&t, seen);
     default:
@@ -1017,7 +1049,7 @@ Problem ToPython::value(Dwarf_Die *owner)
                 || (tagged_parts(&pointee, &tag, &arms) && !referenced_type(&t).ends_with("void"));
             return named ? value(&t) : UNNAMED;
         }
-        return peeled_type(&t, &pointee) && die_name(&pointee) == "char" && !named_type(&t, "linkpy_latin1")
+        return peeled_type(&t, &pointee) && die_name(&pointee) == "char" && !typed_text(&t)
             ? Problem{} : none;
     case DW_TAG_array_type:
         return peeled_type(&t, &pointee) && dwarf_tag(&pointee) == DW_TAG_base_type && dwarf_bytesize(&pointee) == 1
@@ -1038,10 +1070,10 @@ Problem ToPython::counted(Dwarf_Die *owner)
     const std::string kind = counted_kind(owner, &item);
     if (kind == "structs")
         return die_name(&item).empty() ? Problem{"is an unnamed struct; give it a name", ""} : structure(&item);
-    if (kind == "bytes" && peeled_type(owner, &t) && (named_type(&t, "linkpy_latin1") || die_name(&item) == "unsigned char"))
+    if (kind == "bytes" && peeled_type(owner, &t) && (typed_text(&t) || die_name(&item) == "unsigned char"))
         return {};
     if (kind == "bytes" && die_name(&item) == "char")
-        return {"a char * with a linkpy_len has to be a linkpy_latin1 * or unsigned char *", ""};
+        return {"a char * with a linkpy_len has to be a linkpy_latin1 *, linkpy_utf8 * or unsigned char *", ""};
     return {LONE_LEN, ""};
 }
 
@@ -1293,7 +1325,7 @@ void collect_struct(Dwarf_Die *struct_die, const std::string &spelled, std::vect
 }
 
 void collect_each(std::vector<Dwarf_Die> &owners, std::vector<StructDef> &out, std::set<std::string> &seen,
-                  std::set<Dwarf_Off> &walked);
+                  std::set<Dwarf_Off> &walked, bool members = false);
 
 // collect_struct for all the structs a value of `owner`'s type leads to: by
 // value, as items of an array and in the signatures of functions.
@@ -1320,17 +1352,18 @@ void collect_reachable(Dwarf_Die *owner, std::vector<StructDef> &out, std::set<s
     std::vector<Dwarf_Die> members = children(&type, DW_TAG_member);
     if (Dwarf_Die items; array_item(&type, &item) && peeled_type(&members[0], &items))
         return collect_reachable(&items, out, seen, walked);
-    collect_each(members, out, seen, walked);
+    collect_each(members, out, seen, walked, true);
 }
 
 // The same for members or parameters, of which a pointer with a linkpy_len leads to structs.
 void collect_each(std::vector<Dwarf_Die> &owners, std::vector<StructDef> &out, std::set<std::string> &seen,
-                  std::set<Dwarf_Off> &walked)
+                  std::set<Dwarf_Off> &walked, bool members)
 {
     for (std::size_t i = 0; i < owners.size(); ++i)
     {
         Dwarf_Die t;
-        collect_reachable(has_len(owners, i) && peeled_type(&owners[i], &t) ? &t : &owners[i], out, seen, walked);
+        const bool pointer = has_len(owners, i) || (members && points_to_struct(&owners[i]));
+        collect_reachable(pointer && peeled_type(&owners[i], &t) ? &t : &owners[i], out, seen, walked);
     }
 }
 
