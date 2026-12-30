@@ -10,7 +10,7 @@ m = ctypes.PyDLL(os.path.join(os.environ["PYCALLOCS_TEST_LIBS"], "linkpy_structs
 address = capsule(allocs._linkpy, b"allocs._linkpy")
 m.setup(ctypes.c_void_p(address))
 api = ctypes.cast(address, ctypes.POINTER(Proxies)).contents
-for name in ("lend_dict", "lend_long_dict", "lend_all", "lend_const", "lend_loose", "lend_const_dict"):
+for name in ("lend_dict", "lend_long_dict", "lend_all", "lend_const", "lend_loose", "lend_const_dict", "lend_ring"):
     getattr(m, name).restype, getattr(m, name).argtypes = obj, [obj]
 m.add_text.argtypes, m.add_number.argtypes, m.add_object.argtypes = [chars, chars], [chars, long_], [chars, obj]
 m.point_to.argtypes = [ctypes.c_size_t, chars]
@@ -131,6 +131,32 @@ del s.counts["mine"]
 print(s)
 for f in (lambda: l[3], lambda: l["a"], lambda: operator.setitem(l, 0, "x"), lambda: s.nope, lambda: s["nope"], lambda: s[0], lambda: setattr(s, "name", "x"), lambda: operator.setitem(s, "name", "x"),
           lambda: setattr(s, "nope", 1), lambda: setattr(s, "number", "x"), lambda: operator.delitem(s, "number"), lambda: delattr(s, "number"), lambda: s.counts[7], lambda: n.append(1)): refused(f)
+
+print("== rings")
+inner = api.begin()
+r = m.lend_ring(inner)
+r.one["x"] = 1
+check(r.next.next is r, r.next.prev is r.next.prev, r.next.prev is not r, r.next.prev.id == 1, "x" not in r.other, r.one["x"] == 1, r.other is not r.one)
+refused(lambda: setattr(r.next.prev, "id", 5))
+api.end(inner)
+check(r.next.next is r, r.next.prev.next.id == 2, r.one == {"x": 1}, r.other == {})
+class Reads:
+    def __init__(self, node): self.node = node
+    def __del__(self): count(self.node)
+def count(node):
+    x = node.next
+    counts.append(sys.getrefcount(x)); seen.append(x)
+seen, counts = [], []
+inner = api.begin(); count(m.lend_ring(inner)); api.end(inner)
+for _ in range(30):
+    inner = api.begin()
+    r = m.lend_ring(inner)
+    d = m.lend_dict(inner)
+    d["reads"] = Reads(r.next)
+    del r, d
+    api.end(inner)
+gc.collect()
+check(len(seen) == 31, all(s.id == 1 and s.next.id == 2 for s in seen[1:]), set(counts) == {counts[0]})
 
 print("== collected")
 def cycle():

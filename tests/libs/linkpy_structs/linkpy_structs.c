@@ -191,6 +191,27 @@ void *lend_const(void *call)
     static const struct shape_all fixed = { .number = 3, .inner = { .a = 4 } };
     return api->lend((void *) &fixed, &all_shape, LINKPY_READONLY, call);
 }
+// Two nodes that lead to each other, once through const, and two dicts, both empty.
+struct shape_ring { int id; struct shape_ring *next; const struct shape_ring *prev; struct shape_counts one, other; };
+static const struct linkpy_shape ring_shape;
+static const struct linkpy_slot ring_slots[] = {
+    { "id", offsetof(struct shape_ring, id) },
+    { "next", offsetof(struct shape_ring, next), LINKPY_POINTER, &ring_shape },
+    { "prev", offsetof(struct shape_ring, prev), LINKPY_POINTER | LINKPY_READONLY, &ring_shape },
+    { "one", offsetof(struct shape_ring, one), 0, &counts_shape },
+    { "other", offsetof(struct shape_ring, other), 0, &counts_shape } };
+static const struct linkpy_shape ring_shape = {
+    .type = "shape_ring", .size = sizeof(struct shape_ring), .kind = LINKPY_MEMBERS, .slots = ring_slots, .slot_count = 5 };
+void *lend_ring(void *call)
+{
+    struct shape_ring *a = malloc(sizeof(struct shape_ring)), *b = malloc(sizeof(struct shape_ring));
+    memset(a, 0, sizeof(struct shape_ring));
+    memset(b, 0, sizeof(struct shape_ring));
+    a->id = 1; a->next = b; a->prev = b;
+    b->id = 2; b->next = a; b->prev = a;
+    return api->lend(a, &ring_shape, 0, call);
+}
+
 int value_flags(void) { return last_flags; }
 void *lend_const_dict(void *call)
 {

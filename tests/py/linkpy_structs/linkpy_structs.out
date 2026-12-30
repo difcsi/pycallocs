@@ -47,5 +47,10 @@ TypeError member 'number' cannot be deleted
 AttributeError member 'number' of 'struct shape_all' cannot be deleted
 KeyError 7
 AttributeError 'allocs.ListProxy' object has no attribute 'append'
+== rings
+7 checked
+TypeError C's memory is constant
+4 checked
+3 checked
 == collected
 level

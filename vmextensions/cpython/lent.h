@@ -8,6 +8,7 @@
 typedef struct {
     ProxyObject p_base;             // on the struct, or on the items; NULL if they could not be kept
     size_t len;                     // of the items
+    void *address;                  // of the struct with the items' address and length; as it was lent
     const struct linkpy_shape *shape;
     const struct uniqtype *type;    // of the struct, or of an item
     PyObject *call;
