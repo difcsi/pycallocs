@@ -79,6 +79,7 @@ if [ -n "$clang" ]; then
         by_clang=$(CC_IS=$clang of_f "$header")
         [ -n "$by_cc" ] && [ "$by_cc" = "$by_clang" ] || fail "clang: '$by_clang' is not '$by_cc'"
     done
+    [ -n "$(CC_IS="$clang -std=c2x" of_f 'static_assert(sizeof(int) == 4); extern app f;')" ] || fail 'static_assert'
 fi
 
 differs "a member's name" 's/int n;/int m;/'
@@ -110,6 +111,7 @@ extern "C" {
 extern app gone;
 #endif
 struct forward;
+typedef struct __attribute__((aligned(8))) { int a; } aligned;
 static inline int inside(int a) { return a + 1; }
 extern unsigned long version; extern const char *text; extern int table[4], more;
 int f(int a) __attribute__((nonnull)); // extern app commented;

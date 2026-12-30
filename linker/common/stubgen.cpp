@@ -107,11 +107,9 @@ static std::string without(std::string text, const std::string &word)
 
 static void read_declaration(std::string text, Declarations &found)
 {
-    static const std::regex spaces(R"(\s+)"), edges("^ | $"), unlinked(R"((typedef|static|inline|__inline|__inline__|_Static_assert)\b.*|(struct|union|enum) \w+)"),
+    static const std::regex spaces(R"(\s+)"), edges("^ | $"), unlinked(R"((typedef|static|inline|__inline|__inline__|_Static_assert|static_assert)\b.*|(struct|union|enum) \w+)"),
         first(R"(.*[\w\*] ?\b(\w+) ?(?:\[[^\]]*\] ?)*)"), next(R"([ \*]*\b(\w+) ?(?:\[[^\]]*\] ?)*)"),
         to_function(R"([\w \*]*\w[ \*]*\( ?\* ?(\w+) ?\) ?\(.*\))");
-    for (const char *word : {"__attribute__", "__asm__", "__extension__"})
-        text = without(std::move(text), word);
     text = std::regex_replace(std::regex_replace(text, spaces, " "), edges, "");
     const bool is_extern = text.starts_with("extern ");
     if (is_extern)
@@ -148,7 +146,9 @@ static void read_declaration(std::string text, Declarations &found)
 Declarations declarations(const std::string &preprocessed)
 {
     static const std::regex in_cxx(R"rx(\bextern\s*"C"\s*\{)rx");
-    const std::string text = std::regex_replace(preprocessed, in_cxx, " ");
+    std::string text = std::regex_replace(preprocessed, in_cxx, " ");
+    for (const char *word : {"__attribute__", "__asm__", "__extension__"})
+        text = without(std::move(text), word);
     Declarations found;
     std::string one;
     int depth = 0;
