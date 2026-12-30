@@ -78,34 +78,93 @@ std::vector<std::string> function_types(const std::string &content)
     return names;
 }
 
-Declarations declarations(const std::string &content)
+std::vector<std::string> typed_names(const std::string &content)
 {
-    static const std::regex any(R"(\bextern\b[^;]*;)"), in_cxx(R"rx(\bextern\s*"C"\s*\{?)rx"), spaces(R"(\s+)");
-    static const std::regex typed(R"(extern (?:struct )?\w+ (\w+))"), head(R"(extern .*[\w\*] ?\b(\w+) ?)");
-    const std::string text = std::regex_replace(content, in_cxx, " ");
-    Declarations found;
-    for (std::sregex_iterator i(text.begin(), text.end(), any), end; i != end; ++i)
+    static const std::regex pattern(R"(\bextern\s+(?:struct\s+)?\w+\s+(\w+)\s*;)");
+    std::vector<std::string> names;
+    for (std::sregex_iterator i(content.begin(), content.end(), pattern), end; i != end; ++i)
+        names.push_back((*i)[1]);
+    return names;
+}
+
+// The text without each `word` and the parentheses after it.
+static std::string without(std::string text, const std::string &word)
+{
+    for (std::size_t at; (at = text.find(word)) != std::string::npos;)
     {
-        std::string one = std::regex_replace(i->str(), spaces, " ");
-        one.pop_back();
-        while (one.ends_with(' '))
-            one.pop_back();
-        const std::size_t open = one.find('(');
-        std::smatch match;
-        if (open == std::string::npos)
+        std::size_t end = text.find_first_not_of(' ', at + word.size());
+        if (end != std::string::npos && text[end] == '(')
+            for (int depth = 0; end < text.size(); ++end)
+                if ((depth += text[end] == '(' ? 1 : text[end] == ')' ? -1 : 0) == 0)
+                {
+                    ++end;
+                    break;
+                }
+        text.replace(at, end == std::string::npos ? end : end - at, " ");
+    }
+    return text;
+}
+
+static void read_declaration(std::string text, Declarations &found)
+{
+    static const std::regex spaces(R"(\s+)"), edges("^ | $"), unlinked(R"((typedef|static|inline|__inline|__inline__|_Static_assert)\b.*|(struct|union|enum) \w+)"),
+        first(R"(.*[\w\*] ?\b(\w+) ?(?:\[[^\]]*\] ?)*)"), next(R"([ \*]*\b(\w+) ?(?:\[[^\]]*\] ?)*)"),
+        to_function(R"([\w \*]*\w[ \*]*\( ?\* ?(\w+) ?\) ?\(.*\))");
+    for (const char *word : {"__attribute__", "__asm__", "__extension__"})
+        text = without(std::move(text), word);
+    text = std::regex_replace(std::regex_replace(text, spaces, " "), edges, "");
+    const bool is_extern = text.starts_with("extern ");
+    if (is_extern)
+        text.erase(0, 7);
+    if (text.empty() || std::regex_match(text, unlinked) || text.contains('{'))
+        return;
+    std::smatch match;
+    const std::size_t open = text.find('(');
+    if (open == std::string::npos)
+    {
+        std::vector<std::string> names;
+        std::istringstream declarators(text);
+        for (std::string one; std::getline(declarators, one, ',');)
+            if (std::regex_match(one, match, names.empty() ? first : next))
+                names.push_back(match[1]);
+            else
+                return found.unread.push_back(text);
+        found.names.insert(found.names.end(), names.begin(), names.end());
+        return;
+    }
+    std::size_t close = open;
+    for (int depth = 0; close < text.size(); ++close)
+        if ((depth += text[close] == '(' ? 1 : text[close] == ')' ? -1 : 0) == 0)
+            break;
+    const std::string head = text.substr(0, open);
+    if (close + 1 == text.size() && std::regex_match(head, match, first))
+        found.names.push_back(match[1]);
+    else if (is_extern && std::regex_match(text, match, to_function))
+        found.names.push_back(match[1]);
+    else
+        found.unread.push_back(text);
+}
+
+Declarations declarations(const std::string &preprocessed)
+{
+    static const std::regex in_cxx(R"rx(\bextern\s*"C"\s*\{)rx");
+    const std::string text = std::regex_replace(preprocessed, in_cxx, " ");
+    Declarations found;
+    std::string one;
+    int depth = 0;
+    for (char c : text)
+    {
+        depth += c == '{' || c == '(' ? 1 : c == '}' || c == ')' ? -1 : 0;
+        // The end of a function's body, which has no semicolon.
+        const bool body = c == '}' && depth == 0 && one.find('(') < one.find('{');
+        if ((c == ';' && depth == 0) || body)
         {
-            (std::regex_match(one, match, typed) ? found.typed : found.unread).push_back(match.empty() ? one : match[1].str());
-            continue;
+            if (!body)
+                read_declaration(one, found);
+            one.clear();
         }
-        std::size_t close = open;
-        for (int depth = 0; close < one.size(); ++close)
-            if ((depth += one[close] == '(' ? 1 : one[close] == ')' ? -1 : 0) == 0)
-                break;
-        const std::string before = one.substr(0, open);
-        if (close + 1 == one.size() && std::regex_match(before, match, head))
-            found.prototypes.push_back(match[1]);
         else
-            found.unread.push_back(one);
+            one += c;
     }
     return found;
 }

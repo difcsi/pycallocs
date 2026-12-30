@@ -1498,6 +1498,7 @@ std::string declared_name(Dwarf_Die *variable)
 class Description
 {
     std::set<std::string> written;
+    bool known = true;
 
     static std::string number(Dwarf_Die *die, int attribute)
     {
@@ -1538,24 +1539,35 @@ class Description
             text += die_name(&e) + "=" + enumerator_value(&e) + ";";
         for (Dwarf_Die &m : children(die, DW_TAG_member))
         {
-            const std::string bits = number(&m, DW_AT_bit_size);
-            text += die_name(&m) + "@" + number(&m, DW_AT_data_member_location)
+            const std::string bits = number(&m, DW_AT_bit_size), at = number(&m, DW_AT_data_member_location);
+            text += die_name(&m) + "@" + (at.empty() ? "0" : at)
                 + (bits.empty() ? "" : ":" + bits + "@" + number(&m, DW_AT_data_bit_offset)) + ":" + of(&m) + ";";
         }
         return text + "}";
     }
 
-public:
+    static std::string dimensions(Dwarf_Die *array)
+    {
+        std::string dims;
+        for (Dwarf_Die &d : children(array, DW_TAG_subrange_type))
+        {
+            const std::string count = number(&d, DW_AT_count), last = number(&d, DW_AT_upper_bound);
+            dims += "[" + (last.empty() ? count : std::to_string(std::stoull(last) + 1)) + "]";
+        }
+        return dims;
+    }
+
     // `owner`'s type; `parameter`: without the qualifiers that C does not count.
     std::string of(Dwarf_Die *owner, bool parameter = false)
     {
         static const std::set<std::string> linkpy_types = {"linkpy_latin1", "linkpy_utf8", "linkpy_len", "linkpy_dict_len",
                                                            "linkpy_self", "linkpy_object"};
-        bool is_const = false, is_volatile = false;
+        bool is_const = false, is_volatile = false, is_restrict = false, is_atomic = false;
         Dwarf_Attribute attr;
         Dwarf_Die t = *owner;
         const auto qualified = [&](const std::string &type) {
-            return (is_const && !parameter ? "const " : "") + std::string(is_volatile && !parameter ? "volatile " : "") + type;
+            return std::string(is_const && !parameter ? "const " : "") + (is_volatile && !parameter ? "volatile " : "")
+                + (is_restrict && !parameter ? "restrict " : "") + (is_atomic ? "atomic " : "") + type;
         };
         while (dwarf_attr(&t, DW_AT_type, &attr) != nullptr && dwarf_formref_die(&attr, &t) != nullptr)
             switch (dwarf_tag(&t))
@@ -1566,18 +1578,16 @@ public:
                 break;
             case DW_TAG_const_type: is_const = true; break;
             case DW_TAG_volatile_type: is_volatile = true; break;
+            case DW_TAG_restrict_type: is_restrict = true; break;
+            case DW_TAG_atomic_type: is_atomic = true; break;
             case DW_TAG_base_type: return qualified(base(&t));
             case DW_TAG_pointer_type: return qualified("*" + of(&t));
             case DW_TAG_structure_type: return qualified(aggregate(&t, "struct"));
             case DW_TAG_union_type: return qualified(aggregate(&t, "union"));
             case DW_TAG_enumeration_type: return qualified(aggregate(&t, "enum"));
             case DW_TAG_array_type:
-            {
-                std::string dims;
-                for (Dwarf_Die &d : children(&t, DW_TAG_subrange_type))
-                    dims += "[" + number(&d, DW_AT_count) + number(&d, DW_AT_upper_bound) + "]";
-                return qualified(dims + of(&t));
-            }
+                known = known && !dwarf_hasattr(&t, DW_AT_GNU_vector);
+                return qualified(dimensions(&t) + of(&t));
             case DW_TAG_subroutine_type:
             {
                 std::string text = "(";
@@ -1587,9 +1597,20 @@ public:
                     text += "...";
                 return text + ")" + of(&t);
             }
-            default: return qualified("?" + die_name(&t));
+            default:
+                known = false;
+                return "";
             }
         return qualified("void");
+    }
+
+public:
+    // The type that `owner` has, "" if there is one in it that is not known here.
+    static std::string type_of(Dwarf_Die *owner)
+    {
+        Description d;
+        const std::string text = d.of(owner);
+        return d.known ? text : "";
     }
 };
 
@@ -1597,7 +1618,7 @@ public:
 std::string description(Dwarf_Die *kept)
 {
     Dwarf_Die pointer;
-    return peeled_type(kept, &pointer) ? Description().of(&pointer) : "";
+    return peeled_type(kept, &pointer) ? Description::type_of(&pointer) : "";
 }
 
 } // namespace
@@ -1625,6 +1646,8 @@ std::optional<std::vector<CastType>> load_dwarf_casts(const std::string &path)
             casts.emplace();
         const auto [before, after] = plain_declaration(&die, "");
         CastType cast{die_name(&name), before + after, "", description(&die)};
+        if (cast.description.empty())
+            cast.description = "? " + cast.name;
         const auto same = std::ranges::find(*casts, cast.name, &CastType::name);
         if (same != casts->end())
         {
@@ -1649,10 +1672,14 @@ std::vector<DeclaredName> load_dwarf_names(const std::string &path)
         if (name.empty() || !peeled_type(&die, &pointer) || !peeled_type(&pointer, &t))
             return;
         const bool is_struct = dwarf_tag(&t) == DW_TAG_structure_type;
-        if (!is_struct && dwarf_tag(&t) != DW_TAG_subroutine_type)
+        Dwarf_Die fn;
+        const bool to_function = pointed_function(&t, &fn);
+        if (!is_struct && !to_function && dwarf_tag(&t) != DW_TAG_subroutine_type)
             return;
         DeclaredName declared{.module = module_from_decl_file(decl_file), .name = name, .type = "", .refusal = "", .description = description(&die)};
-        if (is_struct)
+        if (to_function)
+            declared.refusal = "is a pointer to a function; declare it with a typedef of the function";
+        else if (is_struct)
         {
             declared.type = type_name(&t);
             declared.refusal = "structs of methods are not supported yet";
@@ -1665,6 +1692,8 @@ std::vector<DeclaredName> load_dwarf_names(const std::string &path)
             FunLinkEntry needs("", "", "", {});
             declared.refusal = function_refusal(&t, "", checking, needs);
         }
+        if (declared.description.empty() && declared.refusal.empty())
+            declared.refusal = "has a type that LinkPy does not know";
         names.push_back(std::move(declared));
     });
     return names;

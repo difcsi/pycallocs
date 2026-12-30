@@ -318,7 +318,8 @@ std::string generate(const std::vector<FunLinkEntry> &linkmap, const Options &op
         std::set<std::string> written;
         out << "static const linkpy::py::Type linkpy_program_types[] = {\n";
         const auto write_type = [&](const std::string &name, const std::string &description, const std::string &type) {
-            out << std::format("    {{\"{}\", {}, linkpy::py::cast_to<{}>}},\n", name, c_string_literal(description), type);
+            out << std::format("    {{\"{}\", {}, {}, linkpy::py::cast_to<{}>}},\n", name, c_string_literal(description),
+                               c_string_literal(type), type);
             written.insert(description);
         };
         for (const CastType &cast : *casts)
@@ -326,7 +327,7 @@ std::string generate(const std::vector<FunLinkEntry> &linkmap, const Options &op
         for (const DeclaredName &name : names)
             if (!written.contains(name.description))
                 write_type("", name.description, name.type);
-        out << "    {nullptr, nullptr, nullptr}};\nconst linkpy::py::Type *linkpy::py::types() { return linkpy_program_types; }\n\n"
+        out << "    {nullptr, nullptr, nullptr, nullptr}};\nconst linkpy::py::Type *linkpy::py::types() { return linkpy_program_types; }\n\n"
                "static const linkpy::py::ProgramName linkpy_program_names[] = {\n";
         for (const DeclaredName &name : names)
             out << std::format("    {{\"{}\", {{\"{}\", {}, {}}}}},\n", name.module, name.name, c_string_literal(name.description),

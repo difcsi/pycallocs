@@ -708,7 +708,7 @@ typedef struct reply handler(struct request r);
 
 /* wsgi.py.h, the header of the module wsgi.py */
 #include "server.py.h"
-extern handler application;      /* or a prototype */
+extern handler application;      /* or a prototype, with or without extern */
 
 /* server.c */
 void *module = dlopen("wsgi.py", RTLD_NOW);
@@ -754,7 +754,8 @@ for names in modules: what is looked up on other objects is as with `RTLD_LAZY`.
 **The type** in the module's header has to be the type of one of the program's typedefs:
 the same parameters and result, with the same structs, member for member, and the same
 types of `linkpy.h`. The typedefs' names do not matter. For another type `dlsym` gives NULL, and
-`dlerror()` has both headers' view. The parameters can be all that C can pass to Python (above and below). The result
+`dlerror()` says whether the program has no such typedef, or one with a struct that differs, as
+when the library was made with an older header of the program's. The parameters can be all that C can pass to Python (above and below). The result
 is what a function pointer returned by Python can have, or a `linkpy_object`, which
 is NULL after an exception, or a function pointer.
 

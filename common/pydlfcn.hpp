@@ -23,6 +23,7 @@ struct Type
 {
     const char *name;           // the typedef's, for linkpy_cast; "" for a type without one
     const char *description;    // as in a type library
+    const char *type;           // in C++, for messages
     void *(*make)(PyObject *callable, Origin from);
 };
 
@@ -321,12 +322,15 @@ inline bool same_object(PyObject *a, PyObject *b)
 // The type library beside the file of `object`, if there is one; false if it is no good.
 inline bool load_types(PyObject *object, Module &module)
 {
-    PyRef file(PyModule_GetFilenameObject(object));
-    const char *path = file.get() != nullptr ? PyUnicode_AsUTF8(file.get()) : nullptr;
-    PyErr_Clear();
-    if (path == nullptr)
+    PyRef file(PyObject_GetAttrString(object, "__file__"));
+    PyObject *encoded = nullptr;
+    if (file.get() == nullptr || file.get() == Py_None || !PyUnicode_FSConverter(file.get(), &encoded))
+    {
+        PyErr_Clear();
         return true;
-    module.file = std::string_view(path);
+    }
+    PyRef path(encoded);
+    module.file = std::string_view(PyBytes_AS_STRING(path.get()));
     module.file += "-types.so";
     if (access(module.file.c_str(), F_OK) != 0)
         return true;
@@ -462,7 +466,14 @@ inline void *find_symbol(void *address, const char *name)
             for (type = types(); type->description != nullptr && std::strcmp(type->description, declared->description) != 0;)
                 ++type;
             if (type->description == nullptr)
-                return dl_failed(full + " is declared " + where + " as " + declared->type + ", which this program has no typedef for");
+            {
+                const Type *like = types();
+                while (like->description != nullptr && std::strcmp(like->type, declared->type) != 0)
+                    ++like;
+                return dl_failed(full + " is declared " + where + " as " + declared->type + ", "
+                                 + (like->description == nullptr ? "which this program has no typedef for"
+                                    : "but the program's " + std::string(like->name) + " has another struct, union or enum of that name"));
+            }
         }
         else if (module->second.strict)
             return dl_failed(full + " is not declared " + where);

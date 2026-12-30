@@ -10,14 +10,16 @@ std::string header_text(const std::string &filepath);
 std::vector<std::string> extractSignatures(const std::string &content);
 std::vector<std::string> function_types(const std::string &content);
 
-// The names that a header declares for dlsym, by the form of the declaration.
+// The names that a stub header declares for dlsym: extern <typedef or struct> <name>;
+std::vector<std::string> typed_names(const std::string &content);
+
+// The names that preprocessed C declares, functions and data.
 struct Declarations
 {
-    std::vector<std::string> typed;       // extern <typedef or struct> <name>;
-    std::vector<std::string> prototypes;  // extern <type> <name>(<parameters>);
-    std::vector<std::string> unread;      // any other, as it stands there
+    std::vector<std::string> names;
+    std::vector<std::string> unread;      // declarations not understood
 };
-Declarations declarations(const std::string &content);
+Declarations declarations(const std::string &preprocessed);
 // A variable that keeps the type of the declared `name` in the DWARF.
 std::string kept_name(const std::string &name);
 

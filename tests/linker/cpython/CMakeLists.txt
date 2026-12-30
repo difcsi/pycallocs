@@ -185,10 +185,14 @@ add_test(NAME linkpygen_refused_types
             $<TARGET_FILE:pystubgen> $<TARGET_FILE:linkpygen> "${LINKPY_TEMPLATE}" "${CMAKE_C_COMPILER}"
             "${LINKPY_ROOT}/lua/template_host_lua.cpp" "${LINKPY_ROOT}/include" "${_refused_types_cmd}")
 
+find_program(LINKPY_CLANG NAMES clang clang-21 clang-18 clang-16 clang-15 HINTS "${LINKPY_ALASKA_DIR}/opt/llvm/bin")
+if(NOT LINKPY_CLANG)
+    set(LINKPY_CLANG "")
+endif()
 # types_tool: what linkpytypes reads from the header of a Python module.
 add_test(NAME python_types_tool
     COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_types_tool.sh"
-            "${LINKPY_DIST_DIR}/linkpytypes" "${CMAKE_C_COMPILER}" "${LINKPY_ROOT}/include")
+            "${LINKPY_DIST_DIR}/linkpytypes" "${CMAKE_C_COMPILER}" "${LINKPY_ROOT}/include" "${LINKPY_CLANG}")
 
 # prelink_missing_function: linkpygen checks the Python functions as the
 # auditor does, unless --no-check.
@@ -506,7 +510,7 @@ if(LINKPY_FFI_LIB)
         configure_file("${_from}/${_file}" "${_modules}/${_file}" COPYONLY)
     endforeach()
     file(WRITE "${_modules}/broken.py-types.so" "not a library\n")
-    foreach(_module app both shop/__init__ shop/web)
+    foreach(_module app both replaced stale shop/__init__ shop/web)
         string(MAKE_C_IDENTIFIER "typed_dlsym_${_module}" _target)
         linkpy_types(${_target} HEADER "${_from}/${_module}.py.h" OUTPUT "${_modules}/${_module}.py-types.so"
             INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/typed_dlsym/include"

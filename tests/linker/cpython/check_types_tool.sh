@@ -1,10 +1,11 @@
 #!/bin/sh
-# $1 = linkpytypes, $2 = the C compiler, $3 = linkpy.h's directory. What linkpytypes reads
-# from a module's header, which types are the same, and what it refuses.
+# $1 = linkpytypes, $2 = the C compiler, $3 = linkpy.h's directory, $4 = clang, or nothing.
+# What linkpytypes reads from a module's header, which types are the same, and what it refuses.
 set -e
 tool=$1
 cc=$2
 include=$3
+clang=$4
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/a dir" "$tmp/more types" "$tmp/tmp"
@@ -65,6 +66,21 @@ signed=$(of_f 'extern app f;')
 unsigned=$(CC_IS="$cc -funsigned-char" of_f 'extern app f;')
 [ "$signed" = "$unsigned" ] || fail "char: '$signed' is not '$unsigned'"
 
+same 'restrict and const parameters' 'extern int f(const char *restrict s, const int n);' 'extern int f(const char *s, int n);'
+between 'types behind restrict' 'extern int f(const char *restrict s);' 'extern int f(const struct in *restrict i);'
+between 'types behind a restricted member' 'struct r { const char *restrict s; }; extern int f(struct r r);' 'struct r { struct in *restrict s; }; extern int f(struct r *r);'
+between 'lengths of arrays' 'struct c { int n; char c[5]; }; extern int f(struct c c);' 'struct c { int n; char c[6]; }; extern int f(struct c c);'
+if [ -n "$clang" ]; then
+    for header in 'extern app f;' 'struct c { int n; char c[6]; }; extern struct c f(struct c c);' \
+        'struct t { enum { E, T, U } kind; union { int n; struct out o; } u; }; struct s { enum { M = -200, P = 300 } a; enum { Q = 200, R = 3000000000 } b; }; extern int f(struct t t, struct s s, _Bool b, unsigned char c);' \
+        'struct item { linkpy_str key; const struct in *value; }; struct all { const struct item *items; linkpy_dict_len len; }; extern int f(const struct all *a);'
+    do
+        by_cc=$(of_f "$header")
+        by_clang=$(CC_IS=$clang of_f "$header")
+        [ -n "$by_cc" ] && [ "$by_cc" = "$by_clang" ] || fail "clang: '$by_clang' is not '$by_cc'"
+    done
+fi
+
 differs "a member's name" 's/int n;/int m;/'
 differs 'the order of members' 's/int a; int b;/int b; int a;/'
 differs "an enumerator's value" 's/B }/B = 2 }/'
@@ -83,6 +99,31 @@ between 'signed char' 'struct c { char c[4]; }; extern int f(struct c c);' 'stru
 run 'extern app f; extern two g; extern int version; extern linkpy_object thing;' --print
 [ "$status" -eq 0 ] && [ "$(cut -f1 "$tmp/out" | tr '\n' ' ')" = 'f g ' ] || { cat "$tmp/out" "$tmp/err"; fail 'names'; }
 [ -s "$out" ] || fail 'no library'
+# As headers are written: without extern, guarded, with attributes, macros and data.
+run '#ifndef APP_H
+#define APP_H
+#define NAME(n) h##n
+#ifdef __cplusplus
+extern "C" {
+#endif
+#ifdef NOT_DEFINED
+extern app gone;
+#endif
+struct forward;
+static inline int inside(int a) { return a + 1; }
+extern unsigned long version; extern const char *text; extern int table[4], more;
+int f(int a) __attribute__((nonnull)); // extern app commented;
+extern app g __attribute__((weak));
+app NAME(1);
+struct out
+    i(struct in in);
+extern app *j(int a);
+extern app k, l;
+#ifdef __cplusplus
+}
+#endif
+#endif' --print
+[ "$status" -eq 0 ] && [ "$(cut -f1 "$tmp/out" | sort | tr '\n' ' ')" = 'f g h1 i j k l ' ] || { cat "$tmp/out" "$tmp/err"; fail 'a written header'; }
 printf 'extern int elsewhere(int a);\n' > "$tmp/more types/other.py.h"
 run '#include "other.py.h"
 extern app f;' --print
@@ -101,8 +142,11 @@ run 'extern app f; extern two g;'
 [ "$status" -eq 0 ] && [ "$(cksum < "$out")" != "$before" ] && [ "$(cksum <&3)" = "$before" ] || fail 'the open library changed'
 exec 3<&-
 
-refused 'a function pointer' 'extern int (*p)(void);' "cannot read the declaration 'extern int (\*p)(void)'"
-refused 'two names' 'extern app f, g;' "cannot read the declaration 'extern app f, g'"
+pointer='is a pointer to a function; declare it with a typedef of the function'
+refused 'a function pointer' 'extern int (*p)(void);' "^linkpytypes: p: $pointer"
+refused 'one by its typedef' 'typedef int (*to)(int a); extern to p;' "^linkpytypes: p: $pointer"
+refused 'a function with a function' 'int (*f(int a))(int b);' "cannot read the declaration 'int (\*f(int a))(int b)'"
+refused 'a type of its own kind' 'typedef int v4 __attribute__((vector_size(16))); struct v { v4 v; }; extern int f(struct v *v);' '^linkpytypes: f: '
 refused 'variadic' 'typedef int v(int, ...); extern v f;' '^linkpytypes: f: is variadic'
 refused 'a union' 'union u { int i; }; extern union u f(void);' '^linkpytypes: f: '
 refused 'no names' 'typedef app other;' 'declares nothing'
@@ -110,5 +154,9 @@ refused 'not C' 'extern nothing f;' 'nothing'
 "$tool" "$h" > /dev/null 2>&1 && fail 'no -o' || [ $? -eq 2 ] || fail 'usage'
 cp "$h" "$tmp/app.h"
 "$tool" "$tmp/app.h" -o "$out" 2> "$tmp/err" && fail 'not a .py.h' || [ $? -eq 2 ] || fail 'usage of a .h'
+touch "$out"
+rm "$h"
+"$tool" "$h" -o "$out" 2> "$tmp/err" && fail 'no header' || [ $? -eq 1 ] || fail 'exit without a header'
+[ ! -e "$out" ] || fail 'a library of a header that is gone'
 [ -z "$(ls -A "$tmp/tmp")" ] || fail "left behind: $(ls -A "$tmp/tmp")"
 echo ok

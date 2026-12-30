@@ -64,27 +64,44 @@ static bool write(const std::string &path, const std::string &text)
     return bool(out.flush());
 }
 
+// What the file `header` itself has in the preprocessed `path`.
+static std::string own_text(const std::string &path, const std::string &header)
+{
+    std::ifstream in(path);
+    std::string text;
+    bool own = false;
+    for (std::string line; std::getline(in, line);)
+        if (line.starts_with("# "))
+            own = line.contains(" " + c_string(header));
+        else if (own && !line.starts_with("#"))
+            text += line + "\n";
+    return text;
+}
+
 static int make(const std::string &header, const std::vector<std::string> &include_dirs, const std::string &work,
                 const std::string &out, bool print)
 {
-    const Declarations declared = declarations(header_text(header));
-    for (const std::string &text : declared.unread)
-        std::cerr << "linkpytypes: cannot read the declaration '" << text << "'\n";
-    if (!declared.unread.empty())
-        return 1;
-
     const std::string source = fs::path(header).stem().string() + ".c";
     std::string code = "#include " + c_string(header) + "\n";
-    for (const auto *names : {&declared.typed, &declared.prototypes})
-        for (const std::string &name : *names)
-            code += kept_name(name);
     const char *cc = linkpy_getenv("CC");
-    const std::string compile = std::string(cc != nullptr && *cc != '\0' ? cc : "cc") + " -g -fPIC -shared" + [&] {
+    const std::string compiler = std::string(cc != nullptr && *cc != '\0' ? cc : "cc") + [&] {
         std::string flags;
         for (const std::string &dir : include_dirs)
             flags += " -I " + quoted(dir);
         return flags;
     }();
+    const std::string compile = compiler + " -g -fPIC -shared";
+    if (!write(work + "/" + source, code))
+        return failed("cannot write to " + work);
+    if (linkpy::gen::run_build_command(work, compiler + " -E -o header.i " + quoted(source), false) != 0)
+        return failed(header + " does not compile");
+    const Declarations declared = declarations(own_text(work + "/header.i", header));
+    for (const std::string &text : declared.unread)
+        std::cerr << "linkpytypes: cannot read the declaration '" << text << "'\n";
+    if (!declared.unread.empty())
+        return 1;
+    for (const std::string &name : declared.names)
+        code += kept_name(name);
     if (!write(work + "/" + source, code))
         return failed("cannot write to " + work);
     if (linkpy::gen::run_build_command(work, compile + " -o types.so " + quoted(source), false) != 0)
@@ -151,7 +168,10 @@ int main(int argc, char **argv)
     if (same_file(header, out))
         return usage("-o is the header");
     if (!fs::is_regular_file(header, ec))
+    {
+        fs::remove(out, ec);
         return failed("cannot read " + header);
+    }
     header = fs::absolute(header, ec).string();
     include_dirs.insert(include_dirs.begin(), fs::path(header).parent_path().string());
 

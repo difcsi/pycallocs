@@ -65,6 +65,9 @@ static int failures(void)
     void *app = dlopen("app.py", RTLD_NOW);
     CHECK(dlsym(app, "undeclared") == NULL && error_has("app.undeclared is not declared in ", "/app.py-types.so"));
     CHECK(dlsym(app, "other_type") == NULL && error_has("app.other_type is declared in ", "which this program has no typedef for"));
+    void *stale = dlopen("stale.py", RTLD_NOW);
+    CHECK(dlsym(stale, "swapped") == NULL && error_has("/stale.py-types.so as struct pair (*)(struct pair), ", "but the program's swap has another struct, union or enum of that name"));
+    CHECK(dlclose(stale) == 0);
     CHECK(dlsym(app, "gone") == NULL && error_has("AttributeError: module 'app' has no attribute 'gone'", ""));
     CHECK(dlsym(app, "absent") == NULL && error_has("AttributeError: module 'app' has no attribute 'absent'", ""));
     CHECK(dlclose(app) == 0 && !linkpy_is_handle(app));
@@ -106,6 +109,8 @@ static int modules(void)
     CHECK(dlopen("app.py", RTLD_NOW) == lazy && dlsym(lazy, "undeclared") == NULL && error_has("not declared in", ""));
     CHECK(dlclose(lazy) == 0 && dlsym(lazy, "undeclared") == NULL && error_has("not declared in", ""));
     CHECK(add(2, 3) == 5 && dlclose(lazy) == 0);
+    void *replaced = dlopen("replaced.py", RTLD_NOW);
+    CHECK(replaced != NULL && ((one *) dlsym(replaced, "f"))(1) == 4 && dlclose(replaced) == 0);
     lazy = dlopen("app.py", RTLD_LAZY);
     CHECK(dlsym(lazy, "undeclared") != NULL && dlclose(lazy) == 0);
     return 0;
