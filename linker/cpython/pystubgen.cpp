@@ -91,7 +91,7 @@ int main(int argc, char *argv[])
                         uq_headers.push_back(filename);
                     }
                     else
-                        gen_stubs(out, filename, modlmap, function_types(content));
+                        gen_stubs(out, filename, modlmap, function_types(content), declarations(content).typed);
                     auto escaping = escaping_functions(modlmap);
                     heap_hints.insert(escaping.begin(), escaping.end());
 

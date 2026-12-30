@@ -161,6 +161,12 @@ std::string validate(const std::vector<FunLinkEntry> &linkmap, const Options &op
                 err << "linkpy: ERROR: " << cast.name << ": " << why << std::endl;
             refused |= !why.empty();
         }
+        for (const DeclaredName &name : load_dwarf_names(opts.dwarf_path))
+        {
+            if (!name.refusal.empty())
+                err << "linkpy: ERROR: " << name.module << "." << name.name << ": " << name.refusal << std::endl;
+            refused |= !name.refusal.empty();
+        }
         if (!supported && !refused)
         {
             err << "linkpy: ERROR: linkpy_dlfcn.h is only supported from C to Python" << std::endl;

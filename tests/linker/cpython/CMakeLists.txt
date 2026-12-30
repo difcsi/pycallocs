@@ -185,6 +185,11 @@ add_test(NAME linkpygen_refused_types
             $<TARGET_FILE:pystubgen> $<TARGET_FILE:linkpygen> "${LINKPY_TEMPLATE}" "${CMAKE_C_COMPILER}"
             "${LINKPY_ROOT}/lua/template_host_lua.cpp" "${LINKPY_ROOT}/include" "${_refused_types_cmd}")
 
+# types_tool: what linkpytypes reads from the header of a Python module.
+add_test(NAME python_types_tool
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_types_tool.sh"
+            "${LINKPY_DIST_DIR}/linkpytypes" "${CMAKE_C_COMPILER}" "${LINKPY_ROOT}/include")
+
 # prelink_missing_function: linkpygen checks the Python functions as the
 # auditor does, unless --no-check.
 add_test(NAME python_prelink_missing_function

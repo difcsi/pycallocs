@@ -284,3 +284,25 @@ function(linkpy_prelink name)
         IMPORTED_SONAME libinit.so)
     add_dependencies(${name}_lib ${name})
 endfunction()
+
+# ---------------------------------------------------------------------------
+# linkpy_types(<target> HEADER <module>.py.h OUTPUT <module>.py-types.so
+#              [INCLUDE_DIRS <dir>...] [DEPENDS <file>...])
+#
+# The type library of a Python module, for dlsym. OUTPUT belongs beside the
+# module's file. DEPENDS are headers that HEADER includes.
+# ---------------------------------------------------------------------------
+function(linkpy_types name)
+    cmake_parse_arguments(A "" "HEADER;OUTPUT" "INCLUDE_DIRS;DEPENDS" ${ARGN})
+    set(flags "")
+    foreach(d ${A_INCLUDE_DIRS} "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/include")
+        list(APPEND flags -I "${d}")
+    endforeach()
+    add_custom_command(
+        OUTPUT "${A_OUTPUT}"
+        COMMAND ${CMAKE_COMMAND} -E env "CC=${CMAKE_C_COMPILER}" $<TARGET_FILE:linkpytypes> ${flags} "${A_HEADER}" -o "${A_OUTPUT}"
+        DEPENDS linkpytypes "${A_HEADER}" ${A_DEPENDS}
+        COMMENT "linkpy_types ${name}: building ${A_OUTPUT}"
+        VERBATIM)
+    add_custom_target(${name} ALL DEPENDS "${A_OUTPUT}")
+endfunction()

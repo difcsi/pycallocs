@@ -78,8 +78,45 @@ std::vector<std::string> function_types(const std::string &content)
     return names;
 }
 
+Declarations declarations(const std::string &content)
+{
+    static const std::regex any(R"(\bextern\b[^;]*;)"), in_cxx(R"rx(\bextern\s*"C"\s*\{?)rx"), spaces(R"(\s+)");
+    static const std::regex typed(R"(extern (?:struct )?\w+ (\w+))"), head(R"(extern .*[\w\*] ?\b(\w+) ?)");
+    const std::string text = std::regex_replace(content, in_cxx, " ");
+    Declarations found;
+    for (std::sregex_iterator i(text.begin(), text.end(), any), end; i != end; ++i)
+    {
+        std::string one = std::regex_replace(i->str(), spaces, " ");
+        one.pop_back();
+        while (one.ends_with(' '))
+            one.pop_back();
+        const std::size_t open = one.find('(');
+        std::smatch match;
+        if (open == std::string::npos)
+        {
+            (std::regex_match(one, match, typed) ? found.typed : found.unread).push_back(match.empty() ? one : match[1].str());
+            continue;
+        }
+        std::size_t close = open;
+        for (int depth = 0; close < one.size(); ++close)
+            if ((depth += one[close] == '(' ? 1 : one[close] == ')' ? -1 : 0) == 0)
+                break;
+        const std::string before = one.substr(0, open);
+        if (close + 1 == one.size() && std::regex_match(before, match, head))
+            found.prototypes.push_back(match[1]);
+        else
+            found.unread.push_back(one);
+    }
+    return found;
+}
+
+std::string kept_name(const std::string &name)
+{
+    return std::format("static __attribute__((used)) __typeof__({0}) *linkpy_name_{0};\n", name);
+}
+
 void gen_stubs(const std::string &filepath, const std::string &header, std::vector<FunLinkEntry> &signatures,
-               const std::vector<std::string> &types)
+               const std::vector<std::string> &types, const std::vector<std::string> &typed)
 {
     std::ofstream out(filepath);
     if (!out.is_open())
@@ -142,6 +179,8 @@ __attribute__((weak, noinline)) void linkpy_raise(const char *message)
 )";
     for (const std::string &type : types)
         out << std::format("static __attribute__((used)) {0} *linkpy_type_{0};\n", type);
+    for (const std::string &name : typed)
+        out << kept_name(name);
     out << "#endif\n";
 }
 

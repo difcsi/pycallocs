@@ -15,12 +15,13 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 second=     # another header, n.py.h
+module=m
 run() { # header, extra linkpygen arguments
     header=$1
     shift
     rm -rf "$tmp/inc" "$tmp/gen" "$tmp/out"
     mkdir "$tmp/inc" "$tmp/gen" "$tmp/out"
-    printf '%s\n' "$header" > "$tmp/inc/m.py.h"
+    printf '%s\n' "$header" > "$tmp/inc/$module.py.h"
     [ -z "$second" ] || printf '%s\n' "$second" > "$tmp/inc/n.py.h"
     "$stubgen" "$tmp/inc/" "$tmp/gen/"
     "$cc" -g -O0 -fPIC -shared -I "$tmp/inc" -I "$include" -o "$tmp/init.so" "$tmp"/gen/*.py.c
@@ -443,4 +444,14 @@ refused optional_unknown "struct part; struct message { int n; const struct part
 refused optional_system "#include <time.h>
 struct message { int n; const struct timespec *p; }; struct cb { void (*fn)(void *s, struct message m); void *self; }; extern int f(int a, struct cb c);" \
     "parameter 'c': argument 1 of its function, 'struct message': 'struct timespec' is defined by a system header (member 'p')"
+
+module=shop.web of='shop\.web\.f'
+refused 'a function of a module in a package' 'union u { int i; }; extern union u f(void);' '.*union'
+module=m of='m\.f'
+
+# Names that are declared for dlsym, not to be linked.
+dl='#include "linkpy_dlfcn.h"
+typedef linkpy_object made(void); struct methods { int (*size)(void); };'
+accepted 'a name by its typedef' "$dl extern made f;"
+refused 'a struct of methods' "$dl extern struct methods f;" 'structs of methods are not supported yet'
 echo "refused_types: ok"
