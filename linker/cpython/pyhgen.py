@@ -226,7 +226,7 @@ class Program:
     def kind(self, path, name):
         """"function" or "type" for a typedef, None if there is none."""
         if (path, name) not in self._kinds:
-            include = f'#include "{path}"\n'
+            include = _includes([path])
             errors = self.compiles(include)
             if errors:
                 raise SystemExit(f"{errors}linkpytypes: {path} does not compile")
@@ -237,6 +237,31 @@ class Program:
                 kind = "type" if self.compiles(include + same) else "function"
             self._kinds[path, name] = kind
         return self._kinds[path, name]
+
+    def defines(self, includes, struct):
+        """Whether these headers define the struct."""
+        key = (*dict.fromkeys(includes), struct)
+        if key not in self._kinds:
+            self._kinds[key] = not self.compiles(
+                _includes(includes) + f"char linkpy_probe[sizeof(struct {struct})];\n")
+        return self._kinds[key]
+
+    def has_members(self, includes, struct, members):
+        """Whether the struct that they define has these members, [(c_type, name)]."""
+        ours = " ".join(f"{t} {name};" for t, name in members)
+        same = "".join(f"""
+            && __builtin_offsetof(struct {struct}, {name})
+                == __builtin_offsetof(struct linkpy_probe, {name})
+            && __builtin_types_compatible_p(__typeof__(((struct {struct} *) 0)->{name}),
+                                            __typeof__(((struct linkpy_probe *) 0)->{name}))"""
+                       for _, name in members)
+        return not self.compiles(
+            f"#include <stdbool.h>\n{_includes(includes)}struct linkpy_probe {{ {ours} }};\n"
+            f"_Static_assert(sizeof(struct {struct}) == sizeof(struct linkpy_probe){same}, \"\");\n")
+
+
+def _includes(paths):
+    return "".join(f'#include "{path}"\n' for path in dict.fromkeys(paths))
 
 
 class ModuleHeader:
@@ -297,6 +322,7 @@ class ModuleHeader:
         if name in self.structs:
             includes.extend(self.structs[name][1])
             return
+        before = dict(self.structs)
         fields, needs = [], []
         self.structs[name] = (fields, needs)
         try:
@@ -308,7 +334,7 @@ class ModuleHeader:
             if not fields:
                 raise UnsupportedType("no fields with hints")
         except UnsupportedType as e:
-            del self.structs[name]
+            self.structs = before  # nor the classes that have this one in them
             raise UnsupportedType(f"class '{name}': {e}") from None
         includes.extend(needs)
 
@@ -371,12 +397,12 @@ class ModuleHeader:
         if _name_of(returns) == "None":
             result = "void"
         elif _name_of(returns) == "str" and "str" not in self.module.classes:
-            raise UnsupportedType("the result 'str' has no C type")
+            raise UnsupportedType("the result: 'str' has no C type")
         else:
             try:
                 result = self.c_type(returns, classes, includes)
             except UnsupportedType as e:
-                raise UnsupportedType(f"the result {e}") from None
+                raise UnsupportedType(f"the result: {e}") from None
         return result, params, classes, includes
 
     def read(self):
@@ -399,26 +425,53 @@ class ModuleHeader:
                 self.data.append((name, "no hint"))
 
     def render(self, functions, variables):
-        includes, classes = [], set()
-        for f in functions:
-            classes |= f[3]
+        includes = []
         for one in [*functions, *variables]:
             includes += one[-1]
-        fields = {name: s[0] for name, s in self.structs.items()}
-        structs = [(name, [(t, f) for t, f, _ in fields[name]])
-                   for name in linktypes.order_structs(classes, fields)]
+        structs = [(name, [m[:2] for m in self.structs[name][0]])
+                   for name in self.classes(functions)
+                   if not self.program.defines(includes, name)]
         return linktypes.render_header(
             "linkpytypes", os.path.basename(self.module.path),
             [f[:3] for f in functions], structs, dict.fromkeys(includes),
             [v[:2] for v in variables])
 
+    def classes(self, functions):
+        """The classes in these, with those of their members, first."""
+        fields = {name: s[0] for name, s in self.structs.items()}
+        used = set().union(*(f[3] for f in functions))
+        return linktypes.order_structs(used, fields)
+
+    def other_struct(self, functions, variables):
+        """The first class in these that the program has as a struct of other members."""
+        includes = [i for one in [*functions, *variables] for i in one[-1]]
+        for name in self.classes(functions):
+            members = [m[:2] for m in self.structs[name][0]]
+            if self.program.defines(includes, name) and \
+                    not self.program.has_members(includes, name, members):
+                return name
+        return None
+
     def refused(self, functions, variables):
         """Whether C refuses these, or linkpytypes cannot read a name in them."""
         names = [one[0] for one in [*functions, *variables]]
-        names += [f for fn in functions for c in fn[3] for _, f, _ in self.structs[c][0]]
-        names += [c for fn in functions for c in fn[3]]
+        for name in self.classes(functions):
+            names += [name, *(field for _, field, _ in self.structs[name][0])]
         return not "".join(names).isascii() or \
+            self.other_struct(functions, variables) or \
             self.program.compiles(self.render(functions, variables))
+
+    def why_refused(self, functions, variables):
+        """Why C refuses the last of these."""
+        other = self.other_struct(functions, variables)
+        if other:
+            return f"class '{other}' has other members than the program's struct"
+        *others, last = variables or functions
+        renamed = [*others, ("linkpy_probe", *last[1:])]
+        if last[0].isascii() and not self.refused(
+                functions if variables else renamed, renamed if variables else []):
+            return "C has another meaning for this name"
+        return "cannot be declared in C"
 
     def text(self):
         """The header, without what C refuses, such as names that it has words for."""
@@ -427,13 +480,13 @@ class ModuleHeader:
         if self.refused(functions, variables):
             functions, variables = [], []
             for one in self.functions:
-                if self.refused([*functions, one], variables):
-                    self.skipped.append((one[0], "cannot be declared in C"))
+                if self.refused([*functions, one], []):
+                    self.skipped.append((one[0], self.why_refused([*functions, one], [])))
                 else:
                     functions.append(one)
             for one in self.variables:
                 if self.refused(functions, [*variables, one]):
-                    self.skipped.append((one[0], "cannot be declared in C"))
+                    self.skipped.append((one[0], self.why_refused(functions, [*variables, one])))
                 else:
                     variables.append(one)
         if not functions and not variables:

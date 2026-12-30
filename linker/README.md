@@ -112,6 +112,9 @@ unannotated/unsupported signature fails with a precise message rather than
 producing a wrong header. With `--hand`, an existing hand-written header wins and
 is copied verbatim.
 
+For a module that a program opens with `dlopen`, `linkpytypes` does this itself, and knows
+more hints: see "Types from type hints" below.
+
 The generated header then feeds the normal pipeline (pystubgen → stub library →
 DWARF → auditor), so nothing downstream changes. See the `python_generated_header`
 test (`tests/linker/cpython/`, `add_linkpy_test(generated_header LANG python
@@ -727,7 +730,7 @@ linkpytypes -I <server.py.h's directory> -I linker/include wsgi.py.h -o wsgi.py-
 `linkpytypes` compiles the header as `pystubgen` and the C compiler (`$CC`, else `cc`) do
 a stub header, and reads the types from the DWARF. CMake projects use `linkpy_types()`
 (`linkstub.cmake`). Python needs none of this, and an ordinary import of the module
-ignores it.
+ignores it. A module with type hints may not need a header, see "Types from type hints".
 
 | | |
 |---|---|
@@ -758,6 +761,50 @@ types of `linkpy.h`. The typedefs' names do not matter. For another type `dlsym`
 when the library was made with an older header of the program's. The parameters can be all that C can pass to Python (above and below). The result
 is what a function pointer returned by Python can have, or a `linkpy_object`, which
 is NULL after an exception, a function pointer or a pointer to a struct of functions.
+
+**Types from type hints.** For a module without a header beside it, `linkpytypes` reads
+the hints:
+
+```text
+linkpytypes -I <the program's headers> -I linker/include wsgi.py -o wsgi.py-types.so
+```
+
+A hint does not say how C stores the value, so the program says that once, in a header
+with the name of the Python module that defines the hint. An import becomes an include:
+
+```c
+/* wsgiref.types.py.h, a header of the program */
+#include "server.py.h"
+typedef handler WSGIApplication;
+```
+
+```python
+from wsgiref.types import WSGIApplication
+
+application: WSGIApplication = make_application()     # extern WSGIApplication application;
+```
+
+| In the module | Its type in C |
+|---|---|
+| a variable or a parameter with a hint from another module | the typedef of that name in the program's `<module>.py.h` |
+| `def make() -> WSGIApplication` | a function that returns a pointer to one |
+| parameters and results that are `int`, `float`, `bool` | `int`, `double`, `bool` |
+| `str`, as a parameter only | `const char *` |
+| a class of the module whose members have hints | a struct of its name, by value |
+| a function whose hints are those of a `Callable` that a module of its hints defines | the typedef of that `Callable` |
+
+The last one is for functions such as `def application(environ: WSGIEnvironment,
+start_response: StartResponse) -> Iterable[bytes]`: `wsgiref.types` defines `WSGIApplication`
+as exactly this. Aliases count as what they stand for, and an `async def` as a function
+that returns an `Awaitable`.
+
+Neither the module nor those it imports are run. The source of the latter is looked up beside the
+module and on the path of the interpreter that LinkPy was built for (`LINKPY_PYTHON` names
+another). A decorator is taken to keep the type that the hints say.
+
+What has no such type is left out, as is a name that C or a header of the program uses for
+something else, and `linkpytypes` says why; it fails only if nothing is
+left. `--print` shows the header that it made.
 
 **A function that returns a function** gives C a pointer to call, until `linkpy_release`,
 which does not call the Python function's `close()`. It is NULL after an exception. If the
@@ -1102,6 +1149,7 @@ call), and which tests have uniqtype twins: `docs/LINKPY_UNIQTYPE_RESULTS_2026-1
 ## TODOS
 
 * `pyhgen.py` covers scalars + by-value local-class structs; container/typing
-  generics (`list`, `dict`, `Optional`, ...) are not yet mapped. `pytypecheck.py`
+  generics (`list`, `dict`, `Optional`, ...) are not mapped to C, only recognised in the
+  definition of a named type. `pytypecheck.py`
   treats those (and unknown C scalars / opaque pointers) as unconstrained rather
   than checking them — the two should grow matching coverage.

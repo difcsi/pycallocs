@@ -108,6 +108,15 @@ def f(p: Point) -> Point: ...
 def g(p: Point) -> int: ...' \
     'struct Inner { int a; }; struct Point { double x; struct Inner inner; };
 extern struct Point f(struct Point p); extern int g(struct Point p);'
+same 'a class that the program has as a struct' 'from lib.types import In
+class out:
+    n: int
+class pair:
+    b: bool
+    o: out
+def f(i: In, o: out) -> pair: ...
+def g(o: out) -> int: ...' 'struct pair { _Bool b; struct out o; };
+extern struct pair f(struct in i, struct out o); extern int g(struct out o);'
 same 'a parameter that C has a word for' 'def f(register: int, exit: int) -> int: ...' 'extern int f(int a, int b);'
 same 'data' 'import os
 VERSION: str = "1"
@@ -141,7 +150,7 @@ lib_re='.*/lib\.types\.py\.h'
 skipped 'a parameter without a hint' 'def f(a: int, x) -> int: ...' "f: parameter 'x' has no hint"
 skipped 'a result without a hint' 'def f(a: int): ...' 'f: no hint for its result'
 skipped 'more parameters' 'def f(*a: int) -> int: ...' 'f: takes \*args, \*\*kwargs or parameters by name'
-skipped 'text as a result' 'def f() -> str: ...' "f: the result 'str' has no C type"
+skipped 'text as a result' 'def f() -> str: ...' "f: the result: 'str' has no C type"
 skipped 'a list' 'def f(a: list[int]) -> int: ...' "f: parameter 'a': 'list\[int\]' has no C type"
 skipped 'a coroutine' 'async def f() -> int: ...' "f: the result of an 'async def' has no C type"
 skipped 'no typedef' 'from lib.types import Stream
@@ -152,17 +161,41 @@ skipped 'no header' 'from other.types import X
 def f(s: X) -> int: ...' "f: parameter 's': no other\.types\.py\.h for 'X'"
 skipped 'neither' 'from lib.types import Number
 n: Number = 1' 'n: is neither a function nor a struct of functions'
-skipped 'a word of C' 'def double(a: int) -> int: ...' 'double: cannot be declared in C'
+skipped 'a word of C' 'def double(a: int) -> int: ...' 'double: C has another meaning for this name'
+for members in 'n: float' 'm: int' 'n: int
+    m: int'; do
+    skipped 'a class that is another struct of the program' "from lib.types import In
+class out:
+    $members
+def f(i: In, o: out) -> int: ..." "f: class 'out' has other members than the program's struct"
+done
+skipped 'one inside a class' 'from lib.types import In
+class out:
+    n: float
+class pair:
+    o: out
+def f(i: In, p: pair) -> int: ...' "f: class 'out' has other members than the program's struct"
+skipped 'a name that the program has' 'from lib.types import In, App
+In: App = 1' 'In: C has another meaning for this name'
 skipped 'a name that C cannot spell' 'def größe(a: int) -> int: ...' 'größe: cannot be declared in C'
 skipped 'a member that it cannot' 'class P:
     größe: int
 def f(p: P) -> int: ...' 'f: cannot be declared in C'
 skipped 'a name that a header has' 'from lib.types import In
-def f(i: In) -> str: ...' "f: the result 'str' has no C type"
+def f(i: In) -> str: ...' "f: the result: 'str' has no C type"
+hinted 'class A:
+    b: "B"
+    c: list[int]
+class B:
+    a: A
+def f(b: A) -> int: ...
+def g(b: B) -> int: ...
+def kept(n: int) -> int: ...'
+[ "$status" -eq 0 ] && [ "$(grep -c "class 'A': 'list\[int\]' has no C type" "$tmp/err")" -eq 2 ] || { cat "$tmp/err"; fail 'classes in a circle'; }
 hinted 'from lib.types import In
 def exit(i: In) -> int: ...
 def kept(i: In) -> int: ...' --print
-[ "$status" -eq 0 ] && grep -q '^linkpytypes: app\.py: exit: cannot be declared in C$' "$tmp/err" && grep -q '^kept	' "$tmp/out" \
+[ "$status" -eq 0 ] && grep -q '^linkpytypes: app\.py: exit: C has another meaning for this name$' "$tmp/err" && grep -q '^kept	' "$tmp/out" \
     || { cat "$tmp/out" "$tmp/err"; fail 'a name of an included header'; }
 hinted 'class P:
     s: str
@@ -229,15 +262,15 @@ defined 'a coroutine of a type' 'async def f(environ: Env) -> None: ...' app2
 defined 'an awaitable' 'def f(environ: Env) -> Awaitable[None]: ...' app2
 defined 'a type with itself in it' 'def f(loop: Loop) -> Iterable[bytes]: ...' app2
 
-no="the result 'Iterable\[bytes\]' has no C type"
+no="the result: 'Iterable\[bytes\]' has no C type"
 other 'no coroutine' 'def f(environ: Env) -> None: ...' "parameter 'environ': .*/defs\.types\.py\.h has no typedef 'Env'"
 other 'a parameter fewer' 'def f(environ: Env) -> Iterable[bytes]: ...' "parameter 'environ': .* has no typedef 'Env'"
 printf 'typedef struct in Env; typedef int Start; typedef struct in Extra;\n' >> "$lib/defs.types.py.h"
 defined 'named parameters too' 'def f(environ: Env, start: Start) -> Iterable[bytes]: ...' app1
 other 'one parameter fewer' 'def f(environ: Env) -> Iterable[bytes]: ...' "$no"
 other 'one more' 'def f(environ: Env, start: Start, n: int) -> Iterable[bytes]: ...' "$no"
-other 'another item' 'def f(environ: Env, start: Start) -> Iterable[str]: ...' "the result 'Iterable\[str\]' has no C type"
-other 'another container' 'def f(environ: Env, start: Start) -> list[bytes]: ...' "the result 'list\[bytes\]' has no C type"
+other 'another item' 'def f(environ: Env, start: Start) -> Iterable[str]: ...' "the result: 'Iterable\[str\]' has no C type"
+other 'another container' 'def f(environ: Env, start: Start) -> list[bytes]: ...' "the result: 'list\[bytes\]' has no C type"
 other 'an asynchronous one' 'async def f(environ: Env, start: Start) -> Iterable[bytes]: ...' "the result of an 'async def' has no C type"
 other 'a class of the same name' 'class Start:
     n: int
