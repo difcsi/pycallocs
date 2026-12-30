@@ -32,6 +32,7 @@ void setup(const struct linkpy_proxies *proxies)
         alaska_add_handle_callee((void *) api->lend);
         alaska_add_handle_callee((void *) api->lend_data);
         alaska_add_handle_callee((void *) api->adopt);
+        alaska_add_handle_callee((void *) api->hold);
     }
 }
 
@@ -106,6 +107,13 @@ void *adopt_new(size_t n, int fill, ptrdiff_t len)
     memset(block, fill, n);
     return api->adopt(block, len);
 }
+
+void *hold_block(int i) { return api->hold(blocks[i]); }
+// C is done with the block, and looks at it all the same
+static char *let_go;
+void free_held(int i) { let_go = blocks[i]; free(blocks[i]); blocks[i] = 0; }
+int held_byte(size_t at) { return (unsigned char) let_go[at]; }
+void *hold_static(void) { static char fixed[8]; return api->hold(fixed); }
 
 unsigned long raw(int i) { return (unsigned long) (&alaska_translate ? alaska_translate(blocks[i]) : blocks[i]); }
 

@@ -43,7 +43,7 @@ struct linkpy_shape {                   /* static data */
                                                                      * of it, and copies what an object of its own needs later */
 };
 
-#define LINKPY_PROXIES_VERSION 2
+#define LINKPY_PROXIES_VERSION 3
 
 struct linkpy_proxies {
     int version;
@@ -54,6 +54,7 @@ struct linkpy_proxies {
     PyObject *(*lend)(void *address, const struct linkpy_shape *shape, int flags, PyObject *call);
     PyObject *(*lend_data)(void *data, size_t len, enum linkpy_kind kind, int flags, PyObject *call);   /* text or bytes */
     PyObject *(*adopt)(void *block, ptrdiff_t len);                 /* a body that C gives away; -1: the block's size */
+    PyObject *(*hold)(void *block);     /* an object that keeps a block of the heap; C calls free() when it is done with it */
     int (*data_of)(PyObject *object, void **data, size_t *len);     /* of a text or body proxy; NO_DATA for any other object */
 };
 

@@ -655,6 +655,17 @@ SS_SCRUBBED(PyObject *, lent_adopt, (void *block, ptrdiff_t len), (block, len))
     return (PyObject *) obj;
 }
 
+SS_SCRUBBED(PyObject *, lent_hold, (void *block), (block))
+{
+    struct ss_access access;
+    ss_begin_access(&access, block);
+    ProxyObject *holder = Proxy_GetOrCreateBase(block);
+    ss_end_access(&access);
+    if (!holder && !PyErr_Occurred())
+        PyErr_Format(PyExc_ValueError, "%p is no block of the heap that can be held", block);
+    return (PyObject *) holder;
+}
+
 static int lent_data_of(PyObject *object, void **data, size_t *len)
 {
     if (!is_data(object)) return LINKPY_NO_DATA;
@@ -671,6 +682,7 @@ static const struct linkpy_proxies linkpy_proxies = {
     .lend = lent_struct,
     .lend_data = lent_data,
     .adopt = lent_adopt,
+    .hold = lent_hold,
     .data_of = lent_data_of,
 };
 

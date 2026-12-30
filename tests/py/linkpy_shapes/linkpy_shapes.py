@@ -141,6 +141,17 @@ check(*map(written, [lambda v: v.__setitem__(0, 65), lambda v: v.__setitem__(-1,
 with memoryview(b) as v: check(type(v) is not memoryview, isinstance(v, memoryview), isinstance(v, allocs.Proxy), v.obj is b, bytes(v) == bytes(b), hash(v.toreadonly()) == hash(b"0123456789"))
 check(type(memoryview(b"x")) is memoryview, type(memoryview(bytearray(2))) is memoryview, outcome(memoryview, 3) == "TypeError", outcome(memoryview, p) == "TypeError")
 
+print("== held")
+m.hold_block.restype, m.hold_static.restype, m.held_byte.argtypes = obj, obj, [size]
+m.set_block(3, b"state" * 100, 500)
+a, b = m.hold_block(3), m.hold_block(3)
+m.free_held(3); del a
+others = [m.adopt_new(500, 9, -1) for _ in range(50)]
+check(bytes(m.held_byte(i) for i in range(5)) == b"state", m.held_byte(499) == ord("e"))
+del b, others
+try: m.hold_static()
+except ValueError as e: print(str(e).split(" ", 1)[1])
+
 print("== adopted")
 def rss():
     with open("/proc/self/statm") as f: return int(f.read().split()[1]) * 4096

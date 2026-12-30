@@ -1,4 +1,4 @@
-version 2
+version 3
 == text
 33 checked
 20 checked
@@ -41,6 +41,9 @@ TypeError: cannot modify read-only memory
 14 checked
 6 checked
 4 checked
+== held
+2 checked
+is no block of the heap that can be held
 == adopted
 2 checked
 2 checked
