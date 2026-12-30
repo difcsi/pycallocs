@@ -6,11 +6,39 @@
 
 namespace linkpy::py {
 
-void init_py()
+PythonStart python_start;
+
+// Python with a home, isolated from the environment, as a server that names one expects.
+static bool init_with_home(const std::string &home)
 {
+    PyPreConfig preconfig;
+    PyPreConfig_InitIsolatedConfig(&preconfig);
+    preconfig.utf8_mode = -1; // by the locale
+    PyConfig config;
+    PyConfig_InitIsolatedConfig(&config);
+    std::error_code ec;
+    const bool venv = std::filesystem::exists(home + "/pyvenv.cfg", ec);
+    PyStatus status = Py_PreInitialize(&preconfig);
+    if (!PyStatus_Exception(status))
+        status = PyConfig_SetBytesString(&config, venv ? &config.program_name : &config.home,
+                                         (venv ? home + "/bin/python" : home).c_str());
+    if (!PyStatus_Exception(status))
+        status = Py_InitializeFromConfig(&config);
+    PyConfig_Clear(&config);
+    if (PyStatus_Exception(status))
+        python_start.error = status.err_msg != nullptr ? status.err_msg : "it exited";
+    return !PyStatus_Exception(status);
+}
+
+bool init_py()
+{
+    python_start.tried = true;
     // 0: do not install Python's signal handlers; the host is a C program
     // and SIGINT (or its own handler for it) is the host's business.
-    Py_InitializeEx(0);
+    if (python_start.home.empty())
+        Py_InitializeEx(0);
+    else if (!init_with_home(python_start.home))
+        return false;
     // `src` next to the working directory is searched for modules (the
     // convention of LinkPy's own tests), as an absolute path and only when it
     // exists: a server's working directory is wherever its application lives.
@@ -21,6 +49,7 @@ void init_py()
         PyObject *sysPath = PySys_GetObject("path");
         PyList_Append(sysPath, PyUnicode_FromString(src.c_str()));
     }
+    return true;
 }
 
 PyObject *import_module(const char *name)

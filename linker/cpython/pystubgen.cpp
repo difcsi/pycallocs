@@ -137,7 +137,8 @@ __attribute__((weak, noinline)) void linkpy_raise(const char *message)
     out << "#ifdef LINKPY_DLFCN_H\n";
     for (const char *function : {"void *linkpy_module_open(const char *name)", "int linkpy_module_close(void *handle)",
                                  "int linkpy_is_handle(void *handle)", "void *linkpy_symbol(void *handle, const char *name)",
-                                 "void *linkpy_cast_symbol(void *symbol, const char *type)", "char *linkpy_error(void)"})
+                                 "void *linkpy_cast_symbol(void *symbol, const char *type)", "char *linkpy_error(void)",
+                                 "int linkpy_python_home(const char *home)"})
         out << "__attribute__((weak, noinline)) " << function << R"(
 {
     fprintf(stderr, "OOPS: forgot to load auditor!\n");

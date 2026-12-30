@@ -491,6 +491,29 @@ if(LINKPY_FFI_LIB)
     # dlfcn_types: a stub library with types and no functions.
     add_linkpy_test(dlfcn_types LANG python PRELINK)
 
+    # python_home: linkpy_python_home with a venv, an installation, a directory that is
+    # neither, too late, and not at all.
+    add_linkpy_test(python_home LANG python PRELINK)
+    set(_venv "${CMAKE_CURRENT_BINARY_DIR}/python_home_venv")
+    execute_process(COMMAND ${PYTHON} -c "import sys; print(sys.base_prefix)"
+        OUTPUT_VARIABLE _installation OUTPUT_STRIP_TRAILING_WHITESPACE)
+    add_custom_target(python_home_venv ALL
+        COMMAND ${PYTHON} -m venv --without-pip "${_venv}"
+        COMMAND sh -c "echo 'name = \"in the venv\"' > \"$(echo ${_venv}/lib/python*/site-packages)/only_here.py\""
+        VERBATIM)
+    foreach(_test python_python_home python_python_home_prelinked)
+        get_test_property(${_test} ENVIRONMENT _home_env)
+        get_test_property(${_test} WORKING_DIRECTORY _home_dir)
+        foreach(_case "late:/" "wrong:${CMAKE_CURRENT_SOURCE_DIR}" "installation:${_installation}" "none:/")
+            string(REGEX REPLACE ":.*" "" _name "${_case}")
+            string(REGEX REPLACE "^[^:]*:" "" _home "${_case}")
+            add_test(NAME ${_test}_${_name} COMMAND ${_test}_main)
+            set_tests_properties(${_test}_${_name} PROPERTIES WORKING_DIRECTORY "${_home_dir}"
+                ENVIRONMENT "${_home_env};HOME_CASE=${_name};HOME_DIR=${_home}")
+        endforeach()
+        set_tests_properties(${_test} PROPERTIES ENVIRONMENT "${_home_env};HOME_CASE=venv;HOME_DIR=${_venv}")
+    endforeach()
+
     # by_reference: pointers to structs in casts and in functions that are returned
     # lend C's memory. The program is built by the plain compiler; liballocs has its
     # types from its debugging information. by_reference_no_allocs and _no_types: what

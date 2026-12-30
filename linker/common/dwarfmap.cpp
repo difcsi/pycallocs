@@ -1434,7 +1434,7 @@ void each_definition(const std::string &path, Visit visit)
 bool is_python_function(Dwarf_Die *die)
 {
     static const std::set<std::string> own = {"linkpy_release", "linkpy_raise", "linkpy_module_open", "linkpy_module_close",
-                                              "linkpy_is_handle", "linkpy_symbol", "linkpy_cast_symbol", "linkpy_error"};
+                                              "linkpy_is_handle", "linkpy_python_home", "linkpy_symbol", "linkpy_cast_symbol", "linkpy_error"};
     return dwarf_tag(die) == DW_TAG_subprogram && !own.contains(die_name(die));
 }
 

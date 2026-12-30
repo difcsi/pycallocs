@@ -730,11 +730,20 @@ returned until its `linkpy_release`, an argument of a C function until that retu
 A function made by `linkpy_cast` is valid until its own `linkpy_release`, even if the
 module is closed. That does not call the Python function's `close()`.
 
+**A home for Python.** `linkpy_python_home(path)`, called before anything else of
+LinkPy's, has the interpreter use a virtual environment (a directory with a
+`pyvenv.cfg`) or another installation of the same version. It is then isolated:
+`PYTHONPATH` and the like are ignored. If Python cannot start from there, the first
+`dlopen` of a module fails and `dlerror()` has the reason. Once Python runs the function
+returns -1. The check of `extern` functions when the library is loaded does not know of
+this home: if their modules are in a virtual environment, set
+`LINKPY_PYTHON=<it>/bin/python`.
+
 A stub header may have only typedefs. When the library is loaded or prelinked,
 LinkPy refuses a typedef with a type it cannot pass, and two of the same name for
 different types. Headers that do not include `linkpy_dlfcn.h` are not affected.
 This needs libffi, as above. Lua, VM hosts and the uniqtype mode do not support it.
-See the `python_dlfcn` test.
+See the `python_dlfcn` and `python_home` tests.
 
 ## Hosting in a long-running program
 
