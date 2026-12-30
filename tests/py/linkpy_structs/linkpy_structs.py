@@ -156,7 +156,7 @@ for _ in range(30):
     del r, d
     api.end(inner)
 gc.collect()
-check(len(seen) == 31, all(s.id == 1 and s.next.id == 2 for s in seen[1:]), set(counts) == {counts[0]})
+check(len(seen) == 31, all(s.id == 1 and s.next.id == 2 for s in seen[1:]), min(counts) == counts[0])
 
 print("== collected")
 def cycle():

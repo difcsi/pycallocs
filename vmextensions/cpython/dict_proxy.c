@@ -31,7 +31,7 @@ static bool is_text_key(LentProxyObject *self, size_t i, PyObject *key)
     size_t len = 0;
     if (self->kept)
     {
-        DataProxyObject *text = (DataProxyObject *) LentProxy_Kept(self, slot_offset(self, i, 0));
+        DataProxyObject *text = (DataProxyObject *) LentProxy_Kept(self, slot_offset(self, i, 0), &self->shape->slots[0]);
         if (!text) PyErr_Clear();
         if (!text || (!text->p_base.p_ptr && text->len)) return false;
         data = text->p_base.p_ptr;
