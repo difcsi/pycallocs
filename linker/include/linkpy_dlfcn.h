@@ -20,6 +20,12 @@
 extern "C" {
 #endif
 
+/* Before anything else of LinkPy's: the interpreter that it will start has this home,
+ * a virtual environment or the directory of an installation, and ignores PYTHONPATH and
+ * the like. -1 if it has started; dlerror() says so. That the home is no good shows in
+ * the first dlopen of a module. */
+int linkpy_python_home(const char *home);
+
 void *linkpy_module_open(const char *name);
 int linkpy_module_close(void *handle);
 /* Whether LinkPy made this handle, or it is NULL after an error of LinkPy's

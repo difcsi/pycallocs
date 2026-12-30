@@ -223,7 +223,8 @@ inline void *open_module(const char *file)
     const std::string name(file, std::strlen(file) - std::strlen(".py"));
     if (name.contains('/'))
         return dl_failed(std::string(file) + ": a Python module is opened by its name, not by a path");
-    ensure_vm();
+    if (!try_start_vm())
+        return dl_failed(std::string(file) + ": Python does not start: " + python_start.error);
     if (!Py_IsInitialized())
         return dl_failed(std::string(file) + ": Python is not running");
     GilGuard gil;
@@ -334,6 +335,17 @@ R give_object(PyObject *value, Origin from)
 
 } // namespace linkpy::py
 
+extern "C" int linkpy_python_home(const char *home)
+{
+    using namespace linkpy::py;
+    if (python_start.tried)
+    {
+        dl_failed("linkpy_python_home: Python has started already");
+        return -1;
+    }
+    python_start.home = InPlace(home).get();
+    return 0;
+}
 extern "C" void *linkpy_module_open(const char *name) { return linkpy::py::open_module(name); }
 extern "C" int linkpy_module_close(void *handle) { return linkpy::py::close_module(handle); }
 extern "C" void *linkpy_symbol(void *handle, const char *name) { return linkpy::py::find_symbol(handle, name); }

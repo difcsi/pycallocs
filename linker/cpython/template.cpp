@@ -1,5 +1,7 @@
 #include <mutex>
 #include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string>
 #include <unistd.h>
 #include <Python.h>
@@ -27,7 +29,8 @@ static pthread_t linkpy_vm_thread;
 
 static void linkpy_start_vm()
 {
-    linkpy::py::init_py();
+    if (!linkpy::py::init_py())
+        return;
 #ifdef LINKPY_INIT_LIB_DIR
     // Emitted by the auditor: the stub library's directory, searched for
     // modules after `src` so a language module's Python half can live beside
@@ -43,9 +46,18 @@ static void linkpy_start_vm()
 }
 
 // Threads that make their first call together all wait for the one start.
-void linkpy::py::ensure_vm()
+bool linkpy::py::try_start_vm()
 {
     std::call_once(linkpy_vm_once, linkpy_start_vm);
+    return linkpy_vm_started;
+}
+
+void linkpy::py::ensure_vm()
+{
+    if (try_start_vm())
+        return;
+    fprintf(stderr, "linkpy: ERROR: Python does not start: %s\n", python_start.error.c_str());
+    exit(1);
 }
 
 __attribute__((destructor)) void cleanup_vms()

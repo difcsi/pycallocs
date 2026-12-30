@@ -23,10 +23,20 @@ namespace linkpy::py {
 // linkstub does not start it at load time).
 void ensure_vm();
 
+// The same, but false if it does not start: why is in `python_start`.
+bool try_start_vm();
+struct PythonStart
+{
+    std::string home;    // linkpy_python_home's, else empty
+    std::string error;
+    bool tried = false;
+};
+extern PythonStart python_start;
+
 PyObject *import_module(const char *name);
 PyObject *import_function(PyObject *module, const char *name);
 PyObject *call_function(PyObject *pFunc, PyObject *args);
-void init_py();
+bool init_py();
 
 // One record per generated trampoline, defined `static` inside it with the
 // module and function names it was generated with. The marshaller adds the
