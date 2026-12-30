@@ -21,8 +21,18 @@ struct CastType
 struct DeclaredName
 {
     std::string module, name, type, refusal, description;
+    bool is_struct = false;
 };
 std::vector<DeclaredName> load_dwarf_names(const std::string &path);
+
+// The structs of methods that the declared names are and that functions of the declared types and
+// of the typedefs for linkpy_cast return, each once.
+struct MethodStructType
+{
+    std::string type, description;
+    std::size_t methods;
+};
+std::vector<MethodStructType> load_dwarf_method_structs(const std::string &path);
 
 // The typedefs in `path`; nullopt if no stub header includes linkpy_dlfcn.h.
 std::optional<std::vector<CastType>> load_dwarf_casts(const std::string &path);

@@ -22,6 +22,16 @@ def typed_point(p):
     return p.x
 
 
+class Reader:
+    def read(self, p):
+        self.kept = p
+        p.x += 10
+        return p.x
+
+
+point_reader = Reader()
+
+
 def show(environ, p):
     assert isinstance(environ, dict) and type(environ) is not dict
     assert list(environ) == ["text", "number", "version", "object", "call", "input", "point", "none"]

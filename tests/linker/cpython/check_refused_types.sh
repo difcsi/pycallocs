@@ -329,8 +329,8 @@ source=$(tr -s ' \n' '  ' < "$tmp/stub.cpp" | sed 's/\* /*/g')
 has '#include <pydlfcn.hpp>'
 has 'struct text { const linkpy::py::latin1 *data; long unsigned int len; };'
 has 'struct reply { enum : unsigned int { e0 = 0, e1 = 1 } kind; union { int status; } u; };'
-has 'linkpy::py::cast_to<struct reply (*)(struct request)>},'
-has 'linkpy::py::cast_to<void (*)(int, const char *)>},'
+has 'linkpy::py::cast_to<struct reply (*)(struct request)>,'
+has 'linkpy::py::cast_to<void (*)(int, const char *)>,'
 case $source in *linkpy_module_open*|*not_a_cast*|*nor_this*) echo "more than the types in the source"; exit 1 ;; esac
 
 # By reference: pointers to structs in casts and in functions that are returned.
@@ -340,7 +340,7 @@ struct environ { const struct item *items; linkpy_dict_len len; };
 '
 accepted ref_dict "${casts}${environ}typedef int h(const struct environ *e, struct cb *c);" --keep-source "$tmp/stub.cpp"
 source=$(tr -s ' \n' '  ' < "$tmp/stub.cpp" | sed 's/\* /*/g')
-has 'linkpy::py::cast_to<int (*)(const struct environ *, struct cb *)>},'
+has 'linkpy::py::cast_to<int (*)(const struct environ *, struct cb *)>,'
 has 'struct item { struct linkpy_str key; struct { enum : unsigned int { e0 = 0, e1 = 1, e2 = 2 } kind; union { struct linkpy_str s; struct cb *c; } u; } value; };'
 has 'struct cb { int (*fn)(void *, int); void *self; };'
 accepted ref_members "${casts}struct in { double d; }; struct node { int n; char name[8]; const char *s; struct in in; const struct in *far; struct node *next;
@@ -350,7 +350,7 @@ source=$(tr -s ' \n' '  ' < "$tmp/stub.cpp" | sed 's/\* /*/g')
 has 'struct node { int n; char name[8]; const char *s; struct in in; const struct in *far; struct node *next; const unsigned char *body; linkpy::py::data_len len; struct in *ins; linkpy::py::data_len count; };'
 accepted ref_pairs "${casts}struct in { double d; }; typedef int h(const unsigned char *body, linkpy_len len, struct in *ins, linkpy_len count);" --keep-source "$tmp/stub.cpp"
 source=$(tr -s ' \n' '  ' < "$tmp/stub.cpp" | sed 's/\* /*/g')
-has 'linkpy::py::cast_to<int (*)(const unsigned char *, linkpy::py::data_len, struct in *, linkpy::py::data_len)>},'
+has 'linkpy::py::cast_to<int (*)(const unsigned char *, linkpy::py::data_len, struct in *, linkpy::py::data_len)>,'
 has 'struct in { double d; };'
 refused ref_undefined "${casts}struct in; typedef int h(int n, const struct in *i);" "parameter 2: 'struct in' cannot be passed to Python"
 refused ref_void_member "${casts}struct in { int n; void *p; }; typedef int h(const struct in *i);" "parameter 1: 'void \*' cannot be passed to Python (member 'p')"
@@ -453,8 +453,20 @@ module=m of='m\.f'
 dl='#include "linkpy_dlfcn.h"
 typedef linkpy_object made(void); struct methods { int (*size)(void); };'
 accepted 'a name by its typedef' "$dl extern made f;"
-refused 'a struct of methods' "$dl extern struct methods f;" 'structs of methods are not supported yet'
-
+compiled 'a struct of methods' "$dl extern struct methods f; typedef struct methods *h(void);"
+compiled 'forms of the declaration' "$dl typedef const struct methods m; typedef struct methods *plain(void); typedef const struct methods *constant(void);
+extern const struct methods f; extern m g, h; extern struct inside { int (*delete)(int n); int (*throw)(void); } i;"
+source=$(cat "$tmp/stub.cpp")
+for name in f g h i; do has "{\"m\", {\"$name\", "; done
+refused 'a pointer to methods' "$dl extern struct methods *f;" 'is a pointer to a struct of methods; declare the struct'
+refused 'a struct that is none of methods' "$dl struct mixed { int (*size)(void); int n; }; extern struct mixed f;" "is no struct of methods: 'n' is no function pointer"
+refused 'one with a self' "$dl struct self { int (*size)(void *self); void *self; }; extern struct self f;" "is no struct of methods: 'self' is no function pointer"
+refused 'an empty struct' "$dl struct none { }; extern struct none f;" 'is no struct of methods: it is empty'
+refused 'a method of a refused type' "$dl struct bad { int (*print)(const char *s, ...); }; extern struct bad f;" "method 'print' is variadic"
+of=h
+refused 'a result with a method of a refused type' "$dl struct bad { int (*print)(const char *s, ...); }; typedef struct bad *h(void);" "returns a struct whose method 'print' is variadic"
+refused 'a pointer to another struct' "$dl struct other { int n; }; typedef struct other *h(void);" 'returns a pointer'
+of='m\.f'
 compiled 'a function that returns a function' '#include "linkpy_dlfcn.h"
 typedef int g(int a, int b); typedef g *h(void); typedef h *f(const char *s);'
 of=f

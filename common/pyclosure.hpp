@@ -187,11 +187,37 @@ R give_function(PyObject *value, Origin from);
 template <typename R>
 constexpr bool is_function_pointer = std::is_pointer_v<R> && std::is_function_v<std::remove_pointer_t<R>>;
 
+// The same as a struct of its methods, of which R is a pointer.
+template <typename R>
+R give_methods(PyObject *value, Origin from);
+
+template <typename T>
+consteval bool only_functions()
+{
+    template for (constexpr auto member : members_of<T>())
+        if (!is_function_pointer<typename[:std::meta::type_of(member):]>)
+            return false;
+    return !members_of<T>().empty();
+}
+
+// Whether T is a pointer to a struct of methods.
+template <typename T>
+consteval bool is_method_pointer()
+{
+    using Struct = std::remove_cv_t<std::remove_pointer_t<T>>;
+    if constexpr (std::is_pointer_v<T> && std::is_class_v<Struct> && requires { sizeof(Struct); })
+        return only_functions<Struct>();
+    else
+        return false;
+}
+
 template <typename R>
 R give(PyObject *value, Origin from)
 {
     if constexpr (is_function_pointer<R>)
         return give_function<R>(value, from);
+    else if constexpr (is_method_pointer<R>())
+        return give_methods<R>(value, from);
     else
         return give_object<R>(value, from);
 }
@@ -216,7 +242,7 @@ R call_for_object(PyObject *target, Origin from, const Args &... args)
 template <typename R, typename... Args>
 R enter(Closure &c, PyObject *target, Origin from, const Args &... args)
 {
-    if constexpr (std::is_same_v<R, ::linkpy_object *> || is_function_pointer<R>)
+    if constexpr (std::is_same_v<R, ::linkpy_object *> || is_function_pointer<R> || is_method_pointer<R>())
         return call_for_object<R>(target, from, args...);
     else if constexpr (is_tagged<R>())
     {

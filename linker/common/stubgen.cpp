@@ -38,9 +38,10 @@ std::string header_text(const std::string &filepath)
     std::string content((std::istreambuf_iterator<char>(file)),
                         std::istreambuf_iterator<char>());
 
-    // Remove comments and normalize whitespace
+    // Remove comments and directives, and normalize whitespace
     content = std::regex_replace(content, std::regex("/\\*[\\s\\S]*?\\*/"), "");
     content = std::regex_replace(content, std::regex("//.*"), "");
+    content = std::regex_replace(content, std::regex("(^|\n)[ \t]*#([^\\\\\n]|\\\\\n|\\\\.)*"), "$1");
     content = std::regex_replace(content, std::regex("\\)\\s*LINKPY_TAKES_HANDLES\\b"), ")");
     std::replace(content.begin(), content.end(), '\n', ' ');
     return content;
@@ -80,10 +81,10 @@ std::vector<std::string> function_types(const std::string &content)
 
 std::vector<std::string> typed_names(const std::string &content)
 {
-    static const std::regex pattern(R"(\bextern\s+(?:struct\s+)?\w+\s+(\w+)\s*;)");
     std::vector<std::string> names;
-    for (std::sregex_iterator i(content.begin(), content.end(), pattern), end; i != end; ++i)
-        names.push_back((*i)[1]);
+    for (const Declaration &declared : declarations(content).names)
+        if (declared.is_extern && !declared.is_prototype)
+            names.push_back(declared.name);
     return names;
 }
 
@@ -105,16 +106,34 @@ static std::string without(std::string text, const std::string &word)
     return text;
 }
 
+// A struct, union or enum that is defined where it is used, by its name alone.
+static std::string without_bodies(std::string text)
+{
+    for (std::size_t open; (open = text.find('{')) != std::string::npos;)
+    {
+        std::size_t close = open;
+        for (int depth = 0; close < text.size(); ++close)
+            if ((depth += text[close] == '{' ? 1 : text[close] == '}' ? -1 : 0) == 0)
+                break;
+        static const std::regex unnamed(R"(.*\b(struct|union|enum)\s*)");
+        const bool has_tag = !std::regex_match(text.substr(0, open), unnamed);
+        text.replace(open, close == text.size() ? std::string::npos : close + 1 - open, has_tag ? " " : " _ ");
+    }
+    return text;
+}
+
 static void read_declaration(std::string text, Declarations &found)
 {
     static const std::regex spaces(R"(\s+)"), edges("^ | $"), unlinked(R"((typedef|static|inline|__inline|__inline__|_Static_assert|static_assert)\b.*|(struct|union|enum) \w+)"),
         first(R"(.*[\w\*] ?\b(\w+) ?(?:\[[^\]]*\] ?)*)"), next(R"([ \*]*\b(\w+) ?(?:\[[^\]]*\] ?)*)"),
         to_function(R"([\w \*]*\w[ \*]*\( ?\* ?(\w+) ?\) ?\(.*\))");
     text = std::regex_replace(std::regex_replace(text, spaces, " "), edges, "");
+    if (!text.starts_with("typedef "))
+        text = std::regex_replace(std::regex_replace(without_bodies(text), spaces, " "), edges, "");
     const bool is_extern = text.starts_with("extern ");
     if (is_extern)
         text.erase(0, 7);
-    if (text.empty() || std::regex_match(text, unlinked) || text.contains('{'))
+    if (text.empty() || std::regex_match(text, unlinked))
         return;
     std::smatch match;
     const std::size_t open = text.find('(');
@@ -127,7 +146,8 @@ static void read_declaration(std::string text, Declarations &found)
                 names.push_back(match[1]);
             else
                 return found.unread.push_back(text);
-        found.names.insert(found.names.end(), names.begin(), names.end());
+        for (std::string &name : names)
+            found.names.push_back({std::move(name), is_extern, false});
         return;
     }
     std::size_t close = open;
@@ -136,9 +156,9 @@ static void read_declaration(std::string text, Declarations &found)
             break;
     const std::string head = text.substr(0, open);
     if (close + 1 == text.size() && std::regex_match(head, match, first))
-        found.names.push_back(match[1]);
+        found.names.push_back({match[1], is_extern, true});
     else if (is_extern && std::regex_match(text, match, to_function))
-        found.names.push_back(match[1]);
+        found.names.push_back({match[1], is_extern, true});
     else
         found.unread.push_back(text);
 }

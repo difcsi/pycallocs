@@ -9,6 +9,7 @@ struct linkpy_declared {
     const char *name;
     const char *description;    /* equal for the same type */
     const char *type;           /* for messages */
+    int is_struct;              /* of methods, else a function */
 };
 
 struct linkpy_types {

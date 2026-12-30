@@ -757,7 +757,7 @@ types of `linkpy.h`. The typedefs' names do not matter. For another type `dlsym`
 `dlerror()` says whether the program has no such typedef, or one with a struct that differs, as
 when the library was made with an older header of the program's. The parameters can be all that C can pass to Python (above and below). The result
 is what a function pointer returned by Python can have, or a `linkpy_object`, which
-is NULL after an exception, or a function pointer.
+is NULL after an exception, a function pointer or a pointer to a struct of functions.
 
 **A function that returns a function** gives C a pointer to call, until `linkpy_release`,
 which does not call the Python function's `close()`. It is NULL after an exception. If the
@@ -766,6 +766,29 @@ result cannot be called, calling the pointer is a `TypeError` in Python.
 ```c
 typedef handler *factory(const char *name);
 ```
+
+**An object with methods** comes to C as a struct of function pointers with the names of
+its attributes. Such a struct can be a name of a module, whose address `dlsym` gives as for any
+variable, or the result of a function:
+
+```c
+struct counter { int (*add)(int n); int (*value)(void); };
+extern struct counter counter;                       /* counter = Counter(0) */
+extern struct counter *make(int start);              /* def make(start): return Counter(start) */
+
+struct counter *c = dlsym(module, "counter");
+c->add(2);
+```
+
+The struct is defined in a header of the program, which also has to use it: with a name of a
+module, as above, or a function that returns it, as `typedef struct counter *new_counter(int start);`.
+
+The functions belong to the object. Those of a class take the object first, as in Python. All
+are looked up when C gets the struct: if one is missing or cannot be called, C gets NULL, and `dlerror()` names
+it. The struct is the object to LinkPy: C can pass it to Python as a `linkpy_object` and look up other
+attributes with `dlsym`. One that a function returned is C's until `linkpy_release`, which
+ends its functions too. Each has its own functions, so an object that C gets often
+and uses once is better a `linkpy_object`, with the methods taken from its class.
 
 **Modules without a header of their own**, such as those of the standard library, can be
 declared in the program's stub headers, in a file with the module's name:
@@ -779,7 +802,8 @@ extern of_two gcd;
 With a typedef's name, this is only a type for `dlsym`: nothing is linked, and nothing checked when the
 program is loaded. A prototype in the program's stub headers is still a function to link. If the
 module has a type library, that counts instead. C has one meaning for a name, so a name
-that an included header declares, as `<string.h>` does `index`, cannot be declared again.
+that an included header declares, as `<string.h>` does `index`, cannot be declared again. The C files
+of the program need not include `math.py.h`; one that does cannot use `gcd` for something else.
 
 **Without a type**, a function's symbol is one to cast. Called as it is, it says that it has no type
 and aborts. `linkpy_cast` takes a typedef of a function type in a stub header and
@@ -815,7 +839,7 @@ A stub header may have only typedefs and names for `dlsym`. When the library is 
 LinkPy refuses a typedef with a type it cannot pass, and two of the same name for
 different types. Headers that do not include `linkpy_dlfcn.h` are not affected.
 This needs libffi, as above. Lua, VM hosts and the uniqtype mode do not support it.
-See the `python_typed_dlsym`, `python_dlfcn` and `python_home` tests.
+See the `python_typed_dlsym`, `python_method_structs`, `python_dlfcn` and `python_home` tests.
 
 ## Hosting in a long-running program
 

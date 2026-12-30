@@ -10,13 +10,18 @@ std::string header_text(const std::string &filepath);
 std::vector<std::string> extractSignatures(const std::string &content);
 std::vector<std::string> function_types(const std::string &content);
 
-// The names that a stub header declares for dlsym: extern <typedef or struct> <name>;
+// The names that a stub header declares for dlsym: extern <type> <name>;
 std::vector<std::string> typed_names(const std::string &content);
 
 // The names that preprocessed C declares, functions and data.
+struct Declaration
+{
+    std::string name;
+    bool is_extern, is_prototype;
+};
 struct Declarations
 {
-    std::vector<std::string> names;
+    std::vector<Declaration> names;
     std::vector<std::string> unread;      // declarations not understood
 };
 Declarations declarations(const std::string &preprocessed);
