@@ -45,6 +45,8 @@ struct function { enum { NO_FUNCTION, FUNCTION } kind; union { struct reply (*fn
 typedef struct reply show(const struct environ *environ, struct point *p);
 typedef struct reply read_point(struct point *p);
 extern read_point typed_point;
+struct point_reader { read_point *read; };
+extern struct point_reader point_reader;
 typedef struct reply pairs(int first, const unsigned char *data, linkpy_len len, const struct inner *inners, linkpy_len count, int last);
 typedef struct reply one_value(const struct value *v);
 typedef void change(struct point *p);

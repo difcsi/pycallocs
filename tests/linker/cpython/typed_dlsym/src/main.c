@@ -67,6 +67,7 @@ static int failures(void)
     CHECK(dlsym(app, "other_type") == NULL && error_has("app.other_type is declared in ", "which this program has no typedef for"));
     void *stale = dlopen("stale.py", RTLD_NOW);
     CHECK(dlsym(stale, "swapped") == NULL && error_has("/stale.py-types.so as struct pair (*)(struct pair), ", "but the program's swap has another struct, union or enum of that name"));
+    CHECK(dlsym(stale, "thing") == NULL && error_has("/stale.py-types.so as struct strange, ", "but no header of this program declares a name of that type or a function that returns it"));
     CHECK(dlclose(stale) == 0);
     CHECK(dlsym(app, "gone") == NULL && error_has("AttributeError: module 'app' has no attribute 'gone'", ""));
     CHECK(dlsym(app, "absent") == NULL && error_has("AttributeError: module 'app' has no attribute 'absent'", ""));

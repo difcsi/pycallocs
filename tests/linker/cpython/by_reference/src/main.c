@@ -85,6 +85,8 @@ static int typed(void)
     read_point *f = dlsym(app, "typed_point");
     struct point *p = make_point(1);
     CHECK(f != NULL && f(p).u.number == 2 && f(p).u.number == 3 && p->x == 3);
+    struct point_reader *methods = dlsym(app, "point_reader");
+    CHECK(methods != NULL && methods->read(p).u.number == 13 && methods->read(p).u.number == 23 && p->x == 23);
     return 0;
 }
 

@@ -318,21 +318,27 @@ std::string generate(const std::vector<FunLinkEntry> &linkmap, const Options &op
         std::set<std::string> written;
         out << "static const linkpy::py::Type linkpy_program_types[] = {\n";
         const auto write_type = [&](const std::string &name, const std::string &description, const std::string &type) {
-            out << std::format("    {{\"{}\", {}, {}, linkpy::py::cast_to<{}>}},\n", name, c_string_literal(description),
+            out << std::format("    {{\"{}\", {}, {}, linkpy::py::cast_to<{}>, 0}},\n", name, c_string_literal(description),
                                c_string_literal(type), type);
             written.insert(description);
         };
         for (const CastType &cast : *casts)
             write_type(cast.name, cast.description, cast.type);
+        for (const MethodStructType &type : load_dwarf_method_structs(opts.dwarf_path))
+        {
+            out << std::format("    {{\"\", {}, {}, linkpy::py::methods_of<{}>, {}}},\n", c_string_literal(type.description),
+                               c_string_literal(type.type), type.type, type.methods);
+            written.insert(type.description);
+        }
         for (const DeclaredName &name : names)
             if (!written.contains(name.description))
                 write_type("", name.description, name.type);
-        out << "    {nullptr, nullptr, nullptr, nullptr}};\nconst linkpy::py::Type *linkpy::py::types() { return linkpy_program_types; }\n\n"
+        out << "    {nullptr, nullptr, nullptr, nullptr, 0}};\nconst linkpy::py::Type *linkpy::py::types() { return linkpy_program_types; }\n\n"
                "static const linkpy::py::ProgramName linkpy_program_names[] = {\n";
         for (const DeclaredName &name : names)
-            out << std::format("    {{\"{}\", {{\"{}\", {}, {}}}}},\n", name.module, name.name, c_string_literal(name.description),
-                               c_string_literal(name.type));
-        out << "    {nullptr, {nullptr, nullptr, nullptr}}};\n"
+            out << std::format("    {{\"{}\", {{\"{}\", {}, {}, {:d}}}}},\n", name.module, name.name, c_string_literal(name.description),
+                               c_string_literal(name.type), name.is_struct);
+        out << "    {nullptr, {nullptr, nullptr, nullptr, 0}}};\n"
                "const linkpy::py::ProgramName *linkpy::py::program_names() { return linkpy_program_names; }\n\n";
     }
 

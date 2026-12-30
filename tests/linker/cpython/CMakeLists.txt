@@ -533,6 +533,11 @@ if(LINKPY_FFI_LIB)
     set_tests_properties(python_typed_dlsym_messages PROPERTIES
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/typed_dlsym" ENVIRONMENT "${_typed_env}")
 
+    # method_structs: Python objects as structs of their methods.
+    add_linkpy_test(method_structs LANG python PRELINK)
+    target_link_libraries(python_method_structs_main PRIVATE pthread)
+    target_link_libraries(python_method_structs_prelinked_main PRIVATE pthread)
+
     # held_self: Python holds the memory that linkpy_self points to; messages: memory that
     # cannot be held, and without the extension.
     if(LINKPY_BYREF_TESTS)

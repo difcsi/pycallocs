@@ -97,6 +97,13 @@ between 'a list and a dict' "$item struct all { struct item *items; size_t len; 
 between 'a pointer' 'extern struct out f(struct in i);' 'extern struct out f(struct in *i);'
 between 'signed char' 'struct c { char c[4]; }; extern int f(struct c c);' 'struct c { signed char c[4]; }; extern int f(struct c c);'
 
+methods='struct methods { int (*go)(int n); int (*delete)(void); int (*throw)(int n); };'
+same 'a const struct of methods' "$methods extern const struct methods f;" "$methods extern struct methods f;"
+same 'one by a typedef' "$methods typedef const struct methods m; m f;" "$methods extern struct methods f;"
+same 'one defined where it is declared' "extern ${methods%;} f;" "$methods extern struct methods f;"
+run "$methods extern struct methods f, g; enum { X, Y } other; struct { int n; };" --print
+[ "$status" -eq 0 ] && [ "$(cut -f1 "$tmp/out" | tr '\n' ' ')" = 'f g ' ] || { cat "$tmp/out" "$tmp/err"; fail 'names of structs'; }
+
 run 'extern app f; extern two g; extern int version; extern linkpy_object thing;' --print
 [ "$status" -eq 0 ] && [ "$(cut -f1 "$tmp/out" | tr '\n' ' ')" = 'f g ' ] || { cat "$tmp/out" "$tmp/err"; fail 'names'; }
 [ -s "$out" ] || fail 'no library'
@@ -147,6 +154,11 @@ exec 3<&-
 pointer='is a pointer to a function; declare it with a typedef of the function'
 refused 'a function pointer' 'extern int (*p)(void);' "^linkpytypes: p: $pointer"
 refused 'one by its typedef' 'typedef int (*to)(int a); extern to p;' "^linkpytypes: p: $pointer"
+pointer='is a pointer to a struct of methods; declare the struct'
+refused 'a pointer to methods' "$methods extern struct methods *f;" "^linkpytypes: f: $pointer"
+refused 'one by a typedef' "$methods typedef const struct methods *to; extern to f;" "^linkpytypes: f: $pointer"
+refused 'a keyword of C++ as the tag' 'struct class { int (*go)(int n); }; extern struct class f;' "^linkpytypes: f: 'class' is a keyword in C++"
+refused 'one that is returned' 'struct class { int (*go)(int n); }; struct class *f(void);' "^linkpytypes: f: returns a struct whose tag 'class' is a keyword in C++"
 refused 'a function with a function' 'int (*f(int a))(int b);' "cannot read the declaration 'int (\*f(int a))(int b)'"
 refused 'a type of its own kind' 'typedef int v4 __attribute__((vector_size(16))); struct v { v4 v; }; extern int f(struct v *v);' '^linkpytypes: f: '
 refused 'variadic' 'typedef int v(int, ...); extern v f;' '^linkpytypes: f: is variadic'

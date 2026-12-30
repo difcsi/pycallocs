@@ -14,17 +14,20 @@
 #include <vector>
 #include "linkpy_types.h"
 #include "pyclosure.hpp"
+#include "pymethods.hpp"
 #include "pyobject.hpp"
 
 namespace linkpy::py {
 
-// A type of the program's stub headers, and what makes a function pointer of it.
+// A type of the program's stub headers, and what makes a function pointer of it, or a
+// struct of methods.
 struct Type
 {
     const char *name;           // the typedef's, for linkpy_cast; "" for a type without one
     const char *description;    // as in a type library
     const char *type;           // in C++, for messages
-    void *(*make)(PyObject *callable, Origin from);
+    void *(*make)(PyObject *object, Origin from);
+    std::size_t methods;        // in a struct, 0 for a function
 };
 
 // A name that the program's stub headers declare for dlsym.
@@ -137,6 +140,7 @@ struct Handle
     Symbol *symbol;              // a function to cast
     const Type *type = nullptr;  // a symbol that is a function of that type
     bool has_function = false;   // a closure of closures()
+    std::size_t methods = 0;     // in the struct of them that it is
     PyText module, function;     // where it came from
     bool result;                 // of the function
     std::vector<Owner *, PyAllocator<Owner *>> owners{};
@@ -178,7 +182,9 @@ struct Registry
     }
 
     // `object` as an address, kept by `owners`; nullptr if there is no memory for a function.
-    void *add(PyObject *object, Origin from, std::span<Owner *const> owners, bool as_symbol, const Type *type = nullptr)
+    // `made`: of `type`.
+    void *add(PyObject *object, Origin from, std::span<Owner *const> owners, bool as_symbol, const Type *type = nullptr,
+              void *made = nullptr)
     {
         void *address = object;
         Symbol *symbol = nullptr;
@@ -189,7 +195,7 @@ struct Registry
             else
             {
                 if (type != nullptr)
-                    address = type->make(object, from);
+                    address = made;
                 else
                     address = (symbol = Symbol::make(Handle(object, nullptr, from).name())) != nullptr ? symbol->code : nullptr;
                 if (address == nullptr)
@@ -202,29 +208,39 @@ struct Registry
             it->second.type = type;
             Py_INCREF(object);
             if (type != nullptr)
-                has_function(it->second, address);
+                has_functions(it->second, address, type->methods);
         }
         used = true;
         keep(address, owners);
         return address;
     }
 
-    // The function at `address` ends with the handle.
-    static void has_function(Handle &handle, void *address)
+    // The function or the struct of `methods` at `address` ends with the handle.
+    void has_functions(Handle &handle, void *address, std::size_t methods)
     {
-        handle.has_function = true;
-        closures().at(address)->of_handle = true;
+        handle.has_function = methods == 0;
+        handle.methods = methods;
+        if (methods == 0)
+            closures().at(address)->of_handle = true;
+        // Handles stay where they are when others are added.
+        for (void *method : methods_at(address, methods))
+        {
+            const Closure *c = closures().at(method);
+            Handle &own = handles.try_emplace(method, c->target, nullptr, c->from->get()).first->second;
+            Py_INCREF(c->target);
+            has_functions(own, method, 0);
+        }
     }
 
-    // A function that calls `object`, for one linkpy_release.
-    void *give_function(void *address, PyObject *object, Origin from)
+    // A function that calls `object`, or its `methods`, for one linkpy_release.
+    void *give_functions(void *address, std::size_t methods, PyObject *object, Origin from)
     {
         Owner *owner = new_owner();
         owner->uses = 1;
         results.emplace(address, owner);
         Handle &handle = handles.try_emplace(address, object, nullptr, from).first->second;
         Py_INCREF(object);
-        has_function(handle, address);
+        has_functions(handle, address, methods);
         used = true;
         keep(address, {&owner, 1});
         return address;
@@ -239,6 +255,8 @@ struct Registry
                 handle.owners.push_back(owner);
                 owner->keeps.push_back(address);
             }
+        for (void *method : methods_at(address, handle.methods))
+            keep(method, owners);
     }
 
     // One more use of `object` in `all`, the modules or the results.
@@ -295,6 +313,8 @@ struct Registry
                 symbols.erase({it->second.object, it->second.type});
             if (it->second.has_function)
                 drop_function(address);
+            if (it->second.methods != 0)
+                PyMem_Free(address);
             Symbol::destroy(it->second.symbol);
             objects.push_back(it->second.object);
             handles.erase(it);
@@ -457,11 +477,12 @@ inline void *find_symbol(void *address, const char *name)
         return dl_failed(std::string(name) + ": the handle was closed");
     const bool callable = PyCallable_Check(object.get());
     const Type *type = nullptr;
-    if (const auto module = registry.modules.find(address); module != registry.modules.end() && callable)
+    if (const auto module = registry.modules.find(address); module != registry.modules.end())
     {
         const std::string full = of->name() + "." + name;
         const std::string where = module->second.names != nullptr ? "in " + std::string(module->second.file.c_str()) : "by the program";
-        if (const linkpy_declared *declared = declared_in(module->second, name))
+        const linkpy_declared *declared = declared_in(module->second, name);
+        if (declared != nullptr && (callable || declared->is_struct))
         {
             for (type = types(); type->description != nullptr && std::strcmp(type->description, declared->description) != 0;)
                 ++type;
@@ -471,21 +492,40 @@ inline void *find_symbol(void *address, const char *name)
                 while (like->description != nullptr && std::strcmp(like->type, declared->type) != 0)
                     ++like;
                 return dl_failed(full + " is declared " + where + " as " + declared->type + ", "
-                                 + (like->description == nullptr ? "which this program has no typedef for"
-                                    : "but the program's " + std::string(like->name) + " has another struct, union or enum of that name"));
+                                 + (like->description == nullptr
+                                        ? (declared->is_struct ? "but no header of this program declares a name of that type or a function that returns it"
+                                                               : "which this program has no typedef for")
+                                    : "but the program's " + std::string(*like->name != '\0' ? like->name : like->type) + " has another struct, union or enum of that name"));
             }
         }
-        else if (module->second.strict)
+        else if (callable && module->second.strict)
             return dl_failed(full + " is not declared " + where);
     }
-    void *&last = of->found[name];
+    void *last = of->found[name];
     if (const Handle *before = registry.find(last);
         before != nullptr && before->type == type && same_object(before->object, object.get()))
+    {
         registry.keep(last, of->owners);
-    else
-        last = registry.add(object.get(), {of->name().c_str(), name}, of->owners, callable, type);
-    if (last == nullptr && PyErr_Occurred())
-        return dl_failed(take_exception(false));
+        return last;
+    }
+    void *made = nullptr;
+    if (type != nullptr && !registry.symbols.contains({object.get(), type}))
+    {
+        const std::string from = of->name();
+        if ((made = type->make(object.get(), {from.c_str(), name})) == nullptr)
+            return dl_failed(take_exception(false));
+        // That may have run Python code, too.
+        of = registry.find(address);
+        if (of == nullptr || registry.symbols.contains({object.get(), type}))
+        {
+            drop_functions(made, type->methods);
+            of = registry.find(address);
+        }
+        if (of == nullptr)
+            return dl_failed(std::string(name) + ": the handle was closed");
+    }
+    last = registry.add(object.get(), {of->name().c_str(), name}, of->owners, callable || type != nullptr, type, made);
+    of->found[name] = last;
     return last != nullptr ? last : dl_failed(std::string(name) + ": libffi cannot make a function");
 }
 
@@ -535,7 +575,7 @@ inline const HandleTable handle_table{
         const auto of = registry.results.find(address);
         if (of == registry.results.end() || !Py_IsInitialized())
             return of != registry.results.end();
-        if (of->second->uses == 1 && !registry.find(address)->has_function)
+        if (of->second->uses == 1 && registry.find(address)->object == address)
             RaiseScope::keep(static_cast<PyObject *>(address));
         return registry.unuse(registry.results, address);
     },
@@ -562,7 +602,20 @@ R give_function(PyObject *value, Origin from)
     void *address = ClosureMaker<R>::make(value, {from.module, from.function, true}, false);
     if (address == nullptr)
         return dl_failed(take_exception(false));
-    return reinterpret_cast<R>(Registry::get().give_function(address, value, {from.module, from.function, true}));
+    return reinterpret_cast<R>(Registry::get().give_functions(address, 0, value, {from.module, from.function, true}));
+}
+
+template <typename R>
+R give_methods(PyObject *value, Origin from)
+{
+    using Struct = std::remove_cv_t<std::remove_pointer_t<R>>;
+    if (value == nullptr)
+        return dl_failed(take_exception(true));
+    const std::string whole = std::string(from.module) + "." + from.function + "()";
+    void *address = methods_of<Struct>(value, {whole.c_str(), ""});
+    if (address == nullptr)
+        return dl_failed(take_exception(false));
+    return static_cast<R>(Registry::get().give_functions(address, members_of<Struct>().size(), value, {from.module, from.function, true}));
 }
 
 } // namespace linkpy::py

@@ -100,8 +100,8 @@ static int make(const std::string &header, const std::vector<std::string> &inclu
         std::cerr << "linkpytypes: cannot read the declaration '" << text << "'\n";
     if (!declared.unread.empty())
         return 1;
-    for (const std::string &name : declared.names)
-        code += kept_name(name);
+    for (const Declaration &one : declared.names)
+        code += kept_name(one.name);
     if (!write(work + "/" + source, code))
         return failed("cannot write to " + work);
     if (linkpy::gen::run_build_command(work, compile + " -o types.so " + quoted(source), false) != 0)
@@ -115,7 +115,8 @@ static int make(const std::string &header, const std::vector<std::string> &inclu
         if (!name.refusal.empty())
             std::cerr << "linkpytypes: " << name.name << ": " << name.refusal << "\n";
         refused |= !name.refusal.empty();
-        table += "    {" + c_string(name.name) + ", " + c_string(name.description) + ", " + c_string(name.type) + "},\n";
+        table += "    {" + c_string(name.name) + ", " + c_string(name.description) + ", " + c_string(name.type)
+            + (name.is_struct ? ", 1},\n" : ", 0},\n");
     }
     if (refused)
         return 1;
@@ -124,7 +125,7 @@ static int make(const std::string &header, const std::vector<std::string> &inclu
 
     if (!write(work + "/table.c", "#include " + c_string(LINKPY_COMMON_DIR "/linkpy_types.h")
                    + "\nstatic const struct linkpy_declared names[] = {\n" + table
-                   + "    {0, 0, 0}};\nconst struct linkpy_types linkpy_types = {LINKPY_TYPES_VERSION, names};\n"))
+                   + "    {0, 0, 0, 0}};\nconst struct linkpy_types linkpy_types = {LINKPY_TYPES_VERSION, names};\n"))
         return failed("cannot write to " + work);
     if (linkpy::gen::run_build_command(work, compile + " -o types.so " + quoted(source) + " table.c", false) != 0)
         return failed("cannot compile the table of " + header);

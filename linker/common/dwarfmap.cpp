@@ -696,6 +696,7 @@ std::string tag_refusal(Dwarf_Die &tag, Dwarf_Die &arms_type)
 }
 
 std::string value_refusal(Dwarf_Die *owner, FunLinkEntry &entry);
+std::string function_refusal(Dwarf_Die *fn, const std::string &arm, std::set<Dwarf_Off> &checking, FunLinkEntry &entry);
 std::string lent_refusal(Dwarf_Die *owner, bool with_len, FunLinkEntry &entry);
 bool points_to_struct(Dwarf_Die *owner);
 std::string tagged_refusal(Dwarf_Die *type, std::set<Dwarf_Off> &checking, FunLinkEntry &entry);
@@ -755,6 +756,54 @@ Problem result_problem(Dwarf_Die *owner)
     return {};
 }
 
+// Whether all members of a struct are function pointers: the methods of a Python object.
+bool is_method_struct(Dwarf_Die *type)
+{
+    std::vector<Dwarf_Die> members = children(type, DW_TAG_member);
+    return dwarf_tag(type) == DW_TAG_structure_type && !members.empty() && !die_name(type).empty()
+        && std::ranges::all_of(members, [](Dwarf_Die m) {
+               Dwarf_Die t, fn;
+               return peeled_type(&m, &t) && pointed_function(&t, &fn);
+           });
+}
+
+// Why C cannot call the functions of the struct of methods `type`, "" if it can.
+std::string methods_refusal(Dwarf_Die *type, std::set<Dwarf_Off> &checking, FunLinkEntry &entry)
+{
+    if (!checking.insert(dwarf_dieoffset(type)).second)
+        return "";
+    if (cxx_keyword(die_name(type)))
+        return "tag '" + die_name(type) + "' is a keyword in C++";
+    for (Dwarf_Die &m : children(type, DW_TAG_member))
+    {
+        Dwarf_Die t, fn;
+        if (!peeled_type(&m, &t) || !pointed_function(&t, &fn))
+            continue;
+        if (const std::string why = function_refusal(&fn, "", checking, entry); !why.empty())
+            return "method '" + die_name(&m) + "' " + why;
+    }
+    return "";
+}
+
+// Why Python cannot give C a declared struct, "" if it can.
+std::string struct_refusal(Dwarf_Die *type)
+{
+    std::set<Dwarf_Off> checking;
+    FunLinkEntry needs("", "", "", {});
+    if (cxx_keyword(die_name(type)))
+        return "'" + die_name(type) + "' is a keyword in C++";
+    if (is_method_struct(type))
+        return methods_refusal(type, checking, needs);
+    for (Dwarf_Die &m : children(type, DW_TAG_member))
+    {
+        Dwarf_Die t, fn;
+        if (!peeled_type(&m, &t) || !pointed_function(&t, &fn))
+            return "is no struct of methods: '" + die_name(&m) + "' is no function pointer";
+    }
+    return std::string("is no struct of methods: it ") + (dwarf_hasattr(type, DW_AT_declaration) ? "is not defined"
+        : children(type, DW_TAG_member).empty() ? "is empty" : "has no name");
+}
+
 // Why C cannot call a Python function through a pointer to the function type
 // `fn`, "" if it can. `arm`: the arm the pointer is, "" for a type of linkpy_cast's.
 std::string function_refusal(Dwarf_Die *fn, const std::string &arm, std::set<Dwarf_Off> &checking, FunLinkEntry &entry)
@@ -794,6 +843,11 @@ std::string function_refusal(Dwarf_Die *fn, const std::string &arm, std::set<Dwa
     {
         const std::string why = function_refusal(&returned, "", checking, entry);
         return why.empty() ? "" : "returns a function that " + why;
+    }
+    if (Dwarf_Die pointee; cast && dwarf_tag(&ret) == DW_TAG_pointer_type && peeled_type(&ret, &pointee) && is_method_struct(&pointee))
+    {
+        const std::string why = methods_refusal(&pointee, checking, entry);
+        return why.empty() ? "" : "returns a struct whose " + why;
     }
     if (dwarf_tag(&ret) == DW_TAG_structure_type && die_name(&ret).empty() && (!tagged || referenced_type(fn) == "void"))
         return prefix + "returns an unnamed struct; give it a name";
@@ -1320,8 +1374,8 @@ void collect_struct(Dwarf_Die *struct_die, const std::string &spelled, std::vect
         {
             if (dwarf_tag(&member) != DW_TAG_member)
                 continue;
-            const char *mname = dwarf_diename(&member);
-            def.fields.push_back(plain_declaration(&member, mname ? mname : ""));
+            const std::string mname = die_name(&member);
+            def.fields.push_back(plain_declaration(&member, (cxx_keyword(mname) ? "linkpy_kw_" : "") + mname));
         } while (dwarf_siblingof(&member, &member) == 0);
     }
 
@@ -1340,7 +1394,8 @@ void collect_reachable(Dwarf_Die *owner, std::vector<StructDef> &out, std::set<s
     Dwarf_Die type, fn, item;
     if (!peeled_type(owner, &type))
         return;
-    if (lendable(owner))
+    if (Dwarf_Die pointee; lendable(owner)
+        || (dwarf_tag(&type) == DW_TAG_pointer_type && peeled_type(&type, &pointee) && is_method_struct(&pointee)))
         return collect_reachable(&type, out, seen, walked);
     if (pointed_function(&type, &fn))
     {
@@ -1605,11 +1660,11 @@ class Description
     }
 
 public:
-    // The type that `owner` has, "" if there is one in it that is not known here.
+    // The type that `owner` has, without its qualifiers; "" if there is one in it that is not known here.
     static std::string type_of(Dwarf_Die *owner)
     {
         Description d;
-        const std::string text = d.of(owner);
+        const std::string text = d.of(owner, true);
         return d.known ? text : "";
     }
 };
@@ -1674,15 +1729,19 @@ std::vector<DeclaredName> load_dwarf_names(const std::string &path)
         const bool is_struct = dwarf_tag(&t) == DW_TAG_structure_type;
         Dwarf_Die fn;
         const bool to_function = pointed_function(&t, &fn);
-        if (!is_struct && !to_function && dwarf_tag(&t) != DW_TAG_subroutine_type)
+        const bool to_methods = dwarf_tag(&t) == DW_TAG_pointer_type && peeled_type(&t, &fn) && is_method_struct(&fn);
+        if (!is_struct && !to_function && !to_methods && dwarf_tag(&t) != DW_TAG_subroutine_type)
             return;
         DeclaredName declared{.module = module_from_decl_file(decl_file), .name = name, .type = "", .refusal = "", .description = description(&die)};
-        if (to_function)
+        declared.is_struct = is_struct;
+        if (to_methods)
+            declared.refusal = "is a pointer to a struct of methods; declare the struct";
+        else if (to_function)
             declared.refusal = "is a pointer to a function; declare it with a typedef of the function";
         else if (is_struct)
         {
             declared.type = type_name(&t);
-            declared.refusal = "structs of methods are not supported yet";
+            declared.refusal = struct_refusal(&t);
         }
         else
         {
@@ -1697,6 +1756,35 @@ std::vector<DeclaredName> load_dwarf_names(const std::string &path)
         names.push_back(std::move(declared));
     });
     return names;
+}
+
+std::vector<MethodStructType> load_dwarf_method_structs(const std::string &path)
+{
+    std::vector<MethodStructType> found;
+    std::set<Dwarf_Off> walked;
+    // `pointer`: what has the type of a pointer to a struct or to a function.
+    const auto walk = [&](const auto &self, Dwarf_Die *pointer) -> void {
+        Dwarf_Die t, pointee, fn;
+        if (named_type(pointer, "linkpy_object") || !peeled_type(pointer, &t))
+            return;
+        if (pointed_function(&t, &fn))
+            return self(self, &fn);
+        if (dwarf_tag(&t) != DW_TAG_pointer_type || !peeled_type(&t, &pointee) || !is_method_struct(&pointee)
+            || !walked.insert(dwarf_dieoffset(&pointee)).second)
+            return;
+        std::vector<Dwarf_Die> methods = children(&pointee, DW_TAG_member);
+        found.push_back({type_name(&pointee), Description::type_of(&t), methods.size()});
+        for (Dwarf_Die &m : methods)
+            self(self, &m);
+    };
+    each_definition(path, [&](Dwarf_Die &die, const char *) {
+        Dwarf_Die name, fn;
+        if (kept_type(&die, &name, &fn) || !declared_name(&die).empty())
+            walk(walk, &die);
+    });
+    std::set<std::string> descriptions;
+    std::erase_if(found, [&](const MethodStructType &type) { return !descriptions.insert(type.description).second; });
+    return found;
 }
 
 std::vector<StructDef> load_dwarf_structs(const std::string &path)
