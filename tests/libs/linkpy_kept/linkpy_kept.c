@@ -142,6 +142,34 @@ void *with_stack(PyObject *(*f)(PyObject *lent, PyObject *call), void *call)
     return result;
 }
 
+// n texts of 0 to 1499 characters, every other one in shared memory, the rest in one block.
+enum { MANY = 400, LONGEST = 1500 };
+static char *many_shared, *many_heap;
+static struct kept_text *many_items;
+void *lend_many(void *call)
+{
+    many_shared = mmap(0, MANY * LONGEST, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    many_heap = malloc(MANY * LONGEST);
+    struct kept_text *items = many_items = malloc(MANY * sizeof *items);
+    char *at[2] = { many_shared, many_heap };
+    for (int i = 0; i < MANY; i++)
+    {
+        const size_t len = i * 37 % LONGEST;
+        memset(at[i % 2], 'a' + i % 26, len);
+        text(&items[i], at[i % 2], len);
+        at[i % 2] += len;
+    }
+    struct kept_texts t = { items, MANY };
+    return api->lend(&t, &texts_shape, 0, call);
+}
+// C is done with them
+void end_many(void)
+{
+    munmap(many_shared, MANY * LONGEST);
+    free(many_heap);
+    free(many_items);
+}
+
 static struct kept_node *first;
 void *lend_nodes(void *call)
 {

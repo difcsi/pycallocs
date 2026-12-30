@@ -14,7 +14,7 @@ typedef struct {
     PyObject *call;
     bool readonly;
     // Once the call has returned and Python still has the proxy:
-    PyObject *kept;                 // offset -> what the slot there has, but for numbers
+    PyObject **kept;                // by item and slot, what each has; NULL for a number
     ProxyObject *holder;            // as in DataProxyObject
     // Of a dict (dict_proxy.c):
     PyObject *own;                  // the entries that Python added or replaced
@@ -37,7 +37,7 @@ PyObject *LentProxy_Read(LentProxyObject *self, size_t offset, const struct link
 int LentProxy_Write(LentProxyObject *self, size_t offset, const struct linkpy_slot *slot, PyObject *value);
 // Borrowed, once the call has returned: what the slot has; NULL without an exception
 // for a number, and with one if it could not be kept
-PyObject *LentProxy_Kept(LentProxyObject *self, size_t offset);
+PyObject *LentProxy_Kept(LentProxyObject *self, size_t offset, const struct linkpy_slot *slot);
 
 // Whether memory can stay where it is after the call: static, or held
 bool Lent_CanStay(void *data);

@@ -13,7 +13,7 @@ m.setup(pointer(capsule_address))
 api = ctypes.cast(capsule_address, ctypes.POINTER(Proxies)).contents
 USER = ctypes.PYFUNCTYPE(obj, obj, obj)
 for name, result, args in [("lend_text", obj, [integer, obj]), ("lend_bytes", obj, [integer, obj]), ("lend_dict", obj, [obj, obj]), ("lend_nodes", obj, [obj]),
-                           ("with_stack", obj, [USER, obj]), ("address_of", pointer, [integer]), ("entries_address", pointer, [])]:
+                           ("lend_many", obj, [obj]), ("with_stack", obj, [USER, obj]), ("address_of", pointer, [integer]), ("entries_address", pointer, [])]:
     getattr(m, name).restype, getattr(m, name).argtypes = result, args
 
 m.set_shared_byte.argtypes = [integer, ctypes.c_char]
@@ -47,6 +47,21 @@ v[0] = 65
 check(b[0] == 65, bytes(v) == b"AHAQed text", hashlib.md5(v).digest() == hashlib.md5(b"AHAQed text").digest())
 call = api.begin(); b = m.lend_bytes(HEAP, call); c = ctypes.c_char.from_buffer(b); api.end(call); m.spoil()
 check(at(b) >> 63 == 1 or ctypes.addressof(c) == at(b), c.value == b"H", bytes(b) == b"H" * 9)
+
+print("== many texts")
+want = [chr(97 + i % 26) * (i * 37 % 1500) for i in range(400)]
+def many(use):
+    call = api.begin()
+    result = use(m.lend_many(call))
+    api.end(call); m.end_many(); m.spoil()
+    return result
+every, some, one = many(lambda l: l), many(lambda l: l[::7]), many(lambda l: l[2])
+check(list(map(str, every)) == want, list(map(str, some)) == want[::7], one == want[2], every[399] == want[399])
+def rounds(n):
+    for _ in range(n): every = many(lambda l: l)
+    gc.collect(); return sys.getallocatedblocks(), int(open("/proc/self/statm").read().split()[1]) >> 8
+rounds(20); blocks, memory = rounds(20); blocks_after, memory_after = rounds(60)
+check(blocks_after < blocks + 50, memory_after < memory + 8)
 
 print("== a dict")
 thing = ["thing"]
