@@ -329,8 +329,8 @@ source=$(tr -s ' \n' '  ' < "$tmp/stub.cpp" | sed 's/\* /*/g')
 has '#include <pydlfcn.hpp>'
 has 'struct text { const linkpy::py::latin1 *data; long unsigned int len; };'
 has 'struct reply { enum : unsigned int { e0 = 0, e1 = 1 } kind; union { int status; } u; };'
-has '{"handler", linkpy::py::cast_to<struct reply (*)(struct request)>},'
-has '{"put", linkpy::py::cast_to<void (*)(int, const char *)>},'
+has 'linkpy::py::cast_to<struct reply (*)(struct request)>},'
+has 'linkpy::py::cast_to<void (*)(int, const char *)>},'
 case $source in *linkpy_module_open*|*not_a_cast*|*nor_this*) echo "more than the types in the source"; exit 1 ;; esac
 
 # By reference: pointers to structs in casts and in functions that are returned.
@@ -340,7 +340,7 @@ struct environ { const struct item *items; linkpy_dict_len len; };
 '
 accepted ref_dict "${casts}${environ}typedef int h(const struct environ *e, struct cb *c);" --keep-source "$tmp/stub.cpp"
 source=$(tr -s ' \n' '  ' < "$tmp/stub.cpp" | sed 's/\* /*/g')
-has '{"h", linkpy::py::cast_to<int (*)(const struct environ *, struct cb *)>},'
+has 'linkpy::py::cast_to<int (*)(const struct environ *, struct cb *)>},'
 has 'struct item { struct linkpy_str key; struct { enum : unsigned int { e0 = 0, e1 = 1, e2 = 2 } kind; union { struct linkpy_str s; struct cb *c; } u; } value; };'
 has 'struct cb { int (*fn)(void *, int); void *self; };'
 accepted ref_members "${casts}struct in { double d; }; struct node { int n; char name[8]; const char *s; struct in in; const struct in *far; struct node *next;
@@ -350,7 +350,7 @@ source=$(tr -s ' \n' '  ' < "$tmp/stub.cpp" | sed 's/\* /*/g')
 has 'struct node { int n; char name[8]; const char *s; struct in in; const struct in *far; struct node *next; const unsigned char *body; linkpy::py::data_len len; struct in *ins; linkpy::py::data_len count; };'
 accepted ref_pairs "${casts}struct in { double d; }; typedef int h(const unsigned char *body, linkpy_len len, struct in *ins, linkpy_len count);" --keep-source "$tmp/stub.cpp"
 source=$(tr -s ' \n' '  ' < "$tmp/stub.cpp" | sed 's/\* /*/g')
-has '{"h", linkpy::py::cast_to<int (*)(const unsigned char *, linkpy::py::data_len, struct in *, linkpy::py::data_len)>},'
+has 'linkpy::py::cast_to<int (*)(const unsigned char *, linkpy::py::data_len, struct in *, linkpy::py::data_len)>},'
 has 'struct in { double d; };'
 refused ref_undefined "${casts}struct in; typedef int h(int n, const struct in *i);" "parameter 2: 'struct in' cannot be passed to Python"
 refused ref_void_member "${casts}struct in { int n; void *p; }; typedef int h(const struct in *i);" "parameter 1: 'void \*' cannot be passed to Python (member 'p')"

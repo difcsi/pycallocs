@@ -26,12 +26,12 @@ static int error_is(const char *want)
 
 static int modules(void)
 {
-    void *app = dlopen("app.py", RTLD_NOW), *web = dlopen("shop.web.py", RTLD_NOW);
+    void *app = dlopen("app.py", RTLD_LAZY), *web = dlopen("shop.web.py", RTLD_LAZY);
     CHECK(app != NULL && web != NULL && dlerror() == NULL);
-    CHECK(dlopen("missing.py", RTLD_NOW) == NULL);
+    CHECK(dlopen("missing.py", RTLD_LAZY) == NULL);
     CHECK(error_is("ModuleNotFoundError: No module named 'missing'"));
-    CHECK(dlopen("raising.py", RTLD_NOW) == NULL && error_is("ValueError: not today"));
-    CHECK(dlopen("./app.py", RTLD_NOW) == NULL);
+    CHECK(dlopen("raising.py", RTLD_LAZY) == NULL && error_is("ValueError: not today"));
+    CHECK(dlopen("./app.py", RTLD_LAZY) == NULL);
     CHECK(error_is("./app.py: a Python module is opened by its name, not by a path"));
 
     CHECK(dlsym(app, "f") != NULL && dlsym(app, "Thing") != NULL && dlsym(app, "nothing") != NULL);
@@ -39,7 +39,7 @@ static int modules(void)
     CHECK(dlsym(dlsym(app, "thing"), "method") != NULL && dlerror() == NULL);
     CHECK(dlsym(app, "x") == NULL && error_is("AttributeError: module 'app' has no attribute 'x'"));
 
-    void *sys = dlopen("sys.py", RTLD_NOW);
+    void *sys = dlopen("sys.py", RTLD_LAZY);
     CHECK(dlsym(dlsym(sys, "path"), "insert") != NULL);
     CHECK(dlsym(dlsym(sys, "pth"), "remove") == NULL && error_is("AttributeError: module 'sys' has no attribute 'pth'"));
     CHECK(dlsym(RTLD_DEFAULT, "remove") == (void *) remove);
@@ -49,7 +49,7 @@ static int modules(void)
 
 static int again(void)
 {
-    void *app = dlopen("app.py", RTLD_NOW), *thing = dlsym(app, "thing");
+    void *app = dlopen("app.py", RTLD_LAZY), *thing = dlsym(app, "thing");
     void *f = dlsym(app, "f"), *items = dlsym(app, "items"), *method = dlsym(thing, "method");
     void *pattern = dlsym(app, "pattern"), *match = dlsym(pattern, "match");
     const size_t before = mallinfo2().uordblks;
@@ -108,14 +108,16 @@ static int aborts(void (*call)(void), const char *want)
     return 0;
 }
 
+#define UNCAST(name) \
+    "linkpy: ERROR: " name " was called, but has no type: no header of its module declares it, and it was not cast with linkpy_cast\n"
 static int without_cast(void)
 {
-    void *app = dlopen("app.py", RTLD_NOW), *sys = dlopen("sys.py", RTLD_NOW);
-    const char *want = "linkpy: ERROR: app.f was called without linkpy_cast\n";
+    void *app = dlopen("app.py", RTLD_LAZY), *sys = dlopen("sys.py", RTLD_LAZY);
+    const char *want = UNCAST("app.f");
     uncast = dlsym(app, "f");
     CHECK(aborts(as_void, want) && aborts(as_int, want) && aborts(as_double, want) && aborts(as_struct, want));
     uncast = dlsym(dlsym(sys, "path"), "insert");
-    CHECK(aborts(as_void, "linkpy: ERROR: sys.path.insert was called without linkpy_cast\n"));
+    CHECK(aborts(as_void, UNCAST("sys.path.insert")));
     CHECK(dlclose(app) == 0 && dlclose(sys) == 0);
     return 0;
 }
@@ -141,7 +143,7 @@ static void *rounds(void *ok)
 {
     for (int i = 0; i < 1000; i++)
     {
-        void *app = dlopen("app.py", RTLD_NOW);
+        void *app = dlopen("app.py", RTLD_LAZY);
         if (app == NULL || dlsym(app, "f") == NULL || dlsym(app, "items") == NULL
             || dlsym(dlsym(app, "thing"), "method") == NULL || dlclose(app) != 0)
             return NULL;
@@ -169,7 +171,7 @@ static int references(void)
 static int casts(void)
 {
     typedef int only_here(int a, int b);
-    void *app = dlopen("app.py", RTLD_NOW), *sys = dlopen("sys.py", RTLD_NOW), *f = dlsym(app, "f");
+    void *app = dlopen("app.py", RTLD_LAZY), *sys = dlopen("sys.py", RTLD_LAZY), *f = dlsym(app, "f");
     of_two *subtract = linkpy_cast(f, of_two), *subtract_too = linkpy_cast(f, of_two);
     try_two *try_subtract = linkpy_cast(f, try_two), *try_boom = linkpy_cast(dlsym(app, "boom"), try_two);
     CHECK(subtract != NULL && subtract_too != NULL && try_subtract != NULL && try_boom != NULL);
@@ -208,7 +210,7 @@ static void note_status(void *status, struct text text) { snprintf(status, 32, "
 static int wsgi(void)
 {
     char status[32] = "";
-    void *app = dlopen("app.py", RTLD_NOW);
+    void *app = dlopen("app.py", RTLD_LAZY);
     handler *web = linkpy_cast(dlsym(app, "web"), handler);
     CHECK(web != NULL && dlclose(app) == 0);
     const struct item items[] = {{{"PATH", 4}, {"/x", 2}}};
@@ -228,7 +230,7 @@ static int wsgi(void)
 
 static int objects(void)
 {
-    void *app = dlopen("app.py", RTLD_NOW);
+    void *app = dlopen("app.py", RTLD_LAZY);
     make *new_thing = linkpy_cast(dlsym(app, "Thing"), make), *nothing = linkpy_cast(dlsym(app, "make_nothing"), make);
     make *boom = linkpy_cast(dlsym(app, "boom"), make), *make_f = linkpy_cast(dlsym(app, "make_f"), make);
     linkpy_object thing = new_thing(), other = new_thing();
@@ -276,7 +278,7 @@ static int objects(void)
 
 static int passed_on(void)
 {
-    void *app = dlopen("app.py", RTLD_NOW), *sys = dlopen("sys.py", RTLD_NOW);
+    void *app = dlopen("app.py", RTLD_LAZY), *sys = dlopen("sys.py", RTLD_LAZY);
     check_all *check = linkpy_cast(dlsym(app, "check_all"), check_all);
     make *make_items = linkpy_cast(dlsym(app, "make_items"), make);
     is_items *are_items = linkpy_cast(dlsym(app, "is_items"), is_items);
@@ -309,7 +311,7 @@ static linkpy_object visited(void *method, linkpy_object object)
 
 static int argument(void)
 {
-    void *app = dlopen("app.py", RTLD_NOW);
+    void *app = dlopen("app.py", RTLD_LAZY);
     visit *visit_thing = linkpy_cast(dlsym(app, "visit"), visit);
     for (int i = 0; i < 3; i++)
     {
@@ -337,7 +339,7 @@ static linkpy_object released(void *made, linkpy_object object)
 
 static int returned(void)
 {
-    void *app = dlopen("app.py", RTLD_NOW);
+    void *app = dlopen("app.py", RTLD_LAZY);
     visit *visit_new = linkpy_cast(dlsym(app, "visit_new"), visit);
     make *make_new = linkpy_cast(dlsym(app, "make_new"), make);
     for (int i = 0; i < 1000; i++)
@@ -351,7 +353,7 @@ static int returned(void)
 /* From object to object, giving each back. */
 static int chain(void)
 {
-    void *app = dlopen("app.py", RTLD_NOW), *next = dlsym(app, "node");
+    void *app = dlopen("app.py", RTLD_LAZY), *next = dlsym(app, "node");
     step *first = linkpy_cast(dlsym(next, "step"), step);
     linkpy_object node = first();
     linkpy_release(first);
@@ -374,7 +376,7 @@ static int cast_references(void)
     const int before = refs();
     for (int i = 0; i < 1000; i++)
     {
-        void *app = dlopen("app.py", RTLD_NOW);
+        void *app = dlopen("app.py", RTLD_LAZY);
         make *make_f = linkpy_cast(dlsym(app, "make_f"), make);
         linkpy_object f = make_f();
         of_two *subtract = linkpy_cast(f, of_two);
@@ -404,7 +406,7 @@ static void after_python(void)
     linkpy_release(left_object[1]);
     if (dlsym(left_open, "f") != NULL || !error_is("f: Python is not running") || dlclose(left_open) != 0
         || linkpy_cast(left_open, make) != NULL || !error_is("linkpy_cast: Python is not running")
-        || dlopen("app.py", RTLD_NOW) != NULL || !error_is("app.py: Python is not running"))
+        || dlopen("app.py", RTLD_LAZY) != NULL || !error_is("app.py: Python is not running"))
         _exit(1);
 }
 
@@ -425,7 +427,7 @@ int main(void)
     TRY(references);
     TRY(cast_references);
 
-    left_open = dlopen("app.py", RTLD_NOW);
+    left_open = dlopen("app.py", RTLD_LAZY);
     make *make_f = linkpy_cast(dlsym(left_open, "make_f"), make);
     for (int i = 0; i < 2; i++)
     {
@@ -433,7 +435,7 @@ int main(void)
         left_object[i] = make_f();
         CHECK(left_cast[i] != NULL && left_object[i] != NULL);
     }
-    CHECK(dlopen("app.py", RTLD_NOW) == left_open);
+    CHECK(dlopen("app.py", RTLD_LAZY) == left_open);
     atexit(close_left);
     void *helper = dlopen("libdlfcn_helper.so", RTLD_NOW);
     ((void (*)(void (*)(void))) dlsym(helper, "dlfcn_at_end"))(after_python);

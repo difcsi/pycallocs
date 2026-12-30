@@ -1,6 +1,9 @@
 #pragma once
-// Python modules through dlopen, dlsym and linkpy_cast (linkpy_dlfcn.h).
+// Python modules through dlopen, dlsym and linkpy_cast (linkpy_dlfcn.h), and the types
+// that dlsym takes from their headers.
 // Included by a linkstub only if a stub header includes that.
+#include <dlfcn.h>
+#include <unistd.h>
 #include <algorithm>
 #include <atomic>
 #include <span>
@@ -9,20 +12,30 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include "linkpy_types.h"
 #include "pyclosure.hpp"
 #include "pyobject.hpp"
 
 namespace linkpy::py {
 
-// A type for linkpy_cast, and what makes a function pointer of it.
-struct Cast
+// A type of the program's stub headers, and what makes a function pointer of it.
+struct Type
 {
-    const char *name;
+    const char *name;           // the typedef's, for linkpy_cast; "" for a type without one
+    const char *description;    // as in a type library
     void *(*make)(PyObject *callable, Origin from);
 };
 
-// The types in the stub headers, up to one without a name (defined by the linkstub).
-const Cast *casts();
+// A name that the program's stub headers declare for dlsym.
+struct ProgramName
+{
+    const char *module;
+    linkpy_declared declared;
+};
+
+// Defined by the linkstub, up to one without a description, and without a module.
+const Type *types();
+const ProgramName *program_names();
 
 // This thread's error, until dlerror() gives it. Plain memory, as atexit
 // handlers run after the thread's destructors.
@@ -50,7 +63,8 @@ struct Symbol
 
     static void called(ffi_cif *, void *, void **, void *symbol)
     {
-        std::fprintf(stderr, "linkpy: ERROR: %s was called without linkpy_cast\n", static_cast<Symbol *>(symbol)->name.c_str());
+        std::fprintf(stderr, "linkpy: ERROR: %s was called, but has no type: no header of its module declares it, and it was not cast with linkpy_cast\n",
+                     static_cast<Symbol *>(symbol)->name.c_str());
         std::abort();
     }
 
@@ -90,12 +104,37 @@ struct Owner
     std::vector<void *, PyAllocator<void *>> keeps{};
 };
 
-// An address that C has: a function to cast if the object is callable, else
-// the object's own.
+// A module that C has open.
+struct Module
+{
+    Owner *owner = nullptr;
+    PyText name{}, file{};      // file: of the type library
+    void *library = nullptr;
+    const linkpy_declared *names = nullptr;     // in the library
+    bool strict = false;        // opened with RTLD_NOW: every function has a type
+};
+
+// A callable, as a function of a type or, with nullptr, as one to cast.
+struct SymbolKey
+{
+    PyObject *object;
+    const Type *type;
+    bool operator==(const SymbolKey &) const = default;
+};
+struct SymbolHash
+{
+    std::size_t operator()(const SymbolKey &key) const
+    {
+        return std::hash<const void *>()(key.object) ^ std::hash<const void *>()(key.type) << 1;
+    }
+};
+
+// An address that C has: a function if the object is callable, else the object's own.
 struct Handle
 {
     PyObject *object;
-    Symbol *symbol;
+    Symbol *symbol;              // a function to cast
+    const Type *type = nullptr;  // a function of that type
     PyText module, function;     // where it came from
     bool result;                 // of the function
     std::vector<Owner *, PyAllocator<Owner *>> owners{};
@@ -118,8 +157,8 @@ struct Handle
 struct Registry
 {
     PyMap<void *, Handle> handles;
-    PyMap<PyObject *, void *> symbols;    // of callables
-    PyMap<void *, Owner *> modules;
+    PyMap<SymbolKey, void *, SymbolHash> symbols;
+    PyMap<void *, Module> modules;
     PyMap<void *, Owner *> results;
     bool has_none = false;      // for good: C gets it often
     static inline std::atomic<bool> used = false;
@@ -137,21 +176,32 @@ struct Registry
     }
 
     // `object` as an address, kept by `owners`; nullptr if there is no memory for a function.
-    void *add(PyObject *object, Origin from, std::span<Owner *const> owners, bool as_symbol)
+    void *add(PyObject *object, Origin from, std::span<Owner *const> owners, bool as_symbol, const Type *type = nullptr)
     {
         void *address = object;
         Symbol *symbol = nullptr;
         if (as_symbol)
         {
-            if (const auto it = symbols.find(object); it != symbols.end())
+            if (const auto it = symbols.find({object, type}); it != symbols.end())
                 address = it->second;
-            else if ((symbol = Symbol::make(Handle(object, nullptr, from).name())) == nullptr)
-                return nullptr;
             else
-                symbols.emplace(object, address = symbol->code);
+            {
+                if (type != nullptr)
+                    address = type->make(object, from);
+                else
+                    address = (symbol = Symbol::make(Handle(object, nullptr, from).name())) != nullptr ? symbol->code : nullptr;
+                if (address == nullptr)
+                    return nullptr;
+                if (type != nullptr)
+                    closures().at(address)->of_handle = true;
+                symbols.emplace(SymbolKey{object, type}, address);
+            }
         }
-        if (handles.try_emplace(address, object, symbol, from).second)
+        if (const auto [it, added] = handles.try_emplace(address, object, symbol, from); added)
+        {
+            it->second.type = type;
             Py_INCREF(object);
+        }
         used = true;
         keep(address, owners);
         return address;
@@ -218,8 +268,10 @@ struct Registry
             std::erase(it->second.owners, owner);
             if (!it->second.owners.empty())
                 continue;
-            if (it->second.symbol != nullptr)
-                symbols.erase(it->second.object);
+            if (it->second.symbol != nullptr || it->second.type != nullptr)
+                symbols.erase({it->second.object, it->second.type});
+            if (it->second.type != nullptr)
+                drop_function(address);
             Symbol::destroy(it->second.symbol);
             objects.push_back(it->second.object);
             handles.erase(it);
@@ -244,7 +296,58 @@ inline bool same_object(PyObject *a, PyObject *b)
     return equal == 1;
 }
 
-inline void *open_module(const char *file)
+// The type library beside the file of `object`, if there is one; false if it is no good.
+inline bool load_types(PyObject *object, Module &module)
+{
+    PyRef file(PyModule_GetFilenameObject(object));
+    const char *path = file.get() != nullptr ? PyUnicode_AsUTF8(file.get()) : nullptr;
+    PyErr_Clear();
+    if (path == nullptr)
+        return true;
+    module.file = std::string_view(path);
+    module.file += "-types.so";
+    if (access(module.file.c_str(), F_OK) != 0)
+        return true;
+    module.library = dlopen(module.file.c_str(), RTLD_NOW | RTLD_LOCAL);
+    const auto *found = module.library != nullptr
+        ? static_cast<const linkpy_types *>(dlsym(module.library, "linkpy_types")) : nullptr;
+    if (found != nullptr && found->version == LINKPY_TYPES_VERSION)
+    {
+        module.names = found->names;
+        return true;
+    }
+    const char *why = module.library == nullptr ? dlerror() : "linkpytypes of this LinkPy did not make it";
+    dl_failed(std::string(module.file.c_str()) + ": not a type library: " + why);
+    if (module.library != nullptr)
+        dlclose(module.library);
+    return false;
+}
+
+inline bool program_declares(const char *module)
+{
+    for (const ProgramName *name = program_names(); name->module != nullptr; ++name)
+        if (std::strcmp(name->module, module) == 0)
+            return true;
+    return false;
+}
+
+// What the headers say of `name` in `module`; nullptr if nothing.
+inline const linkpy_declared *declared_in(const Module &module, const char *name)
+{
+    if (module.names != nullptr)
+    {
+        for (const linkpy_declared *declared = module.names; declared->name != nullptr; ++declared)
+            if (std::strcmp(declared->name, name) == 0)
+                return declared;
+        return nullptr;
+    }
+    for (const ProgramName *of = program_names(); of->module != nullptr; ++of)
+        if (module.name == of->module && std::strcmp(of->declared.name, name) == 0)
+            return &of->declared;
+    return nullptr;
+}
+
+inline void *open_module(const char *file, int flags)
 {
     file = c_address(file);
     const std::string name(file, std::strlen(file) - std::strlen(".py"));
@@ -259,7 +362,26 @@ inline void *open_module(const char *file)
     if (module.get() == nullptr)
         return dl_failed(take_exception(true));
     Registry &registry = Registry::get();
-    return registry.use(registry.modules, module.get(), {"", name.c_str()});
+    const auto it = registry.modules.find(module.get());
+    Module opened = it != registry.modules.end() ? it->second : Module{.name = PyText(name)};
+    if (opened.library == nullptr && !load_types(module.get(), opened))
+        return nullptr;
+    if (flags & RTLD_NOW)
+    {
+        if (opened.names == nullptr && !program_declares(name.c_str()))
+            return dl_failed(name + ": no types: "
+                             + (opened.file.empty() ? "" : std::string(opened.file.c_str()) + " does not exist, and ")
+                             + "the program declares none");
+        opened.strict = true;
+    }
+    if (opened.owner == nullptr)
+    {
+        opened.owner = Registry::new_owner();
+        registry.add(module.get(), {"", name.c_str()}, {&opened.owner, 1}, false);
+    }
+    ++opened.owner->uses;
+    registry.modules.insert_or_assign(module.get(), std::move(opened));
+    return module.get();
 }
 
 inline int close_module(void *address)
@@ -270,8 +392,18 @@ inline int close_module(void *address)
     if (!Py_IsInitialized())
         return 0;
     GilGuard gil;
-    if (registry.unuse(registry.modules, address))
+    if (const auto it = registry.modules.find(address); it != registry.modules.end())
+    {
+        if (--it->second.owner->uses == 0)
+        {
+            const Module module = std::move(it->second);
+            registry.modules.erase(it);
+            registry.drop(module.owner);
+            if (module.library != nullptr)
+                dlclose(module.library);
+        }
         return 0;
+    }
     const Handle *handle = registry.find(address);
     dl_failed((handle == nullptr ? "the handle" : handle->name()) + " was not opened with dlopen");
     return -1;
@@ -297,11 +429,30 @@ inline void *find_symbol(void *address, const char *name)
     Handle *of = registry.find(address);
     if (of == nullptr)
         return dl_failed(std::string(name) + ": the handle was closed");
+    const bool callable = PyCallable_Check(object.get());
+    const Type *type = nullptr;
+    if (const auto module = registry.modules.find(address); module != registry.modules.end() && callable)
+    {
+        const std::string full = of->name() + "." + name;
+        const std::string where = module->second.names != nullptr ? "in " + std::string(module->second.file.c_str()) : "by the program";
+        if (const linkpy_declared *declared = declared_in(module->second, name))
+        {
+            for (type = types(); type->description != nullptr && std::strcmp(type->description, declared->description) != 0;)
+                ++type;
+            if (type->description == nullptr)
+                return dl_failed(full + " is declared " + where + " as " + declared->type + ", which this program has no typedef for");
+        }
+        else if (module->second.strict)
+            return dl_failed(full + " is not declared " + where);
+    }
     void *&last = of->found[name];
-    if (const Handle *before = registry.find(last); before != nullptr && same_object(before->object, object.get()))
+    if (const Handle *before = registry.find(last);
+        before != nullptr && before->type == type && same_object(before->object, object.get()))
         registry.keep(last, of->owners);
     else
-        last = registry.add(object.get(), {of->name().c_str(), name}, of->owners, PyCallable_Check(object.get()));
+        last = registry.add(object.get(), {of->name().c_str(), name}, of->owners, callable, type);
+    if (last == nullptr && PyErr_Occurred())
+        return dl_failed(take_exception(false));
     return last != nullptr ? last : dl_failed(std::string(name) + ": libffi cannot make a function");
 }
 
@@ -315,10 +466,10 @@ inline void *cast_symbol(void *address, const char *type)
 {
     if (address == nullptr)
         return dl_error.unread ? nullptr : dl_failed("linkpy_cast: NULL is no symbol");
-    const Cast *cast = casts();
-    while (cast->name != nullptr && std::strcmp(cast->name, type) != 0)
+    const Type *cast = types();
+    while (cast->description != nullptr && std::strcmp(cast->name, type) != 0)
         ++cast;
-    if (cast->name == nullptr)
+    if (cast->description == nullptr)
         return dl_failed(std::string(type) + " is not a function typedef of a stub header");
     if (!Py_IsInitialized())
         return dl_failed("linkpy_cast: Python is not running");
@@ -383,7 +534,7 @@ extern "C" int linkpy_python_home(const char *home)
     python_start.home = InPlace(home).get();
     return 0;
 }
-extern "C" void *linkpy_module_open(const char *name) { return linkpy::py::open_module(name); }
+extern "C" void *linkpy_module_open(const char *name, int flags) { return linkpy::py::open_module(name, flags); }
 extern "C" int linkpy_module_close(void *handle) { return linkpy::py::close_module(handle); }
 extern "C" void *linkpy_symbol(void *handle, const char *name) { return linkpy::py::find_symbol(handle, name); }
 

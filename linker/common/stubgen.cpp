@@ -167,7 +167,7 @@ __attribute__((weak, noinline)) void linkpy_raise(const char *message)
         return;
     // linkpy_dlfcn.h's. The variables keep the types in the DWARF.
     out << "#ifdef LINKPY_DLFCN_H\n";
-    for (const char *function : {"void *linkpy_module_open(const char *name)", "int linkpy_module_close(void *handle)",
+    for (const char *function : {"void *linkpy_module_open(const char *name, int flags)", "int linkpy_module_close(void *handle)",
                                  "int linkpy_is_handle(void *handle)", "void *linkpy_symbol(void *handle, const char *name)",
                                  "void *linkpy_cast_symbol(void *symbol, const char *type)", "char *linkpy_error(void)",
                                  "int linkpy_python_home(const char *home)"})

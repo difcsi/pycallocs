@@ -23,16 +23,16 @@ int main(void)
     const char *which = getenv("HOME_CASE"), *home = getenv("HOME_DIR");
     if (strcmp(which, "none") == 0) {
         CHECK(setenv("LC_ALL", "C", 1) == 0 && unsetenv("LC_CTYPE") == 0);
-        CHECK(dlopen("sys.py", RTLD_NOW) != NULL && getenv("LC_CTYPE") == NULL);
+        CHECK(dlopen("sys.py", RTLD_LAZY) != NULL && getenv("LC_CTYPE") == NULL);
     } else if (strcmp(which, "late") == 0) {
-        CHECK(dlopen("sys.py", RTLD_NOW) != NULL);
+        CHECK(dlopen("sys.py", RTLD_LAZY) != NULL);
         CHECK(linkpy_python_home(home) == -1);
         const char *error = dlerror();
         CHECK(error != NULL && strcmp(error, "linkpy_python_home: Python has started already") == 0);
     } else if (strcmp(which, "wrong") == 0) {
         CHECK(linkpy_python_home(home) == 0);
         for (int i = 0; i < 2; i++) {
-            CHECK(dlopen("sys.py", RTLD_NOW) == NULL);
+            CHECK(dlopen("sys.py", RTLD_LAZY) == NULL);
             const char *error = dlerror();
             const char *start = "sys.py: Python does not start: ";
             CHECK(error != NULL && strncmp(error, start, strlen(start)) == 0 && strlen(error) > strlen(start) + 5);
@@ -40,7 +40,7 @@ int main(void)
         CHECK(linkpy_python_home(home) == -1 && dlerror() != NULL);
     } else {
         CHECK(linkpy_python_home("/nonexistent") == 0 && linkpy_python_home(home) == 0);
-        void *module = dlopen("home.py", RTLD_NOW);
+        void *module = dlopen("home.py", RTLD_LAZY);
         CHECK(module != NULL && is(module, "prefix", home));
         if (strcmp(which, "venv") == 0)
             CHECK(is(module, "name", "in the venv"));

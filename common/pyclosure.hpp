@@ -143,6 +143,7 @@ struct Closure
     bool iterates = false;
     bool ended = false;
     bool takes_handles = false;
+    bool of_handle = false;       // not C's to release
     std::shared_ptr<const OwnOrigin> from;
 };
 
@@ -303,13 +304,22 @@ F make_closure(PyObject *value, Origin from)
     return reinterpret_cast<F>(ClosureMaker<F>::make(value, from, true));
 }
 
+// The end of a function that a handle has.
+inline void drop_function(void *address)
+{
+    const auto it = closures().find(address);
+    Closure *c = it->second;
+    closures().erase(it);
+    destroy(c);
+}
+
 // linkpy_release; false for an address C did not get to release.
 inline bool release(void *address)
 {
     if (release_bytes(address))
         return true;
     const auto it = closures().find(address);
-    if (it == closures().end())
+    if (it == closures().end() || it->second->of_handle)
         return handles != nullptr && handles->release(address);
     if (!Py_IsInitialized())
         return true;

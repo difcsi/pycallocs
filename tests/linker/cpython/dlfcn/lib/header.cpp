@@ -5,7 +5,7 @@ struct pair { int _0; linkpy_object _1; };
 
 int main()
 {
-    void *module = dlopen("json.py", RTLD_NOW);
+    void *module = dlopen("json.py", RTLD_LAZY);
     make *object = linkpy_cast(dlsym(module, "JSONDecoder"), make);
     linkpy_object made = object != nullptr ? object() : nullptr;
     void *decode = dlsym(made, "decode");

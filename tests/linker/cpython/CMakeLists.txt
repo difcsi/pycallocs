@@ -496,6 +496,38 @@ if(LINKPY_FFI_LIB)
     # dlfcn_types: a stub library with types and no functions.
     add_linkpy_test(dlfcn_types LANG python PRELINK)
 
+    # typed_dlsym: functions of the types in the modules' own headers. The modules are
+    # copied, as their type libraries go beside them.
+    add_linkpy_test(typed_dlsym LANG python PRELINK)
+    set(_from "${CMAKE_CURRENT_SOURCE_DIR}/typed_dlsym/modules")
+    set(_modules "${CMAKE_CURRENT_BINARY_DIR}/typed dlsym modules")
+    file(GLOB_RECURSE _files RELATIVE "${_from}" CONFIGURE_DEPENDS "${_from}/*.py" "${_from}/*-types.so")
+    foreach(_file ${_files})
+        configure_file("${_from}/${_file}" "${_modules}/${_file}" COPYONLY)
+    endforeach()
+    foreach(_module app both shop/__init__ shop/web)
+        string(MAKE_C_IDENTIFIER "typed_dlsym_${_module}" _target)
+        linkpy_types(${_target} HEADER "${_from}/${_module}.py.h" OUTPUT "${_modules}/${_module}.py-types.so"
+            INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/typed_dlsym/include"
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/typed_dlsym/include/helper.py.h")
+    endforeach()
+    foreach(_module old foreign)
+        add_library(typed_dlsym_${_module} MODULE typed_dlsym/modules/${_module}.c)
+        target_include_directories(typed_dlsym_${_module} PRIVATE "${PYCALLOCS_COMMON_DIR}")
+        set_target_properties(typed_dlsym_${_module} PROPERTIES
+            PREFIX "" OUTPUT_NAME "${_module}.py-types" SUFFIX ".so" LIBRARY_OUTPUT_DIRECTORY "${_modules}")
+    endforeach()
+    foreach(_test python_typed_dlsym python_typed_dlsym_prelinked)
+        target_link_libraries(${_test}_main PRIVATE pthread)
+        set_property(TEST ${_test} APPEND PROPERTY ENVIRONMENT "PYTHONPATH=${_modules}")
+    endforeach()
+    get_test_property(python_typed_dlsym ENVIRONMENT _typed_env)
+    add_test(NAME python_typed_dlsym_messages
+        COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_tagged_messages.sh" $<TARGET_FILE:python_typed_dlsym_main>
+                "^linkpy: ERROR: linkpy_release: not something LinkPy returned$")
+    set_tests_properties(python_typed_dlsym_messages PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/typed_dlsym" ENVIRONMENT "${_typed_env}")
+
     # held_self: Python holds the memory that linkpy_self points to; messages: memory that
     # cannot be held, and without the extension.
     if(LINKPY_BYREF_TESTS)

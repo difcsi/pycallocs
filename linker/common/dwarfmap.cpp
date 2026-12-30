@@ -1671,7 +1671,7 @@ std::vector<StructDef> load_dwarf_structs(const std::string &path)
     std::set<Dwarf_Off> walked;
     each_definition(path, [&](Dwarf_Die &die, const char *) {
         Dwarf_Die s, name, fn;
-        if (kept_type(&die, &name, &fn))
+        if (kept_type(&die, &name, &fn) || !declared_name(&die).empty())
             return collect_reachable(&die, structs, seen, walked);
         if (!is_python_function(&die))
             return;
