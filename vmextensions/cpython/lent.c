@@ -209,11 +209,18 @@ static bool is_data(PyObject *proxy)
     return Py_IS_TYPE(proxy, &TextProxy_Type) || Py_IS_TYPE(proxy, &BytesProxy_Type);
 }
 
+// Of texts and bytes
+static const void *what_is(PyObject *proxy)
+{
+    static const char utf8;
+    return ((DataProxyObject *) proxy)->utf8 ? (void *) &utf8 : Py_TYPE(proxy);
+}
+
 // Structs, lists and dicts are told apart by where they are, as two empty ones have the same items
 static bool is_same(const struct seen *entry, void *address, void *data, const void *what, size_t len, bool readonly)
 {
     if (entry->data != data) return false;
-    if (is_data(entry->proxy)) return what == Py_TYPE(entry->proxy) && ((DataProxyObject *) entry->proxy)->len == len;
+    if (is_data(entry->proxy)) return what == what_is(entry->proxy) && ((DataProxyObject *) entry->proxy)->len == len;
     const LentProxyObject *lent = (LentProxyObject *) entry->proxy;
     return lent->address == address && lent->shape == what && lent->len == len && lent->readonly == readonly;
 }
@@ -232,7 +239,7 @@ static struct seen *seen_slot(LentCallObject *call, void *address, void *data, c
 static void seen_put(LentCallObject *call, void *data, PyObject *proxy)
 {
     const LentProxyObject *lent = (LentProxyObject *) proxy;
-    struct seen *entry = is_data(proxy) ? seen_slot(call, NULL, data, Py_TYPE(proxy), ((DataProxyObject *) proxy)->len, false)
+    struct seen *entry = is_data(proxy) ? seen_slot(call, NULL, data, what_is(proxy), ((DataProxyObject *) proxy)->len, false)
         : seen_slot(call, lent->address, data, lent->shape, lent->len, lent->readonly);
     if (!entry->proxy) call->seen_count++;
     *entry = (struct seen) { data, proxy };
@@ -392,11 +399,16 @@ fail:
 
 SS_SCRUBBED(PyObject *, lent_data, (void *data, size_t len, enum linkpy_kind kind, int flags, PyObject *call), (data, len, kind, flags, call))
 {
-    PyTypeObject *type = kind == LINKPY_TEXT ? &TextProxy_Type : &BytesProxy_Type;
+    PyTypeObject *type = kind == LINKPY_BYTES ? &BytesProxy_Type : &TextProxy_Type;
     if (DataProxy_Check(data, len, 1) < 0) return NULL;
-    PyObject *proxy = ((LentCallObject *) call)->state == SETTLING
-        ? seen_find((LentCallObject *) call, NULL, data, type, len, false) : NULL;
-    return proxy ? proxy : call_add(call, DataProxy_New(type, data, len, kind == LINKPY_TEXT || flags & LINKPY_READONLY));
+    PyObject *made = DataProxy_New(type, data, len, kind != LINKPY_BYTES || flags & LINKPY_READONLY);
+    if (!made) return NULL;
+    ((DataProxyObject *) made)->utf8 = kind == LINKPY_UTF8;
+    PyObject *known = ((LentCallObject *) call)->state == SETTLING
+        ? seen_find((LentCallObject *) call, NULL, data, what_is(made), len, false) : NULL;
+    if (!known) return call_add(call, made);
+    Py_DECREF(made);
+    return known;
 }
 
 static PyObject *new_lent(PyTypeObject *type, void *address, void *data, size_t len, const struct linkpy_shape *shape,
@@ -474,7 +486,7 @@ SS_SCRUBBED(PyObject *, lent_struct, (void *address, const struct linkpy_shape *
     memcpy(&data, raw + shape->data, sizeof data);
     const size_t len = read_length(raw + shape->len, shape->len_size);
     ss_end_access(&access);
-    if (shape->kind == LINKPY_TEXT || shape->kind == LINKPY_BYTES)
+    if (shape->kind == LINKPY_TEXT || shape->kind == LINKPY_UTF8 || shape->kind == LINKPY_BYTES)
         return lent_data(data, len, shape->kind, shape->flags, call);
 
     const struct uniqtype *items = type ? type_at(type, shape->data) : NULL;
@@ -655,13 +667,25 @@ SS_SCRUBBED(PyObject *, lent_adopt, (void *block, ptrdiff_t len), (block, len))
     return (PyObject *) obj;
 }
 
+SS_SCRUBBED(PyObject *, lent_hold, (void *block), (block))
+{
+    struct ss_access access;
+    ss_begin_access(&access, block);
+    ProxyObject *holder = Proxy_GetOrCreateBase(block);
+    ss_end_access(&access);
+    if (!holder && !PyErr_Occurred())
+        PyErr_Format(PyExc_ValueError, "%p is no block of the heap that can be held", block);
+    return (PyObject *) holder;
+}
+
 static int lent_data_of(PyObject *object, void **data, size_t *len)
 {
     if (!is_data(object)) return LINKPY_NO_DATA;
     DataProxyObject *self = (DataProxyObject *) object;
     *data = self->p_base.p_ptr;
     *len = self->len;
-    return self->holder || !self->len || !*data || Lent_CanStay(*data) ? LINKPY_STAYS : LINKPY_MOVES;
+    return (self->holder || !self->len || !*data || Lent_CanStay(*data) ? LINKPY_STAYS : LINKPY_MOVES)
+        | (self->utf8 ? LINKPY_IS_UTF8 : 0);
 }
 
 static const struct linkpy_proxies linkpy_proxies = {
@@ -671,6 +695,7 @@ static const struct linkpy_proxies linkpy_proxies = {
     .lend = lent_struct,
     .lend_data = lent_data,
     .adopt = lent_adopt,
+    .hold = lent_hold,
     .data_of = lent_data_of,
 };
 

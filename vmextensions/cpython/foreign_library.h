@@ -205,6 +205,7 @@ typedef struct {
     size_t len;
     ProxyObject *holder; // the base proxy of the allocation, if this proxy holds it
     bool readonly;
+    bool utf8; // else Latin-1, if it is a text
 } DataProxyObject;
 
 extern PyTypeObject TextProxy_Type;

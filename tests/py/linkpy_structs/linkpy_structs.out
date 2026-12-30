@@ -11,6 +11,7 @@ TypeError sequence item 0: expected str instance, allocs.TextProxy found
 AttributeError 'allocs.DictProxy' object has no attribute 'nope'
 ValueError a length of 41 in a block of 40
 3 checked
+5 checked
 == dict, as a dict
 65 operations, 0 wrong
 7 checked

@@ -8,6 +8,7 @@ PyObject *DataProxy_New(PyTypeObject *type, void *data, size_t len, bool readonl
     obj->len = len;
     obj->holder = NULL;
     obj->readonly = readonly;
+    obj->utf8 = false;
     return (PyObject *) obj;
 }
 
@@ -59,7 +60,8 @@ PyObject *TextProxy_Real(PyObject *obj)
     struct ss_access access;
     memcpy(PyBytes_AS_STRING(bytes), ss_begin_access(&access, self->p_base.p_ptr), self->len);
     ss_end_access(&access);
-    PyObject *str = PyUnicode_DecodeLatin1(PyBytes_AS_STRING(bytes), self->len, NULL);
+    PyObject *str = self->utf8 ? PyUnicode_DecodeUTF8(PyBytes_AS_STRING(bytes), self->len, "replace")
+        : PyUnicode_DecodeLatin1(PyBytes_AS_STRING(bytes), self->len, NULL);
     Py_DECREF(bytes);
     return str;
 }
@@ -131,9 +133,25 @@ static PyObject *text_getattr(DataProxyObject *self, PyObject *name)
     return DataProxy_GetAttr(self, name, real_text);
 }
 
+// Whether each byte is a character, as in Latin-1
+SS_SCRUBBED(bool, is_bytewise, (DataProxyObject *self), (self))
+{
+    if (!self->utf8 || !self->p_base.p_ptr) return true;
+    struct ss_access access;
+    const unsigned char *data = ss_begin_access(&access, self->p_base.p_ptr);
+    unsigned char any = 0;
+    for (size_t i = 0; i < self->len; ++i) any |= data[i];
+    ss_end_access(&access);
+    return any < 0x80;
+}
+
 static Py_ssize_t text_length(DataProxyObject *self)
 {
-    return self->len;
+    if (is_bytewise(self)) return self->len;
+    PyObject *text = real_text(self);
+    Py_ssize_t len = text ? PyUnicode_GET_LENGTH(text) : -1;
+    Py_XDECREF(text);
+    return len;
 }
 
 SS_SCRUBBED(PyObject *, text_str, (DataProxyObject *self), (self))
@@ -144,6 +162,13 @@ SS_SCRUBBED(PyObject *, text_str, (DataProxyObject *self), (self))
 SS_SCRUBBED(Py_hash_t, text_hash, (DataProxyObject *self), (self))
 {
     if (DataProxy_IsGone(self)) return -1;
+    if (!is_bytewise(self))
+    {
+        PyObject *text = real_text(self);
+        Py_hash_t hash = text ? PyObject_Hash(text) : -1;
+        Py_XDECREF(text);
+        return hash;
+    }
     struct ss_access access;
     Py_hash_t hash = Py_HashBuffer(ss_begin_access(&access, self->p_base.p_ptr), self->len);
     ss_end_access(&access);
@@ -182,7 +207,8 @@ SS_SCRUBBED(PyObject *, text_compare, (PyObject *self, PyObject *other, int op),
     if (DataProxy_IsGone((DataProxyObject *) self)
             || (!PyUnicode_Check(other) && DataProxy_IsGone((DataProxyObject *) other))) return NULL;
     // A subclass of str may compare in its own way
-    if ((op == Py_EQ || op == Py_NE) && (PyUnicode_CheckExact(other) || !PyUnicode_Check(other)))
+    if ((op == Py_EQ || op == Py_NE) && is_bytewise((DataProxyObject *) self)
+        && (PyUnicode_CheckExact(other) || (!PyUnicode_Check(other) && is_bytewise((DataProxyObject *) other))))
     {
         DataProxyObject *text = (DataProxyObject *) self;
         return PyBool_FromLong(Text_Equal(text->p_base.p_ptr, text->len, other) == (op == Py_EQ));
@@ -305,7 +331,7 @@ static PyGetSetDef text_getset[] = {
 PyTypeObject TextProxy_Type = {
     PyVarObject_HEAD_INIT(NULL, 0)
     .tp_name = "allocs.TextProxy",
-    .tp_doc = "Text in Latin-1 in foreign memory; looks like a str",
+    .tp_doc = "Text in foreign memory; looks like a str",
     .tp_base = &Proxy_Type,
     .tp_basicsize = sizeof(DataProxyObject),
     .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_DISALLOW_INSTANTIATION,
