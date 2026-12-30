@@ -205,11 +205,14 @@ if(LUA_FOUND)
 endif()
 
 # --- linkpytypes executable -------------------------------------------------
-# A type library from the header of a Python module, for dlsym (linkpy_types in
-# linkstub.cmake).
+# A type library from the header or the type hints of a Python module, for dlsym
+# (linkpy_types in linkstub.cmake). env LINKPY_PYTHON names another interpreter.
 add_executable(linkpytypes common/linkpytypes.cpp common/stubgen.cpp)
 target_link_libraries(linkpytypes PRIVATE linkgen)
-target_compile_definitions(linkpytypes PRIVATE LINKPY_COMMON_DIR="${PYCALLOCS_COMMON_DIR}")
+target_compile_definitions(linkpytypes PRIVATE
+    LINKPY_COMMON_DIR="${PYCALLOCS_COMMON_DIR}"
+    LINKPY_PYTHON_EXE="${LINKPY_PYTHON_EXE}"
+    LINKPY_PYHGEN="${CMAKE_CURRENT_SOURCE_DIR}/cpython/pyhgen.py")
 
 # --- audit.so (LD_AUDIT library) -------------------------------------------
 # No libpython: the link-time check runs the interpreter in a child process

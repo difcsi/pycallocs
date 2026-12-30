@@ -193,6 +193,10 @@ endif()
 add_test(NAME python_types_tool
     COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_types_tool.sh"
             "${LINKPY_DIST_DIR}/linkpytypes" "${CMAKE_C_COMPILER}" "${LINKPY_ROOT}/include" "${LINKPY_CLANG}")
+# types_hints: what it makes of the type hints in the module itself.
+add_test(NAME python_types_hints
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_types_hints.sh"
+            "${LINKPY_DIST_DIR}/linkpytypes" "${CMAKE_C_COMPILER}" "${LINKPY_ROOT}/include")
 
 # prelink_missing_function: linkpygen checks the Python functions as the
 # auditor does, unless --no-check.
