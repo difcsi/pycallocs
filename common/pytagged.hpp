@@ -61,6 +61,26 @@ struct Origin
     const char *function;
 };
 
+// Python's allocator for what changes with each call, as C's may be slow (liballocs). For
+// use under the GIL.
+template <typename T>
+struct PyAllocator
+{
+    using value_type = T;
+    PyAllocator() = default;
+    template <typename U>
+    PyAllocator(const PyAllocator<U> &) {}
+    T *allocate(std::size_t n)
+    {
+        if (void *memory = PyMem_Malloc(n * sizeof(T)); memory != nullptr)
+            return static_cast<T *>(memory);
+        throw std::bad_alloc();
+    }
+    void deallocate(T *memory, std::size_t) { PyMem_Free(memory); }
+    template <typename U>
+    bool operator==(const PyAllocator<U> &) const { return true; }
+};
+
 // The address of what C passed: a program alaska compiled may pass a handle.
 extern "C" void *alaska_translate(void *ptr) __attribute__((weak));
 template <typename T>

@@ -15,9 +15,9 @@ namespace linkpy::py {
 // What the arguments of one call borrow, until C has returned.
 class Arguments
 {
-    std::vector<PyObject *> objects;
-    std::vector<Py_buffer> buffers;
-    std::vector<void *> arrays;
+    std::vector<PyObject *, PyAllocator<PyObject *>> objects;
+    std::vector<Py_buffer, PyAllocator<Py_buffer>> buffers;
+    std::vector<void *, PyAllocator<void *>> arrays;
     void *lent = nullptr;   // the objects C has for the call, in `handles`
 
 public:
