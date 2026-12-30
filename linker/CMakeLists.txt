@@ -135,7 +135,7 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${LINKPY_DIST_DIR}")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${LINKPY_DIST_DIR}")
 
 # --- pystubgen executable ---------------------------------------------------
-add_executable(pystubgen cpython/pystubgen.cpp common/linkmap.cpp)
+add_executable(pystubgen cpython/pystubgen.cpp common/stubgen.cpp common/linkmap.cpp)
 target_include_directories(pystubgen PRIVATE common ${PY_INCLUDES})
 target_link_libraries(pystubgen PRIVATE ${PYTHON_LIB} ${PY_SYSLIBS})
 
