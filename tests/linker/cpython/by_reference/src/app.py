@@ -298,3 +298,10 @@ def calls_back(environ, c):
 
 def take(b):
     return 1
+
+
+def echoes(environ, l, take):
+    assert take(environ, l.inners) == 4 - 5 + 2 + 1
+    environ["number"] = 7
+    assert take(environ, list(l.inners)) == 4 + 7 + 2 + 1
+    return 1

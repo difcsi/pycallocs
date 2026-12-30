@@ -16,6 +16,7 @@ namespace linkpy::py {
 class Arguments
 {
     std::vector<PyObject *> objects;
+    std::vector<Py_buffer> buffers;
     std::vector<void *> arrays;
     void *lent = nullptr;   // the objects C has for the call, in `handles`
 
@@ -27,6 +28,8 @@ public:
     {
         if (lent != nullptr)
             handles->end(lent);
+        for (Py_buffer &b : buffers)
+            PyBuffer_Release(&b);
         for (void *a : arrays)
             PyMem_Free(a);
         for (PyObject *o : objects)
@@ -37,6 +40,16 @@ public:
         if (object != nullptr)
             objects.push_back(object);
         return object;
+    }
+    // The memory of a bytearray, which cannot be resized meanwhile.
+    bool open(PyObject *object, Bytes &out)
+    {
+        Py_buffer buffer;
+        if (PyObject_GetBuffer(object, &buffer, PyBUF_SIMPLE) < 0)
+            return false;
+        buffers.push_back(buffer);
+        out = {static_cast<const char *>(buffer.buf), static_cast<std::size_t>(buffer.len)};
+        return true;
     }
     void lend(PyObject *object)
     {
@@ -128,6 +141,11 @@ consteval bool is_array()
         return false;
 }
 
+// A member of a struct from Python that points to a const struct: NULL if it is not there.
+template <typename T>
+constexpr bool is_optional_struct = std::is_pointer_v<T> && std::is_const_v<std::remove_pointer_t<T>>
+    && std::is_class_v<std::remove_pointer_t<T>>;
+
 // A pointer to a const number: NULL if Python leaves the argument out.
 template <typename T>
 constexpr bool is_optional_number = std::is_pointer_v<T> && !std::is_same_v<T, const char *>
@@ -156,7 +174,12 @@ bool buffer_from_python(PyObject *value, T &out, Arguments &held, const Place &a
     using Data = [:std::meta::type_of(data):];
     Bytes bytes;
     PyRef encoded;
-    if (!has_bytes(value, is_latin1<Data>, bytes, encoded))
+    if (PyByteArray_Check(value))
+    {
+        if (!held.open(value, bytes))
+            return failed_at(at);
+    }
+    else if (!has_bytes(value, is_latin1<Data>, bytes, encoded))
         return wrong_type(at, is_latin1<Data> ? "str or bytes" : "bytes", value);
     if (PyErr_Occurred())
         return failed_at(at);
@@ -173,12 +196,13 @@ bool array_from_python(PyObject *value, T &out, Arguments &held, const Place &at
     constexpr auto len = members_of<T>()[1];
     using Data = [:std::meta::type_of(data):];
     using Item = std::remove_const_t<std::remove_pointer_t<Data>>;
-    if (!PyList_Check(value) && !PyTuple_Check(value))
+    if (PyUnicode_Check(value) || PyBytes_Check(value) || PyByteArray_Check(value) || is_dict_like(value) || is_data_proxy(value)
+        || !is_iterable(value))
         return wrong_type(at, "a list or tuple", value);
-    // The list may change before C returns.
-    PyObject *values = PyTuple_Check(value) ? value : held.own(PyList_AsTuple(value));
+    // What it has may change before C returns.
+    PyObject *values = PyTuple_Check(value) ? value : held.own(PySequence_Tuple(value));
     if (values == nullptr)
-        return false;
+        return PyList_Check(value) ? false : failed_at(at);
     const Py_ssize_t n = PyTuple_GET_SIZE(values);
     auto *items = static_cast<Item *>(held.zeroed(static_cast<std::size_t>(n), sizeof(Item)));
     if (items == nullptr)
@@ -190,9 +214,68 @@ bool array_from_python(PyObject *value, T &out, Arguments &held, const Place &at
     return set_length(n, out.[:len:], at);
 }
 
+// What the key `name` of a dict has, borrowed; nullptr if nothing, and with an exception if that failed.
+inline PyObject *value_of_key(PyObject *dict, PyObject *name, Arguments &held)
+{
+    if (PyDict_Check(dict))
+        return PyDict_GetItemWithError(dict, name);
+    PyObject *value = PyObject_GetItem(dict, name);
+    if (value == nullptr && PyErr_ExceptionMatches(PyExc_KeyError))
+        PyErr_Clear();
+    return held.own(value);
+}
+
+template <typename T>
+bool struct_from_dict(PyObject *dict, T &out, Arguments &held, const Place &at)
+{
+    template for (constexpr auto member : members_of<T>())
+    {
+        if constexpr (is_len(member))
+            continue;
+        else
+        {
+            using M = std::remove_cvref_t<decltype(out.[:member:])>;
+            constexpr auto len = len_of<T>(member);
+            constexpr const char *name = std::define_static_string(std::meta::identifier_of(member));
+            const Place place{&at, ", key '%s'", name, 0};
+            PyObject *value = value_of_key(dict, field_name<member>(), held);
+            if (value == nullptr && PyErr_Occurred())
+                return failed_at(place);
+            if constexpr (std::is_same_v<M, ::linkpy_object *>
+                          || (len == std::meta::info{} && std::is_pointer_v<M> && std::is_const_v<std::remove_pointer_t<M>>))
+                if (value == nullptr || value == Py_None)
+                    continue;
+            if (value == nullptr)
+            {
+                PyErr_Format(PyExc_TypeError, "%s: the key '%s' is missing", at.text().c_str(), name);
+                return false;
+            }
+            if constexpr (len != std::meta::info{})
+            {
+                Counted<M> both{};
+                if (!from_python(value, both, held, place))
+                    return false;
+                out.[:member:] = both.data;
+                out.[:len:] = static_cast<data_len>(both.len);
+            }
+            else if (!from_python(value, out.[:member:], held, place))
+                return false;
+        }
+    }
+    return true;
+}
+
 template <typename T>
 bool struct_from_python(PyObject *value, T &out, Arguments &held, const Place &at)
 {
+    if constexpr (is_tuple<T>())
+    {
+        if (PyList_Check(value) && (value = held.own(PyList_AsTuple(value))) == nullptr)
+            return false;
+    }
+    else if (is_dict_like(value))
+        return struct_from_dict(value, out, held, at);
+
     constexpr Py_ssize_t count = static_cast<Py_ssize_t>(std::ranges::count_if(members_of<T>(), [](std::meta::info m) { return !is_len(m); }));
     const auto expected = [&](const char *attribute) {
         const std::string what = "a tuple of " + std::to_string(count) + " items or an object with attribute '" + attribute + "'";
@@ -299,6 +382,13 @@ bool from_python(PyObject *value, T &out, Arguments &held, const Place &at)
         auto *number = static_cast<Number *>(held.zeroed(1, sizeof(Number)));
         out = number;
         return number != nullptr && from_python(value, *number, held, at);
+    }
+    else if constexpr (is_optional_struct<T>)
+    {
+        using Struct = std::remove_const_t<std::remove_pointer_t<T>>;
+        auto *made = static_cast<Struct *>(held.zeroed(1, sizeof(Struct)));
+        out = made;
+        return made != nullptr && from_python(value, *made, held, at);
     }
     else if constexpr (std::is_same_v<T, const char *>)
     {

@@ -850,6 +850,22 @@ std::string tagged_refusal(Dwarf_Die *type, std::set<Dwarf_Off> &checking, FunLi
 
 Problem from_python(Dwarf_Die *owner, std::set<Dwarf_Off> &seen);
 Problem struct_from_python(Dwarf_Die *type, std::set<Dwarf_Off> &seen);
+Problem lent_problem(Dwarf_Die *type);
+bool optional_number(Dwarf_Die *owner);
+bool points_to_struct(Dwarf_Die *owner);
+
+// Why a member of a struct from Python cannot be a pointer to const that may be NULL.
+Problem optional_from_python(Dwarf_Die *owner, std::set<Dwarf_Off> &seen)
+{
+    Dwarf_Die t, pointee;
+    if (optional_number(owner))
+        return {};
+    if (!points_to_struct(owner) || !peeled_type(owner, &t) || !points_to_const(&t) || !peeled_type(&t, &pointee)
+        || dwarf_hasattr(&pointee, DW_AT_declaration))
+        return from_python(owner, seen);
+    const Problem p = lent_problem(&pointee);
+    return p ? p : struct_from_python(&pointee, seen);
+}
 
 // What the pointer `owner` that a linkpy_len follows has for Python: "bytes", "structs",
 // whose type is then `item`, or "" for nothing.
@@ -901,7 +917,7 @@ Problem struct_from_python(Dwarf_Die *type, std::set<Dwarf_Off> &seen)
     for (std::size_t i = 0; i < members.size(); ++i)
     {
         const bool counted = has_len(members, i);
-        if (const Problem p = counted ? counted_from_python(&members[i], seen) : from_python(&members[i], seen))
+        if (const Problem p = counted ? counted_from_python(&members[i], seen) : optional_from_python(&members[i], seen))
             return p.in(&members[p.what == LONE_LEN && counted ? i + 1 : i]);
         i += counted;
     }
@@ -1293,7 +1309,7 @@ void collect_struct(Dwarf_Die *struct_die, const std::string &spelled, std::vect
 }
 
 void collect_each(std::vector<Dwarf_Die> &owners, std::vector<StructDef> &out, std::set<std::string> &seen,
-                  std::set<Dwarf_Off> &walked);
+                  std::set<Dwarf_Off> &walked, bool members = false);
 
 // collect_struct for all the structs a value of `owner`'s type leads to: by
 // value, as items of an array and in the signatures of functions.
@@ -1320,17 +1336,18 @@ void collect_reachable(Dwarf_Die *owner, std::vector<StructDef> &out, std::set<s
     std::vector<Dwarf_Die> members = children(&type, DW_TAG_member);
     if (Dwarf_Die items; array_item(&type, &item) && peeled_type(&members[0], &items))
         return collect_reachable(&items, out, seen, walked);
-    collect_each(members, out, seen, walked);
+    collect_each(members, out, seen, walked, true);
 }
 
 // The same for members or parameters, of which a pointer with a linkpy_len leads to structs.
 void collect_each(std::vector<Dwarf_Die> &owners, std::vector<StructDef> &out, std::set<std::string> &seen,
-                  std::set<Dwarf_Off> &walked)
+                  std::set<Dwarf_Off> &walked, bool members)
 {
     for (std::size_t i = 0; i < owners.size(); ++i)
     {
         Dwarf_Die t;
-        collect_reachable(has_len(owners, i) && peeled_type(&owners[i], &t) ? &t : &owners[i], out, seen, walked);
+        const bool pointer = has_len(owners, i) || (members && points_to_struct(&owners[i]));
+        collect_reachable(pointer && peeled_type(&owners[i], &t) ? &t : &owners[i], out, seen, walked);
     }
 }
 

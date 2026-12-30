@@ -553,12 +553,22 @@ functions may be NULL.
 |---|---|
 | integer or enum, floating-point number, `_Bool` | `int`, `float` or `int`, `bool` |
 | `const char *` | `str`, as UTF-8 without NUL characters, or `None` for NULL |
-| struct of a `const char *` or `const unsigned char *` and an integer | `bytes` |
-| the same with `const linkpy_latin1 *` | `str`, as Latin-1, or `bytes` |
-| struct of a pointer to structs and an integer | list or tuple of what each struct takes |
-| any other struct | tuple with one item per member, or object with the members as attributes |
+| struct of a `const char *` or `const unsigned char *` and an integer | `bytes` or `bytearray` |
+| the same with `const linkpy_latin1 *` | `str`, as Latin-1, `bytes` or `bytearray` |
+| struct of a pointer to structs and an integer | list, tuple or other iterable, but no text, bytes or dict, of what each struct takes |
+| any other struct | tuple with one item per member, object with the members as attributes, or `dict` with them as keys |
+| struct with the members `_0`, `_1`, ... | the same tuple, or a list |
 | pointer to a `const` number of more than one byte, or to a `const _Bool` | as the number |
 | `linkpy_object` | anything; NULL for `None` |
+
+**A `dict` for a struct** may have other keys as well, and may leave some out: a member
+that is a pointer to `const` (a number, `char` or struct) or a `linkpy_object` is NULL if
+its key is missing or `None`. All other keys must be there.
+
+```c
+struct message { linkpy_str type; const int *status; const struct bytes *body; };
+void (*send)(void *self, struct message m);     /* send({"type": "start", "status": 200}) */
+```
 
 `linkpy_latin1` and `linkpy_object` are in `linkpy.h`. C can give a
 `linkpy_object` back to Python while it has it. `linkpy_object` arguments and pointers to numbers may be
@@ -626,8 +636,8 @@ too.
 
 **What proxies are refused by.** Python code can use them as the real thing. Python's own
 C code often wants a real `str`: `",".join([text])`, `re.match(pattern, text)`,
-`json.dumps(text)` and `text in "a real str"` raise `TypeError`, and need `str(text)`. A C
-function that takes a list needs `list(items)`.
+`json.dumps(text)` and `text in "a real str"` raise `TypeError`, and need `str(text)`. C
+functions that LinkPy passes to Python take proxies like the real thing.
 
 **How long memory lives.** During the call Python reads C's memory. If Python still has a
 proxy when the call returns, the memory it is on stays, even if C frees it: heap memory is

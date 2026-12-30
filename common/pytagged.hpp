@@ -218,6 +218,25 @@ struct Bytes
     bool stays = true;   // as long as the object: not C's memory that is only lent
 };
 
+inline bool is_data_proxy(PyObject *value)
+{
+    void *data;
+    std::size_t len;
+    return proxy_data != nullptr && proxy_data(value, &data, &len) != LINKPY_NO_DATA;
+}
+
+// A dict, or a proxy that names it as its class.
+inline bool is_dict_like(PyObject *value)
+{
+    if (PyDict_Check(value))
+        return true;
+    if (proxy_data == nullptr)
+        return false;
+    const int is = PyObject_IsInstance(value, reinterpret_cast<PyObject *>(&PyDict_Type));
+    PyErr_Clear();
+    return is == 1;
+}
+
 inline bool is_text_proxy(PyObject *value)
 {
     void *data;

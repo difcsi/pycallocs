@@ -403,6 +403,15 @@ static int threads(void)
     return 0;
 }
 
+static long take_back(void *self, struct taken t, struct const_inners inners)
+{
+    (void) self;
+    long sum = t.text.len + *t.number + inners.len + (t.missing != NULL ? 1000 : 0);
+    for (size_t i = 0; i < inners.len; i++)
+        sum += inners.items[i].b;
+    return sum;
+}
+
 static int others(void)
 {
     struct lengths *l = malloc(sizeof *l);
@@ -415,6 +424,8 @@ static int others(void)
     l->inners.items[1].b = 1;
     l->inners.len = 2;
     CHECK(linkpy_cast(dlsym(app, "lengths"), lengths)(l).kind == NUMBER);
+    struct environ *e = make_environ(make_point(1), NULL);
+    CHECK(linkpy_cast(dlsym(app, "echoes"), echoes)(e, l, (struct taker) {take_back, NULL}).kind == NUMBER);
     l->body.data = memset(malloc(100), 0, 100);
     l->body.len = -1;
     CHECK(linkpy_cast(dlsym(app, "negative"), lengths)(l).kind == FAILED);

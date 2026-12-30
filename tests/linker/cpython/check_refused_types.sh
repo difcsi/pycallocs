@@ -422,4 +422,20 @@ struct all { struct text t; struct bytes b; struct ins i; struct items d; struct
     struct { const linkpy_latin1 *data; size_t len; } inside; struct { int _0; int _1; } pair; char name[4]; const char *s; };
 typedef void h(const struct all *a, struct text *t, const struct bytes *b, struct ins *i, struct items *d, struct cb *c, struct obj *o, struct tup *p, struct tag *g, const any *y,
     struct plains v, struct tup *n, linkpy_len m);"
+
+# Members of a struct from Python that point to const: optional.
+of='m\.f'
+compiled optional_members "#include \"linkpy.h\"
+struct part { const unsigned char *data; linkpy_len len; }; struct parts { const struct part *items; size_t len; };
+struct message { linkpy_str type; const int *status; const struct parts *parts; const struct part *body; const _Bool *more; const char *text; };
+struct cb { void (*fn)(void *s, struct message m); void *self; }; extern int f(struct cb c);"
+source=$(tr -s ' \n' '  ' < "$tmp/stub.cpp" | sed 's/\* /*/g')
+has 'struct message { struct linkpy_str type; const int *status; const struct parts *parts; const struct part *body; const bool *more; const char *text; };'
+refused optional_not_const "struct part { int x; }; struct message { int n; struct part *p; }; struct cb { void (*fn)(void *s, struct message m); void *self; }; extern int f(int a, struct cb c);" \
+    "parameter 'c': argument 1 of its function, 'struct message': takes no Python value (member 'p')"
+refused optional_unknown "struct part; struct message { int n; const struct part *p; }; struct cb { void (*fn)(void *s, struct message m); void *self; }; extern int f(int a, struct cb c);" \
+    "parameter 'c': argument 1 of its function, 'struct message': takes no Python value (member 'p')"
+refused optional_system "#include <time.h>
+struct message { int n; const struct timespec *p; }; struct cb { void (*fn)(void *s, struct message m); void *self; }; extern int f(int a, struct cb c);" \
+    "parameter 'c': argument 1 of its function, 'struct message': 'struct timespec' is defined by a system header (member 'p')"
 echo "refused_types: ok"

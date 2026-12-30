@@ -104,3 +104,9 @@ typedef struct reply calls_back(const struct environ *environ, struct status_cal
 
 struct buffer { unsigned char *data; int n; int m; };
 extern int take(struct buffer b);
+
+/* What C lent, as an argument of a C function: a dict for a struct, a list for an array. */
+struct taken { linkpy_str text; const long *number; const long *missing; };
+struct const_inners { const struct inner *items; size_t len; };
+struct taker { long (*fn)(void *self, struct taken t, struct const_inners inners); void *self; };
+typedef struct reply echoes(const struct environ *environ, const struct lengths *l, struct taker t);

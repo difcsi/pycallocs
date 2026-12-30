@@ -570,6 +570,11 @@ set_tests_properties(python_values_messages PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/values"
     ENVIRONMENT "${_values_env}")
 
+# messages: dicts where C functions take structs, with keys that may be missing, and what
+# else Python may pass for structs, arrays and bytes.
+add_linkpy_test(messages LANG python PRELINK)
+add_linkpy_alaska_twin(messages)
+
 # str_len: linkpy_str, and a pointer and its linkpy_len as one value among members
 # and parameters.
 add_linkpy_test(str_len LANG python PRELINK)
