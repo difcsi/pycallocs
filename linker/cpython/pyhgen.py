@@ -20,19 +20,34 @@ Python layer that maps Python annotations to C types. If a module needs a header
 but its signatures are not fully annotated (or use a type we cannot map to C),
 generation fails with a precise message naming the offending
 function/parameter/field, rather than letting a later build step fail opaquely.
+
+``--module <file> [-I <dir>]... --out <header>`` is for ``linkpytypes``: the header
+of one module that a program opens with ``dlopen``. A hint from another module is a
+typedef of that name in the program's ``<module>.py.h``, looked up in the ``-I``
+directories, and names without a C type are left out with a message.
 """
 
 import argparse
 import ast
 import os
+import shlex
 import shutil
+import site
+import subprocess
 import sys
 
-# linktypes (the shared vocabulary/model module) lives in ../common, which is
-# not on sys.path when this tool is run by absolute path.
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "common"))
+# The tools' own modules: linktypes (the shared vocabulary/model module) is in
+# ../common, and neither directory need be on sys.path.
+_HERE = os.path.dirname(os.path.realpath(__file__))
+# Where Python finds modules. linkpytypes runs this with -I, so that nothing in there
+# is imported here.
+PYTHON_PATH = [*filter(None, os.environ.get("PYTHONPATH", "").split(os.pathsep)),
+               *(d for d in sys.path if os.path.realpath(d or ".") != _HERE),
+               site.getusersitepackages()]
+sys.path[:0] = [_HERE, os.path.join(_HERE, "..", "common")]
 
 import linktypes
+import pyhints
 from linktypes import UnsupportedType
 
 # Python annotation -> C type, for the scalars marshalled by PyObject_to_T /
@@ -192,18 +207,377 @@ def generate_header(py_path):
         "pyhgen.py", os.path.basename(py_path), fns, structs)
 
 
+class Program:
+    """The headers of the program that will open the module."""
+
+    def __init__(self, dirs):
+        self.dirs = dirs
+        self._kinds = {}
+
+    def compiles(self, code):
+        """The compiler's errors, "" if there are none."""
+        cc = shlex.split(os.environ.get("CC") or "cc")
+        dirs = [arg for d in self.dirs for arg in ("-I", d)]
+        done = subprocess.run([*cc, *dirs, "-w", "-fsyntax-only", "-x", "c", "-"],
+                              input=code, stderr=subprocess.PIPE,
+                              encoding="utf-8", errors="surrogateescape")
+        return done.stderr or "failed" if done.returncode else ""
+
+    def header(self, module):
+        for d in self.dirs:
+            path = os.path.join(d, f"{module}.py.h")
+            if os.path.isfile(path):
+                return path
+        return None
+
+    def kind(self, path, name):
+        """"function" or "type" for a typedef, None if there is none."""
+        if (path, name) not in self._kinds:
+            include = _includes([path])
+            errors = self.compiles(include)
+            if errors:
+                raise SystemExit(f"{errors}linkpytypes: {path} does not compile")
+            kind = None
+            # Only a typedef, no word of C, can be the name of something else in a block.
+            if not self.compiles(f"{include}typedef {name} linkpy_probe;\n"
+                                 f"void linkpy_probe_name(void) {{ int {name} = 0; }}\n"):
+                # As a parameter, only a function is the same as a pointer to it.
+                same = f"void linkpy_probe({name}); void linkpy_probe({name} *);\n"
+                kind = "type" if self.compiles(include + same) else "function"
+            self._kinds[path, name] = kind
+        return self._kinds[path, name]
+
+    def defines(self, includes, struct):
+        """Whether these headers define the struct."""
+        key = (*dict.fromkeys(includes), struct)
+        if key not in self._kinds:
+            self._kinds[key] = not self.compiles(
+                _includes(includes) + f"char linkpy_probe[sizeof(struct {struct})];\n")
+        return self._kinds[key]
+
+    def has_members(self, includes, struct, members):
+        """Whether the struct that they define has these members, [(c_type, name)]."""
+        ours = " ".join(f"{t} {name};" for t, name in members)
+        same = "".join(f"""
+            && __builtin_offsetof(struct {struct}, {name})
+                == __builtin_offsetof(struct linkpy_probe, {name})
+            && __builtin_types_compatible_p(__typeof__(((struct {struct} *) 0)->{name}),
+                                            __typeof__(((struct linkpy_probe *) 0)->{name}))"""
+                       for _, name in members)
+        return not self.compiles(
+            f"#include <stdbool.h>\n{_includes(includes)}struct linkpy_probe {{ {ours} }};\n"
+            f"_Static_assert(sizeof(struct {struct}) == sizeof(struct linkpy_probe){same}, \"\");\n")
+
+
+def _includes(paths):
+    return "".join(f'#include "{path}"\n' for path in dict.fromkeys(paths))
+
+
+class ModuleHeader:
+    """The C declarations for the names of one module, from their hints."""
+
+    def __init__(self, module, program):
+        self.module = module
+        self.program = program
+        above = os.path.dirname(module.path)
+        while os.path.isfile(os.path.join(above, "__init__.py")):
+            above = os.path.dirname(above)
+        self.sources = pyhints.Sources([above, *PYTHON_PATH])
+        self.structs = {}    # class -> [(c_type, field, class or None), ...]
+        self.functions = []  # (name, C result, [(c_type, "")], classes, includes)
+        self.variables = []  # (name, c_type, includes)
+        self.skipped = []    # (name, why)
+        self.data = []       # the same, for variables that need no type
+
+    def named(self, node):
+        """(header, name) for a hint from a module that the program has a header
+        for, else None."""
+        try:
+            node = pyhints.unquoted(node)
+        except SyntaxError:
+            return None
+        for what in self.module.origins(node):
+            module, _, name = what.rpartition(".")
+            path = self.program.header(module)
+            if path:
+                return path, name
+        return None
+
+    def typedef(self, node):
+        """(c_type, kind, header) for a hint from another module, else None."""
+        found = self.named(node)
+        if found is None:
+            for origin in self.module.origins(node)[:1]:
+                module, _, name = origin.rpartition(".")
+                if module in pyhints.OWN:
+                    break
+                raise UnsupportedType(f"no {module}.py.h for '{name}'")
+            return None
+        path, name = found
+        kind = self.program.kind(path, name)
+        if kind is None:
+            raise UnsupportedType(f"{path} has no typedef '{name}'")
+        return name, kind, path
+
+    def c_type(self, node, classes, includes):
+        """The C type of a parameter, a member or a result."""
+        node = pyhints.unquoted(node)
+        name = _name_of(node)
+        if name and self.module.class_(name):
+            self.add_struct(name, includes)
+            classes.add(name)
+            return f"struct {name}"
+        typedef = self.typedef(node)
+        if typedef is not None:
+            c_type, kind, path = typedef
+            includes.append(path)
+            return f"{c_type} *" if kind == "function" else c_type
+        if name in SCALAR_C_TYPES:
+            return SCALAR_C_TYPES[name]
+        raise UnsupportedType(f"'{ast.unparse(node)}' has no C type")
+
+    def members(self, name):
+        """The members of a class and its bases that have hints, {name: hint}."""
+        found = {}
+        for base in self.module.class_(name).bases:
+            origin = base.value if isinstance(base, ast.Subscript) else base
+            if _name_of(origin) and self.module.class_(_name_of(origin)):
+                found.update(self.members(_name_of(origin)))
+            elif _name_of(origin) != "object" and \
+                    self.module.origins(origin) != ["typing.Generic"]:
+                raise UnsupportedType(f"its base '{ast.unparse(base)}' is no class of "
+                                      f"this module")
+        for s in self.module.class_(name).body:
+            if isinstance(s, ast.AnnAssign) and isinstance(s.target, ast.Name):
+                hint = pyhints.unquoted(s.annotation)
+                if isinstance(hint, ast.Subscript):
+                    hint = hint.value
+                if self.module.origins(hint) != ["typing.ClassVar"]:
+                    found[s.target.id] = s.annotation
+        return found
+
+    def add_struct(self, name, includes):
+        if name in self.structs:
+            includes.extend(self.structs[name][1])
+            return
+        before = dict(self.structs)
+        fields, needs = [], []
+        self.structs[name] = (fields, needs)
+        try:
+            for member, hint in self.members(name).items():
+                used = set()
+                c_type = self.c_type(hint, used, needs)
+                fields.append((c_type, member, next(iter(used), None)))
+            if not fields:
+                raise UnsupportedType("no fields with hints")
+        except UnsupportedType as e:
+            self.structs = before  # nor the classes that have this one in them
+            raise UnsupportedType(f"class '{name}': {e}") from None
+        includes.extend(needs)
+
+    def defined_as(self, fn):
+        """The hints of ``fn`` as a named type that one of their modules defines and
+        the program has a typedef for: [(c_type, header), ...], and the first of the
+        modules whose source is not there."""
+        hints = [a.annotation for a in fn.args.posonlyargs + fn.args.args] + [fn.returns]
+        same = pyhints.Comparison(self.sources, self.program.header)
+        found, missing, seen = [], None, set()
+        for node in (n for hint in hints for n in pyhints.names_in(self.module, hint)):
+            for module in (o.rpartition(".")[0] for o in self.module.origins(node)):
+                path = self.program.header(module)
+                if not path or module in seen or module in pyhints.OWN:
+                    continue
+                seen.add(module)
+                source = self.sources(module)
+                if source is None:
+                    missing = missing or module
+                    continue
+                found += [(name, path) for name in same.callables(self.module, fn, source)
+                          if self.program.kind(path, name) == "function"]
+        return found, missing
+
+    def function(self, name, fn):
+        a = fn.args
+        if a.vararg or a.kwarg or a.kwonlyargs:
+            raise UnsupportedType("takes *args, **kwargs or parameters by name")
+        for arg in a.posonlyargs + a.args:
+            if arg.annotation is None:
+                raise UnsupportedType(f"parameter '{arg.arg}' has no hint")
+        if fn.returns is None:
+            raise UnsupportedType("no hint for its result")
+        try:
+            self.functions.append((name, *self.signature(fn)))
+        except UnsupportedType as why:
+            found, missing = self.defined_as(fn)
+            if len(found) > 1:
+                raise UnsupportedType("has the hints of both " + " and ".join(
+                    f"'{c_type}'" for c_type, _ in found[:2])) from None
+            if missing and not found:
+                raise UnsupportedType(f"{why}, and there is no source of '{missing}' "
+                                      f"on Python's path") from None
+            if not found:
+                raise
+            self.variables.append((name, found[0][0], [found[0][1]]))
+
+    def signature(self, fn):
+        """The C result and parameters of ``fn``, and the classes and headers in them."""
+        a = fn.args
+        classes, includes, params = set(), [], []
+        for arg in a.posonlyargs + a.args:
+            try:
+                params.append((self.c_type(arg.annotation, classes, includes), ""))
+            except UnsupportedType as e:
+                raise UnsupportedType(f"parameter '{arg.arg}': {e}") from None
+        if isinstance(fn, ast.AsyncFunctionDef):
+            raise UnsupportedType("the result of an 'async def' has no C type")
+        returns = pyhints.unquoted(fn.returns)
+        if _name_of(returns) == "None":
+            result = "void"
+        elif _name_of(returns) == "str" and "str" not in self.module.names:
+            raise UnsupportedType("the result: 'str' has no C type")
+        else:
+            try:
+                result = self.c_type(returns, classes, includes)
+            except UnsupportedType as e:
+                raise UnsupportedType(f"the result: {e}") from None
+        return result, params, classes, includes
+
+    def read(self):
+        for name, bindings in self.module.names.items():
+            kinds = {b.kind for b in bindings}
+            hint = bindings[0].node
+            try:
+                if not kinds & {"def", "variable"}:
+                    if kinds == {"value"}:
+                        self.data.append((name, "no hint"))
+                elif len({b.typed_as() for b in bindings}) > 1:
+                    raise UnsupportedType("is defined in several ways")
+                elif kinds == {"def"}:
+                    self.function(name, hint)
+                else:
+                    self.variable(name, hint)
+            except (UnsupportedType, SyntaxError) as e:
+                is_data = kinds == {"variable"} and not self.named(hint)
+                (self.data if is_data else self.skipped).append((name, e))
+
+    def variable(self, name, hint):
+        hint = pyhints.unquoted(hint)
+        typedef = self.typedef(hint)
+        if typedef is None:
+            raise UnsupportedType(f"'{ast.unparse(hint)}' has no C type")
+        self.variables.append((name, typedef[0], [typedef[2]]))
+
+    def render(self, functions, variables):
+        includes = []
+        for one in [*functions, *variables]:
+            includes += one[-1]
+        structs = [(name, [m[:2] for m in self.structs[name][0]])
+                   for name in self.classes(functions)
+                   if not self.program.defines(includes, name)]
+        return linktypes.render_header(
+            "linkpytypes", os.path.basename(self.module.path),
+            [f[:3] for f in functions], structs, dict.fromkeys(includes),
+            [v[:2] for v in variables])
+
+    def classes(self, functions):
+        """The classes in these, with those of their members, first."""
+        fields = {name: s[0] for name, s in self.structs.items()}
+        used = set().union(*(f[3] for f in functions))
+        return linktypes.order_structs(used, fields)
+
+    def other_struct(self, functions):
+        """The first class in these that the program has as a struct of other members,
+        in any of the headers that this one may include."""
+        includes = [i for one in [*self.functions, *self.variables] for i in one[-1]]
+        for name in self.classes(functions):
+            members = [m[:2] for m in self.structs[name][0]]
+            if self.program.defines(includes, name) and \
+                    not self.program.has_members(includes, name, members):
+                return name
+        return None
+
+    def refused(self, functions, variables):
+        """Whether C refuses these, or linkpytypes cannot read a name in them."""
+        names = [one[0] for one in [*functions, *variables]]
+        for name in self.classes(functions):
+            names += [name, *(field for _, field, _ in self.structs[name][0])]
+        return not "".join(names).isascii() or \
+            self.other_struct(functions) or \
+            self.program.compiles(self.render(functions, variables))
+
+    def why_refused(self, functions, variables):
+        """Why C refuses the last of these."""
+        other = self.other_struct([] if variables else functions[-1:])
+        if other:
+            return f"class '{other}' has other members than the program's struct"
+        *others, last = variables or functions
+        renamed = [*others, ("linkpy_probe", *last[1:])]
+        if last[0].isascii() and not self.refused(
+                functions if variables else renamed, renamed if variables else []):
+            return "C has another meaning for this name"
+        return "cannot be declared in C"
+
+    def text(self):
+        """The header, without what C refuses, such as names that it has words for."""
+        self.read()
+        functions, variables = self.functions, self.variables
+        if self.refused(functions, variables):
+            functions, variables = [], []
+            for one in self.functions:
+                if self.refused([*functions, one], []):
+                    self.skipped.append((one[0], self.why_refused([*functions, one], [])))
+                else:
+                    functions.append(one)
+            for one in self.variables:
+                if self.refused(functions, [*variables, one]):
+                    self.skipped.append((one[0], self.why_refused(functions, [*variables, one])))
+                else:
+                    variables.append(one)
+        if not functions and not variables:
+            self.skipped += self.data
+        return self.render(functions, variables)
+
+
+def module_header(path, dirs, out):
+    """The header of the module ``path`` at ``out``; 1 if it cannot be read."""
+    file = os.path.basename(path)
+    try:
+        module = pyhints.Module(path, file[:-len(".py")])
+    except SyntaxError as e:
+        line = f":{e.lineno}" if e.lineno else ""
+        print(f"linkpytypes: {path}{line}: {e.msg}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError) as e:
+        print(f"linkpytypes: cannot read {path}: {e}", file=sys.stderr)
+        return 1
+    header = ModuleHeader(module, Program(dirs))
+    text = header.text()
+    for name, why in header.skipped:
+        print(f"linkpytypes: {file}: {name}: {why}", file=sys.stderr)
+    with open(out, "w", encoding="utf-8", errors="surrogateescape") as f:
+        f.write(text)
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--src", required=True,
-                    help="directory of Python sources (<mod>.py)")
+    what = ap.add_mutually_exclusive_group(required=True)
+    what.add_argument("--src",
+                      help="directory of Python sources (<mod>.py)")
+    what.add_argument("--module", help="one module, for linkpytypes")
+    ap.add_argument("-I", dest="dirs", action="append", default=[],
+                    help="with --module: a directory of the program's headers")
     ap.add_argument("--hand", default=None,
                     help="optional directory of hand-written headers; when a "
                          "<mod>.py.h exists there it is copied verbatim instead "
                          "of being generated (hand-written wins)")
     ap.add_argument("--out", required=True,
-                    help="output directory for the resulting headers")
+                    help="output directory for the resulting headers; with "
+                         "--module, the header")
     args = ap.parse_args(argv)
+    if args.module:
+        return module_header(args.module, args.dirs, args.out)
 
     os.makedirs(args.out, exist_ok=True)
 

@@ -286,22 +286,31 @@ function(linkpy_prelink name)
 endfunction()
 
 # ---------------------------------------------------------------------------
-# linkpy_types(<target> HEADER <module>.py.h OUTPUT <module>.py-types.so
+# linkpy_types(<target> HEADER <module>.py.h | MODULE <module>.py
+#              OUTPUT <module>.py-types.so
 #              [INCLUDE_DIRS <dir>...] [DEPENDS <file>...])
 #
-# The type library of a Python module, for dlsym. OUTPUT belongs beside the
-# module's file. DEPENDS are headers that HEADER includes.
+# The type library of a Python module, for dlsym, from its header or its type
+# hints. OUTPUT belongs beside the module's file. DEPENDS are headers that HEADER
+# includes, or that MODULE has hints of, and the modules that define those hints.
 # ---------------------------------------------------------------------------
 function(linkpy_types name)
-    cmake_parse_arguments(A "" "HEADER;OUTPUT" "INCLUDE_DIRS;DEPENDS" ${ARGN})
+    cmake_parse_arguments(A "" "HEADER;MODULE;OUTPUT" "INCLUDE_DIRS;DEPENDS" ${ARGN})
+    if((A_HEADER AND A_MODULE) OR NOT (A_HEADER OR A_MODULE))
+        message(FATAL_ERROR "linkpy_types ${name}: HEADER or MODULE is required, and not both")
+    endif()
+    set(from "${A_HEADER}${A_MODULE}")
+    if(A_MODULE AND EXISTS "${A_MODULE}.h")  # which linkpytypes prefers
+        list(APPEND A_DEPENDS "${A_MODULE}.h")
+    endif()
     set(flags "")
     foreach(d ${A_INCLUDE_DIRS} "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/include")
         list(APPEND flags -I "${d}")
     endforeach()
     add_custom_command(
         OUTPUT "${A_OUTPUT}"
-        COMMAND ${CMAKE_COMMAND} -E env "CC=${CMAKE_C_COMPILER}" $<TARGET_FILE:linkpytypes> ${flags} "${A_HEADER}" -o "${A_OUTPUT}"
-        DEPENDS linkpytypes "${A_HEADER}" ${A_DEPENDS}
+        COMMAND ${CMAKE_COMMAND} -E env "CC=${CMAKE_C_COMPILER}" $<TARGET_FILE:linkpytypes> ${flags} "${from}" -o "${A_OUTPUT}"
+        DEPENDS linkpytypes "${from}" ${A_DEPENDS}
         COMMENT "linkpy_types ${name}: building ${A_OUTPUT}"
         VERBATIM)
     add_custom_target(${name} ALL DEPENDS "${A_OUTPUT}")

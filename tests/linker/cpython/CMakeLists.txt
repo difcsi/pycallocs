@@ -193,6 +193,10 @@ endif()
 add_test(NAME python_types_tool
     COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_types_tool.sh"
             "${LINKPY_DIST_DIR}/linkpytypes" "${CMAKE_C_COMPILER}" "${LINKPY_ROOT}/include" "${LINKPY_CLANG}")
+# types_hints: what it makes of the type hints in the module itself.
+add_test(NAME python_types_hints
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_types_hints.sh"
+            "${LINKPY_DIST_DIR}/linkpytypes" "${CMAKE_C_COMPILER}" "${LINKPY_ROOT}/include" "${PYTHON}")
 
 # prelink_missing_function: linkpygen checks the Python functions as the
 # auditor does, unless --no-check.
@@ -532,6 +536,20 @@ if(LINKPY_FFI_LIB)
                 "^linkpy: ERROR: linkpy_release: not something LinkPy returned$")
     set_tests_properties(python_typed_dlsym_messages PROPERTIES
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/typed_dlsym" ENVIRONMENT "${_typed_env}")
+
+    # typed_hints: as typed_dlsym, with the types from the hints in the module.
+    add_linkpy_test(typed_hints LANG python PRELINK)
+    set(_from "${CMAKE_CURRENT_SOURCE_DIR}/typed_hints")
+    set(_modules "${CMAKE_CURRENT_BINARY_DIR}/typed hints modules")
+    foreach(_file app.py lib/types.py)
+        configure_file("${_from}/modules/${_file}" "${_modules}/${_file}" COPYONLY)
+    endforeach()
+    linkpy_types(typed_hints_app MODULE "${_modules}/app.py" OUTPUT "${_modules}/app.py-types.so"
+        INCLUDE_DIRS "${_from}/include"
+        DEPENDS "${_from}/include/helper.py.h" "${_from}/include/lib.types.py.h" "${_modules}/lib/types.py")
+    foreach(_test python_typed_hints python_typed_hints_prelinked)
+        set_property(TEST ${_test} APPEND PROPERTY ENVIRONMENT "PYTHONPATH=${_modules}")
+    endforeach()
 
     # method_structs: Python objects as structs of their methods.
     add_linkpy_test(method_structs LANG python PRELINK)
