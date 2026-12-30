@@ -65,13 +65,15 @@ static int check_hashable(PyObject *key)
 static int find_before(LentProxyObject *self, size_t end, PyObject *key, size_t *found)
 {
     *found = NOT_FOUND;
+    PyObject *real = NULL;  // keys are compared as Latin-1
+    if (Py_IS_TYPE(key, &TextProxy_Type) && ((DataProxyObject *) key)->utf8 && !(key = real = TextProxy_Real(key))) return -1;
     const bool text = PyUnicode_CheckExact(key) || Py_IS_TYPE(key, &TextProxy_Type);
     if (!text && check_hashable(key) < 0) return -1;
     const bool in_place = text && has_text_keys(self);
-    for (size_t i = end; i-- > 0; )
+    int same = 0;
+    for (size_t i = end; !same && i-- > 0; )
     {
         if (self->deleted && self->deleted[i]) continue;
-        int same;
         if (in_place) same = is_text_key(self, i, key);
         else
         {
@@ -79,14 +81,10 @@ static int find_before(LentProxyObject *self, size_t end, PyObject *key, size_t 
             same = other ? PyObject_RichCompareBool(other, key, Py_EQ) : -1;
             Py_XDECREF(other);
         }
-        if (same < 0) return -1;
-        if (same)
-        {
-            *found = i;
-            return 1;
-        }
+        if (same > 0) *found = i;
     }
-    return 0;
+    Py_XDECREF(real);
+    return same;
 }
 
 static int find(LentProxyObject *self, PyObject *key, size_t *found)

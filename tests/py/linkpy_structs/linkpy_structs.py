@@ -5,7 +5,8 @@ obj, integer, long_, chars = ctypes.py_object, ctypes.c_int, ctypes.c_long, ctyp
 capsule = ctypes.pythonapi.PyCapsule_GetPointer
 capsule.restype, capsule.argtypes = ctypes.c_void_p, [obj, chars]
 class Proxies(ctypes.Structure):
-    _fields_ = [("version", integer), ("begin", ctypes.PYFUNCTYPE(obj)), ("end", ctypes.PYFUNCTYPE(integer, obj))]
+    _fields_ = [("version", integer), ("begin", ctypes.PYFUNCTYPE(obj)), ("end", ctypes.PYFUNCTYPE(integer, obj)), ("lend", ctypes.c_void_p),
+                ("lend_data", ctypes.PYFUNCTYPE(obj, chars, ctypes.c_size_t, integer, integer, obj))]
 m = ctypes.PyDLL(os.path.join(os.environ["PYCALLOCS_TEST_LIBS"], "linkpy_structs", "linkpy_structs.so"))
 address = capsule(allocs._linkpy, b"allocs._linkpy")
 m.setup(ctypes.c_void_p(address))
@@ -63,6 +64,14 @@ class Index:
 refused(lambda: m.lend_long_dict(call))
 m.restart()
 check(len(m.lend_dict(call)) == 0, not m.lend_dict(call), m.lend_dict(call) == {})
+
+def utf8(text, data=[]):
+    data.append(text.encode())
+    return api.lend_data(data[-1], len(data[-1]), 6, 0, call)
+d = build()
+m.add_number(b"\xc3\xb1", 1)
+d = m.lend_dict(call)
+check(d[utf8("caf\xe9")] == "\xe9", d[utf8("PATH")] == "/hello", utf8("\xf1") not in d, d[utf8("\xc3\xb1")] == 1, utf8("\u0151") not in d)
 
 print("== dict, as a dict")
 def changed(d, f): f(d); return d
