@@ -106,8 +106,8 @@ struct CallInterface
 // outlive what it was made from.
 struct OwnOrigin
 {
-    std::string module;
-    std::string function;
+    PyText module;
+    PyText function;
     OwnOrigin(Origin from) : module(from.module), function(from.function) {}
     Origin get() const { return {module.c_str(), function.c_str()}; }
 };
@@ -148,9 +148,9 @@ struct Closure
 
 // The closures C holds, by address. The GIL guards it; never destroyed, as C
 // may release one while the process exits.
-inline std::unordered_map<void *, Closure *> &closures()
+inline PyMap<void *, Closure *> &closures()
 {
-    static auto *all = new std::unordered_map<void *, Closure *>;
+    static auto *all = new PyMap<void *, Closure *>;
     return *all;
 }
 
@@ -249,7 +249,7 @@ inline void destroy(Closure *c)
         alaska_remove_handle_callee(c->code);
     if (c->closure != nullptr)
         ffi_closure_free(c->closure);
-    delete c;
+    py_delete(c);
 }
 
 template <typename F>
@@ -268,7 +268,9 @@ struct ClosureMaker<R (*)(Args...)>
             PyErr_SetString(PyExc_RuntimeError, "libffi cannot describe this function type");
             return nullptr;
         }
-        Closure *c = new Closure{.object = iterable ? Py_NewRef(value) : nullptr, .from = std::make_shared<const OwnOrigin>(from)};
+        Closure *c = py_new<Closure>();
+        c->object = iterable ? Py_NewRef(value) : nullptr;
+        c->from = std::allocate_shared<const OwnOrigin>(PyAllocator<OwnOrigin>(), from);
         c->iterates = iterable && sizeof...(Args) == 0 && is_iterable(value);
         c->target = c->iterates ? PyObject_GetIter(value) : Py_NewRef(value);
         if (c->target == nullptr)

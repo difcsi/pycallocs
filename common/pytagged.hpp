@@ -7,6 +7,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <memory>
+#include <new>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -59,6 +61,7 @@ struct Origin
 {
     const char *module;
     const char *function;
+    bool result = false;    // what the function returned
 };
 
 // Python's allocator for what changes with each call, as C's may be slow (liballocs). For
@@ -80,6 +83,23 @@ struct PyAllocator
     template <typename U>
     bool operator==(const PyAllocator<U> &) const { return true; }
 };
+
+template <typename T, typename... Args>
+T *py_new(Args &&...args)
+{
+    return std::construct_at(PyAllocator<T>().allocate(1), std::forward<Args>(args)...);
+}
+
+template <typename T>
+void py_delete(T *object)
+{
+    std::destroy_at(object);
+    PyAllocator<T>().deallocate(object, 1);
+}
+
+using PyText = std::basic_string<char, std::char_traits<char>, PyAllocator<char>>;
+template <typename K, typename V, typename Hash = std::hash<K>>
+using PyMap = std::unordered_map<K, V, Hash, std::equal_to<K>, PyAllocator<std::pair<const K, V>>>;
 
 // The address of what C passed: a program alaska compiled may pass a handle.
 extern "C" void *alaska_translate(void *ptr) __attribute__((weak));

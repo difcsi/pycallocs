@@ -245,6 +245,11 @@ static int objects(void)
 
     linkpy_object none = nothing();
     CHECK(none != NULL && linkpy_cast(none, make) == NULL && error_is("TypeError: 'NoneType' object is not callable"));
+    none = nothing();
+    CHECK(nothing() == none);
+    linkpy_release(none);
+    CHECK(dlsym(none, "__class__") != NULL && dlsym(none, "nope") == NULL
+          && error_is("AttributeError: 'NoneType' object has no attribute 'nope'"));
     linkpy_release(none);
     CHECK(boom() == NULL && linkpy_cast(NULL, make) == NULL && error_is("ValueError: boom"));
 

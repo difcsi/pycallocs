@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include "pyclosure.hpp"
 #include "pyobject.hpp"
@@ -74,9 +75,6 @@ struct Symbol
     }
 };
 
-using PyText = std::basic_string<char, std::char_traits<char>, PyAllocator<char>>;
-template <typename K, typename V, typename Hash = std::hash<K>>
-using PyMap = std::unordered_map<K, V, Hash, std::equal_to<K>, PyAllocator<std::pair<const K, V>>>;
 struct TextHash
 {
     std::size_t operator()(const PyText &text) const { return std::hash<std::string_view>()(text); }
@@ -99,17 +97,18 @@ struct Handle
     PyObject *object;
     Symbol *symbol;
     PyText module, function;     // where it came from
+    bool result;                 // of the function
     std::vector<Owner *, PyAllocator<Owner *>> owners{};
     PyMap<PyText, void *, TextHash> found{};   // the last symbol of each name
 
     Handle(PyObject *object, Symbol *symbol, Origin from)
-        : object(object), symbol(symbol), module(from.module), function(from.function) {}
-    Origin from() const { return {module.c_str(), function.c_str()}; }
+        : object(object), symbol(symbol), module(from.module), function(from.function), result(from.result) {}
+    std::string function_name() const { return std::string(function.c_str()) + (result ? "()" : ""); }
 
     // The end of a long one: C may go from object to object without end.
     std::string name() const
     {
-        const std::string all = (module.empty() ? "" : std::string(module) + ".") + function.c_str();
+        const std::string all = (module.empty() ? "" : std::string(module) + ".") + function_name();
         return all.size() <= 200 ? all : "..." + all.substr(all.size() - 197);
     }
 };
@@ -122,6 +121,7 @@ struct Registry
     PyMap<PyObject *, void *> symbols;    // of callables
     PyMap<void *, Owner *> modules;
     PyMap<void *, Owner *> results;
+    bool has_none = false;      // for good: C gets it often
     static inline std::atomic<bool> used = false;
 
     static Registry &get()
@@ -195,7 +195,17 @@ struct Registry
         return true;
     }
 
-    static Owner *new_owner() { return new (PyAllocator<Owner>().allocate(1)) Owner; }
+    static Owner *new_owner() { return py_new<Owner>(); }
+
+    void *none()
+    {
+        if (!std::exchange(has_none, true))
+        {
+            Owner *owner = new_owner();
+            add(Py_None, {"", "None"}, {&owner, 1}, false);
+        }
+        return Py_None;
+    }
 
     // Drop `owner` and what only it kept.
     void drop(Owner *owner)
@@ -214,8 +224,7 @@ struct Registry
             objects.push_back(it->second.object);
             handles.erase(it);
         }
-        std::destroy_at(owner);
-        PyAllocator<Owner>().deallocate(owner, 1);
+        py_delete(owner);
         // Last, as this may run Python code that comes back here.
         for (PyObject *object : objects)
             Py_DECREF(object);
@@ -319,7 +328,7 @@ inline void *cast_symbol(void *address, const char *type)
         return dl_failed("linkpy_cast: not a symbol or object of LinkPy's");
     if (!PyCallable_Check(handle->object))
         return dl_failed(std::string("TypeError: '") + Py_TYPE(handle->object)->tp_name + "' object is not callable");
-    void *function = cast->make(handle->object, handle->from());
+    void *function = cast->make(handle->object, {handle->module.c_str(), handle->function_name().c_str()});
     return function != nullptr ? function : dl_failed(take_exception(false));
 }
 
@@ -337,6 +346,8 @@ inline const HandleTable handle_table{
     .end = [](void *call) { Registry::get().drop(static_cast<Owner *>(call)); },
     .release = [](void *address) {
         Registry &registry = Registry::get();
+        if (address == Py_None && registry.has_none)
+            return true;
         const auto of = registry.results.find(address);
         if (of == registry.results.end() || !Py_IsInitialized())
             return of != registry.results.end();
@@ -354,9 +365,9 @@ R give_object(PyObject *value, Origin from)
     if (value == nullptr)
         return dl_failed(take_exception(true));
     Registry &registry = Registry::get();
-    char name[256];
-    std::snprintf(name, sizeof name, "%s()", from.function);
-    return static_cast<R>(registry.use(registry.results, value, {from.module, name}));
+    if (value == Py_None)
+        return static_cast<R>(registry.none());
+    return static_cast<R>(registry.use(registry.results, value, {from.module, from.function, true}));
 }
 
 } // namespace linkpy::py

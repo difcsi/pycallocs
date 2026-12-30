@@ -620,7 +620,7 @@ struct Callable
 
     static void destroy(PyObject *capsule)
     {
-        delete static_cast<T *>(PyCapsule_GetPointer(capsule, nullptr));
+        py_delete(static_cast<T *>(PyCapsule_GetPointer(capsule, nullptr)));
         Py_XDECREF(static_cast<PyObject *>(PyCapsule_GetContext(capsule)));
     }
 
@@ -636,11 +636,11 @@ PyObject *callable(const T &bound)
     if (bound.[:members_of<T>()[0]:] == nullptr)
         Py_RETURN_NONE;
     PyRef held(hold_self(bound));
-    T *copy = new T(bound);
+    T *copy = py_new<T>(bound);
     PyRef capsule(PyCapsule_New(copy, nullptr, Callable<T>::destroy));
     if (capsule.get() == nullptr)
     {
-        delete copy;
+        py_delete(copy);
         return nullptr;
     }
     PyCapsule_SetContext(capsule.get(), Py_XNewRef(held.get()));
