@@ -401,8 +401,12 @@ static ProxyObject *get_or_create_base(void *addr, bool typed_only)
     }
     if (!obj)
     {
-        info.type = __liballocs_get_or_create_flexible_array_type(
-            untyped ? byte_type : alloc_type);
+        // liballocs looks an array type up by its name each time
+        static struct uniqtype *bytes_type;
+        info.type = untyped ? bytes_type : NULL;
+        if (!info.type)
+            info.type = __liballocs_get_or_create_flexible_array_type(untyped ? byte_type : alloc_type);
+        if (untyped) bytes_type = info.type;
         ForeignTypeObject *arr = info.type ? ForeignType_GetOrCreate(info.type) : NULL;
         if (arr) obj = arr->ft_getfrom_base(base_handle, arr, &info);
         Py_XDECREF(arr);
