@@ -15,12 +15,13 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 second=     # another header, n.py.h
+module=m
 run() { # header, extra linkpygen arguments
     header=$1
     shift
     rm -rf "$tmp/inc" "$tmp/gen" "$tmp/out"
     mkdir "$tmp/inc" "$tmp/gen" "$tmp/out"
-    printf '%s\n' "$header" > "$tmp/inc/m.py.h"
+    printf '%s\n' "$header" > "$tmp/inc/$module.py.h"
     [ -z "$second" ] || printf '%s\n' "$second" > "$tmp/inc/n.py.h"
     "$stubgen" "$tmp/inc/" "$tmp/gen/"
     "$cc" -g -O0 -fPIC -shared -I "$tmp/inc" -I "$include" -o "$tmp/init.so" "$tmp"/gen/*.py.c
@@ -328,8 +329,8 @@ source=$(tr -s ' \n' '  ' < "$tmp/stub.cpp" | sed 's/\* /*/g')
 has '#include <pydlfcn.hpp>'
 has 'struct text { const linkpy::py::latin1 *data; long unsigned int len; };'
 has 'struct reply { enum : unsigned int { e0 = 0, e1 = 1 } kind; union { int status; } u; };'
-has '{"handler", linkpy::py::cast_to<struct reply (*)(struct request)>},'
-has '{"put", linkpy::py::cast_to<void (*)(int, const char *)>},'
+has 'linkpy::py::cast_to<struct reply (*)(struct request)>},'
+has 'linkpy::py::cast_to<void (*)(int, const char *)>},'
 case $source in *linkpy_module_open*|*not_a_cast*|*nor_this*) echo "more than the types in the source"; exit 1 ;; esac
 
 # By reference: pointers to structs in casts and in functions that are returned.
@@ -339,7 +340,7 @@ struct environ { const struct item *items; linkpy_dict_len len; };
 '
 accepted ref_dict "${casts}${environ}typedef int h(const struct environ *e, struct cb *c);" --keep-source "$tmp/stub.cpp"
 source=$(tr -s ' \n' '  ' < "$tmp/stub.cpp" | sed 's/\* /*/g')
-has '{"h", linkpy::py::cast_to<int (*)(const struct environ *, struct cb *)>},'
+has 'linkpy::py::cast_to<int (*)(const struct environ *, struct cb *)>},'
 has 'struct item { struct linkpy_str key; struct { enum : unsigned int { e0 = 0, e1 = 1, e2 = 2 } kind; union { struct linkpy_str s; struct cb *c; } u; } value; };'
 has 'struct cb { int (*fn)(void *, int); void *self; };'
 accepted ref_members "${casts}struct in { double d; }; struct node { int n; char name[8]; const char *s; struct in in; const struct in *far; struct node *next;
@@ -349,7 +350,7 @@ source=$(tr -s ' \n' '  ' < "$tmp/stub.cpp" | sed 's/\* /*/g')
 has 'struct node { int n; char name[8]; const char *s; struct in in; const struct in *far; struct node *next; const unsigned char *body; linkpy::py::data_len len; struct in *ins; linkpy::py::data_len count; };'
 accepted ref_pairs "${casts}struct in { double d; }; typedef int h(const unsigned char *body, linkpy_len len, struct in *ins, linkpy_len count);" --keep-source "$tmp/stub.cpp"
 source=$(tr -s ' \n' '  ' < "$tmp/stub.cpp" | sed 's/\* /*/g')
-has '{"h", linkpy::py::cast_to<int (*)(const unsigned char *, linkpy::py::data_len, struct in *, linkpy::py::data_len)>},'
+has 'linkpy::py::cast_to<int (*)(const unsigned char *, linkpy::py::data_len, struct in *, linkpy::py::data_len)>},'
 has 'struct in { double d; };'
 refused ref_undefined "${casts}struct in; typedef int h(int n, const struct in *i);" "parameter 2: 'struct in' cannot be passed to Python"
 refused ref_void_member "${casts}struct in { int n; void *p; }; typedef int h(const struct in *i);" "parameter 1: 'void \*' cannot be passed to Python (member 'p')"
@@ -443,4 +444,22 @@ refused optional_unknown "struct part; struct message { int n; const struct part
 refused optional_system "#include <time.h>
 struct message { int n; const struct timespec *p; }; struct cb { void (*fn)(void *s, struct message m); void *self; }; extern int f(int a, struct cb c);" \
     "parameter 'c': argument 1 of its function, 'struct message': 'struct timespec' is defined by a system header (member 'p')"
+
+module=shop.web of='shop\.web\.f'
+refused 'a function of a module in a package' 'union u { int i; }; extern union u f(void);' '.*union'
+module=m of='m\.f'
+
+# Names that are declared for dlsym, not to be linked.
+dl='#include "linkpy_dlfcn.h"
+typedef linkpy_object made(void); struct methods { int (*size)(void); };'
+accepted 'a name by its typedef' "$dl extern made f;"
+refused 'a struct of methods' "$dl extern struct methods f;" 'structs of methods are not supported yet'
+
+compiled 'a function that returns a function' '#include "linkpy_dlfcn.h"
+typedef int g(int a, int b); typedef g *h(void); typedef h *f(const char *s);'
+of=f
+refused 'a returned function of a refused type' '#include "linkpy_dlfcn.h"
+typedef int g(int a, ...); typedef g *f(void);' 'returns a function that is variadic'
+of='m\.f'
+refused 'a function to link that returns a function' 'typedef int g(int a); extern g * f(void);' "return type 'g \*': a function can only be returned in a tagged struct"
 echo "refused_types: ok"

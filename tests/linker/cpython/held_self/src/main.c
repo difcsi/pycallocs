@@ -34,7 +34,7 @@ static int many(void)
 {
     enum { COUNT = 2000 };
     static struct state *states[COUNT];
-    void *app = dlopen("app.py", RTLD_NOW);
+    void *app = dlopen("app.py", RTLD_LAZY);
     keep_more *keep = linkpy_cast(dlsym(app, "keep_more"), keep_more);
     ask_all *all = linkpy_cast(dlsym(app, "ask_all"), ask_all);
     CHECK(keep != NULL && all != NULL);

@@ -185,6 +185,15 @@ add_test(NAME linkpygen_refused_types
             $<TARGET_FILE:pystubgen> $<TARGET_FILE:linkpygen> "${LINKPY_TEMPLATE}" "${CMAKE_C_COMPILER}"
             "${LINKPY_ROOT}/lua/template_host_lua.cpp" "${LINKPY_ROOT}/include" "${_refused_types_cmd}")
 
+find_program(LINKPY_CLANG NAMES clang clang-21 clang-18 clang-16 clang-15 HINTS "${LINKPY_ALASKA_DIR}/opt/llvm/bin")
+if(NOT LINKPY_CLANG)
+    set(LINKPY_CLANG "")
+endif()
+# types_tool: what linkpytypes reads from the header of a Python module.
+add_test(NAME python_types_tool
+    COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_types_tool.sh"
+            "${LINKPY_DIST_DIR}/linkpytypes" "${CMAKE_C_COMPILER}" "${LINKPY_ROOT}/include" "${LINKPY_CLANG}")
+
 # prelink_missing_function: linkpygen checks the Python functions as the
 # auditor does, unless --no-check.
 add_test(NAME python_prelink_missing_function
@@ -490,6 +499,39 @@ if(LINKPY_FFI_LIB)
                 "${CMAKE_CURRENT_SOURCE_DIR}/dlfcn/lib/header.cpp")
     # dlfcn_types: a stub library with types and no functions.
     add_linkpy_test(dlfcn_types LANG python PRELINK)
+
+    # typed_dlsym: functions of the types in the modules' own headers. The modules are
+    # copied, as their type libraries go beside them.
+    add_linkpy_test(typed_dlsym LANG python PRELINK)
+    set(_from "${CMAKE_CURRENT_SOURCE_DIR}/typed_dlsym/modules")
+    set(_modules "${CMAKE_CURRENT_BINARY_DIR}/typed dlsym modules")
+    file(GLOB_RECURSE _files RELATIVE "${_from}" CONFIGURE_DEPENDS "${_from}/*.py")
+    foreach(_file ${_files})
+        configure_file("${_from}/${_file}" "${_modules}/${_file}" COPYONLY)
+    endforeach()
+    file(WRITE "${_modules}/broken.py-types.so" "not a library\n")
+    foreach(_module app both replaced stale shop/__init__ shop/web)
+        string(MAKE_C_IDENTIFIER "typed_dlsym_${_module}" _target)
+        linkpy_types(${_target} HEADER "${_from}/${_module}.py.h" OUTPUT "${_modules}/${_module}.py-types.so"
+            INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/typed_dlsym/include"
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/typed_dlsym/include/helper.py.h")
+    endforeach()
+    foreach(_module old foreign)
+        add_library(typed_dlsym_${_module} MODULE typed_dlsym/modules/${_module}.c)
+        target_include_directories(typed_dlsym_${_module} PRIVATE "${PYCALLOCS_COMMON_DIR}")
+        set_target_properties(typed_dlsym_${_module} PROPERTIES
+            PREFIX "" OUTPUT_NAME "${_module}.py-types" SUFFIX ".so" LIBRARY_OUTPUT_DIRECTORY "${_modules}")
+    endforeach()
+    foreach(_test python_typed_dlsym python_typed_dlsym_prelinked)
+        target_link_libraries(${_test}_main PRIVATE pthread)
+        set_property(TEST ${_test} APPEND PROPERTY ENVIRONMENT "PYTHONPATH=${_modules}")
+    endforeach()
+    get_test_property(python_typed_dlsym ENVIRONMENT _typed_env)
+    add_test(NAME python_typed_dlsym_messages
+        COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/check_tagged_messages.sh" $<TARGET_FILE:python_typed_dlsym_main>
+                "^linkpy: ERROR: linkpy_release: not something LinkPy returned$")
+    set_tests_properties(python_typed_dlsym_messages PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/typed_dlsym" ENVIRONMENT "${_typed_env}")
 
     # held_self: Python holds the memory that linkpy_self points to; messages: memory that
     # cannot be held, and without the extension.

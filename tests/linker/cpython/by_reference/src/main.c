@@ -80,6 +80,14 @@ static int structs(void)
     return 0;
 }
 
+static int typed(void)
+{
+    read_point *f = dlsym(app, "typed_point");
+    struct point *p = make_point(1);
+    CHECK(f != NULL && f(p).u.number == 2 && f(p).u.number == 3 && p->x == 3);
+    return 0;
+}
+
 static int members(void)
 {
     static const unsigned char body[] = {0, 1, 2};
@@ -522,13 +530,13 @@ static int wides(void)
 
 int main(void)
 {
-    app = dlopen("app.py", RTLD_NOW);
+    app = dlopen("app.py", RTLD_LAZY);
     CHECK(app != NULL);
     if (getenv("BY_REFERENCE_FAILS") != NULL) {
         CHECK(linkpy_cast(dlsym(app, "read_point"), read_point)(make_point(1)).kind == FAILED);
         return 0;
     }
-    if (structs() || members() || arguments() || calls() || gives() || given_back() || texts() || values() || others() || same_address() || nested_text() || threads()
+    if (structs() || typed() || members() || arguments() || calls() || gives() || given_back() || texts() || values() || others() || same_address() || nested_text() || threads()
         || not_taken() || wides())
         return 1;
     printf("by_reference: ok\n");

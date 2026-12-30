@@ -42,6 +42,7 @@
 #include "linkgen.hpp"
 #include "linkstub_cache.hpp"
 #include "pycheck.hpp"
+#include "toolfile.hpp"
 #ifdef LINKPYGEN_LUA
 #include "luacheck.hpp"
 extern "C" {
@@ -73,58 +74,11 @@ static void remove_output(const std::string &out)
         fs::remove(out, ec);
 }
 
-// Whether `a` and `b` name one file, or would once created.
-static bool same_file(const std::string &a, const std::string &b)
-{
-    std::error_code ec;
-    if (a.empty() || b.empty())
-        return false;
-    if (fs::equivalent(a, b, ec))
-        return true;
-    const fs::path pa = fs::weakly_canonical(a, ec);
-    return !ec && pa == fs::weakly_canonical(b, ec) && !ec;
-}
-
 // Whether `path` is a file that can be read.
 static bool readable(const std::string &path)
 {
     std::error_code ec;
     return fs::is_regular_file(path, ec) && access(path.c_str(), R_OK) == 0;
-}
-
-// A fresh directory under $TMPDIR (or /tmp), "" when none could be made.
-static std::string make_workdir()
-{
-    const char *tmpdir = linkpy_getenv("TMPDIR");
-    std::string tmpl = std::string(tmpdir != nullptr && *tmpdir != '\0' ? tmpdir : "/tmp") + "/linkpygen.XXXXXX";
-    std::vector<char> buf(tmpl.begin(), tmpl.end());
-    buf.push_back('\0');
-    return mkdtemp(buf.data()) != nullptr ? buf.data() : "";
-}
-
-// `built` copied beside `out` under a temporary name and renamed over it, so
-// `out` is either the whole library or absent. "" on success, else the error.
-static std::string install(const std::string &built, const std::string &out)
-{
-    std::string tmp = out + ".XXXXXX";
-    std::vector<char> buf(tmp.begin(), tmp.end());
-    buf.push_back('\0');
-    const int fd = mkstemp(buf.data());
-    if (fd < 0)
-        return tmp + ": " + strerror(errno);
-    close(fd);
-    tmp = buf.data();
-    std::error_code ec;
-    std::string err;
-    if (!fs::copy_file(built, tmp, fs::copy_options::overwrite_existing, ec))
-        err = tmp + ": " + ec.message();
-    else if (fs::permissions(tmp, fs::status(built, ec).permissions(), ec); ec)
-        err = tmp + ": " + ec.message();
-    else if (rename(tmp.c_str(), out.c_str()) != 0)
-        err = out + ": " + strerror(errno);
-    if (!err.empty())
-        fs::remove(tmp, ec);
-    return err;
 }
 
 // Generate the linkstub for `linkmap` in `work`, compile it there and install
@@ -331,7 +285,7 @@ int main(int argc, char **argv)
     opts.init_dir_path = init_dir_path;
     opts.init_dir = init_dir == "runtime" ? gen::InitDir::Runtime : gen::InitDir::Fixed;
 
-    const std::string work = make_workdir();
+    const std::string work = make_workdir("linkpygen");
     if (work.empty())
     {
         std::cerr << "linkpygen: cannot create a work directory: " << strerror(errno) << "\n";

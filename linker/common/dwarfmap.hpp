@@ -13,7 +13,16 @@ struct CastType
     std::string name;
     std::string type;     // a pointer to it in C++, "struct reply (*)(struct request)"
     std::string refusal;  // why linkpy_cast cannot make one, "" if it can
+    std::string description; // equal for two types exactly if they are the same to C and to LinkPy
 };
+
+// A name that a header declares for dlsym: a function, by a typedef or in a type library
+// by its prototype too, or a struct.
+struct DeclaredName
+{
+    std::string module, name, type, refusal, description;
+};
+std::vector<DeclaredName> load_dwarf_names(const std::string &path);
 
 // The typedefs in `path`; nullopt if no stub header includes linkpy_dlfcn.h.
 std::optional<std::vector<CastType>> load_dwarf_casts(const std::string &path);

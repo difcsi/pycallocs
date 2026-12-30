@@ -135,7 +135,7 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${LINKPY_DIST_DIR}")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${LINKPY_DIST_DIR}")
 
 # --- pystubgen executable ---------------------------------------------------
-add_executable(pystubgen cpython/pystubgen.cpp common/linkmap.cpp)
+add_executable(pystubgen cpython/pystubgen.cpp common/stubgen.cpp common/linkmap.cpp)
 target_include_directories(pystubgen PRIVATE common ${PY_INCLUDES})
 target_link_libraries(pystubgen PRIVATE ${PYTHON_LIB} ${PY_SYSLIBS})
 
@@ -182,7 +182,7 @@ option(LINKPY_INJECT_STUBS
     "DRAFT: emit a descriptor + consteval injector for the linkstub instead of printed trampolines (P3294)" OFF)
 
 # --- linkgen: the linkstub generator the auditors share ----------------------
-add_library(linkgen STATIC common/linkgen.cpp common/checkfail.cpp common/hostgen.cpp common/linkmap.cpp common/dwarfmap.cpp common/linkcheck.cpp common/linkstub_cache.cpp)
+add_library(linkgen STATIC common/linkgen.cpp common/checkfail.cpp common/hostgen.cpp common/linkmap.cpp common/dwarfmap.cpp common/linkcheck.cpp common/linkstub_cache.cpp common/toolfile.cpp)
 target_include_directories(linkgen PUBLIC common)
 target_link_libraries(linkgen PUBLIC ${DW_LIB})
 set_target_properties(linkgen PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -203,6 +203,13 @@ if(LUA_FOUND)
     target_link_libraries(linkpygen PRIVATE PkgConfig::LUA)
     target_compile_definitions(linkpygen PRIVATE LINKPYGEN_LUA)
 endif()
+
+# --- linkpytypes executable -------------------------------------------------
+# A type library from the header of a Python module, for dlsym (linkpy_types in
+# linkstub.cmake).
+add_executable(linkpytypes common/linkpytypes.cpp common/stubgen.cpp)
+target_link_libraries(linkpytypes PRIVATE linkgen)
+target_compile_definitions(linkpytypes PRIVATE LINKPY_COMMON_DIR="${PYCALLOCS_COMMON_DIR}")
 
 # --- audit.so (LD_AUDIT library) -------------------------------------------
 # No libpython: the link-time check runs the interpreter in a child process

@@ -17,6 +17,11 @@ def thing():
     return the_thing
 
 
+def typed_point(p):
+    p.x += 1
+    return p.x
+
+
 def show(environ, p):
     assert isinstance(environ, dict) and type(environ) is not dict
     assert list(environ) == ["text", "number", "version", "object", "call", "input", "point", "none"]

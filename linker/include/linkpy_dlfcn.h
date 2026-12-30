@@ -2,15 +2,17 @@
 #define LINKPY_DLFCN_H
 
 /* <dlfcn.h>, also for Python modules: a name that ends in .py is a module's.
- * To be included by a stub header, whose function typedefs are then the types
- * linkpy_cast knows:
+ * To be included by a stub header, with the types of the functions:
  *
  *     typedef struct reply handler(struct request r);
  *
  *     void *module = dlopen("wsgi.py", RTLD_NOW);
- *     handler *application = linkpy_cast(dlsym(module, "application"), handler);
+ *     handler *application = dlsym(module, "application");
  *     if (application == NULL)
  *         fprintf(stderr, "%s\n", dlerror());
+ *
+ * The module's own header, wsgi.py.h, says `extern handler application;`, and linkpytypes
+ * makes wsgi.py-types.so of it. RTLD_LAZY opens a module without that, for linkpy_cast.
  */
 #include <dlfcn.h>
 #include <string.h>
@@ -26,7 +28,7 @@ extern "C" {
  * the first dlopen of a module. */
 int linkpy_python_home(const char *home);
 
-void *linkpy_module_open(const char *name);
+void *linkpy_module_open(const char *name, int flags);
 int linkpy_module_close(void *handle);
 /* Whether LinkPy made this handle, or it is NULL after an error of LinkPy's
  * that this thread has not read. */
@@ -43,7 +45,7 @@ char *linkpy_error(void);
 static inline void *linkpy_dlopen(const char *name, int flags)
 {
     const size_t len = name != NULL ? strlen(name) : 0;
-    return len > 3 && strcmp(name + len - 3, ".py") == 0 ? linkpy_module_open(name) : dlopen(name, flags);
+    return len > 3 && strcmp(name + len - 3, ".py") == 0 ? linkpy_module_open(name, flags) : dlopen(name, flags);
 }
 static inline void *linkpy_dlsym(void *handle, const char *name)
 {

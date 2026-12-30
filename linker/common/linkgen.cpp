@@ -7,6 +7,7 @@
 #include <fstream>
 #include <format>
 #include <iterator>
+#include <set>
 #include <sstream>
 #include <vector>
 #include "linkgen.hpp"
@@ -161,6 +162,12 @@ std::string validate(const std::vector<FunLinkEntry> &linkmap, const Options &op
                 err << "linkpy: ERROR: " << cast.name << ": " << why << std::endl;
             refused |= !why.empty();
         }
+        for (const DeclaredName &name : load_dwarf_names(opts.dwarf_path))
+        {
+            if (!name.refusal.empty())
+                err << "linkpy: ERROR: " << name.module << "." << name.name << ": " << name.refusal << std::endl;
+            refused |= !name.refusal.empty();
+        }
         if (!supported && !refused)
         {
             err << "linkpy: ERROR: linkpy_dlfcn.h is only supported from C to Python" << std::endl;
@@ -307,10 +314,26 @@ std::string generate(const std::vector<FunLinkEntry> &linkmap, const Options &op
 
     if (casts)
     {
-        out << "static const linkpy::py::Cast linkpy_casts[] = {\n";
+        const std::vector<DeclaredName> names = load_dwarf_names(opts.dwarf_path);
+        std::set<std::string> written;
+        out << "static const linkpy::py::Type linkpy_program_types[] = {\n";
+        const auto write_type = [&](const std::string &name, const std::string &description, const std::string &type) {
+            out << std::format("    {{\"{}\", {}, {}, linkpy::py::cast_to<{}>}},\n", name, c_string_literal(description),
+                               c_string_literal(type), type);
+            written.insert(description);
+        };
         for (const CastType &cast : *casts)
-            out << std::format("    {{\"{}\", linkpy::py::cast_to<{}>}},\n", cast.name, cast.type);
-        out << "    {nullptr, nullptr}};\nconst linkpy::py::Cast *linkpy::py::casts() { return linkpy_casts; }\n\n";
+            write_type(cast.name, cast.description, cast.type);
+        for (const DeclaredName &name : names)
+            if (!written.contains(name.description))
+                write_type("", name.description, name.type);
+        out << "    {nullptr, nullptr, nullptr, nullptr}};\nconst linkpy::py::Type *linkpy::py::types() { return linkpy_program_types; }\n\n"
+               "static const linkpy::py::ProgramName linkpy_program_names[] = {\n";
+        for (const DeclaredName &name : names)
+            out << std::format("    {{\"{}\", {{\"{}\", {}, {}}}}},\n", name.module, name.name, c_string_literal(name.description),
+                               c_string_literal(name.type));
+        out << "    {nullptr, {nullptr, nullptr, nullptr}}};\n"
+               "const linkpy::py::ProgramName *linkpy::py::program_names() { return linkpy_program_names; }\n\n";
     }
 
     // The name the build command compiles the linkstub under (it runs in the

@@ -143,6 +143,7 @@ struct Closure
     bool iterates = false;
     bool ended = false;
     bool takes_handles = false;
+    bool of_handle = false;       // not C's to release
     std::shared_ptr<const OwnOrigin> from;
 };
 
@@ -179,19 +180,35 @@ R next_item(Closure &c, PyObject *iterator, Origin from) noexcept
 template <typename R>
 R give_object(PyObject *value, Origin from);
 
+// The same as a function of the type R, a function pointer.
+template <typename R>
+R give_function(PyObject *value, Origin from);
+
+template <typename R>
+constexpr bool is_function_pointer = std::is_pointer_v<R> && std::is_function_v<std::remove_pointer_t<R>>;
+
+template <typename R>
+R give(PyObject *value, Origin from)
+{
+    if constexpr (is_function_pointer<R>)
+        return give_function<R>(value, from);
+    else
+        return give_object<R>(value, from);
+}
+
 template <typename R, typename... Args>
 R call_for_object(PyObject *target, Origin from, const Args &... args)
 {
     try
     {
         PyRef value(call(target, args...));
-        return give_object<R>(value.get(), from);
+        return give<R>(value.get(), from);
     }
     catch (const std::exception &e)
     {
         std::fprintf(stderr, "linkpy: ERROR: %s.%s: %s\n", from.module, from.function, e.what());
         PyErr_SetString(PyExc_TypeError, e.what());
-        return give_object<R>(nullptr, from);
+        return give<R>(nullptr, from);
     }
 }
 
@@ -199,7 +216,7 @@ R call_for_object(PyObject *target, Origin from, const Args &... args)
 template <typename R, typename... Args>
 R enter(Closure &c, PyObject *target, Origin from, const Args &... args)
 {
-    if constexpr (std::is_same_v<R, ::linkpy_object *>)
+    if constexpr (std::is_same_v<R, ::linkpy_object *> || is_function_pointer<R>)
         return call_for_object<R>(target, from, args...);
     else if constexpr (is_tagged<R>())
     {
@@ -303,13 +320,22 @@ F make_closure(PyObject *value, Origin from)
     return reinterpret_cast<F>(ClosureMaker<F>::make(value, from, true));
 }
 
+// The end of a function that a handle has.
+inline void drop_function(void *address)
+{
+    const auto it = closures().find(address);
+    Closure *c = it->second;
+    closures().erase(it);
+    destroy(c);
+}
+
 // linkpy_release; false for an address C did not get to release.
 inline bool release(void *address)
 {
     if (release_bytes(address))
         return true;
     const auto it = closures().find(address);
-    if (it == closures().end())
+    if (it == closures().end() || it->second->of_handle)
         return handles != nullptr && handles->release(address);
     if (!Py_IsInitialized())
         return true;

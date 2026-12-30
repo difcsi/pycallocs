@@ -3,7 +3,7 @@
 
 int main(void)
 {
-    void *math = dlopen("math.py", RTLD_NOW);
+    void *math = dlopen("math.py", RTLD_LAZY);
     rounded *floor = linkpy_cast(dlsym(math, "floor"), rounded);
     if (floor == NULL)
     {
