@@ -37,6 +37,7 @@ import sys
 
 # linktypes (the shared vocabulary/model module) lives in ../common, which is
 # not on sys.path when this tool is run by absolute path.
+PYTHON_PATH = sys.path[1:]
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "common"))
 
 import linktypes
@@ -244,6 +245,7 @@ class ModuleHeader:
     def __init__(self, module, program):
         self.module = module
         self.program = program
+        self.sources = pyhints.Sources([os.path.dirname(module.path), *PYTHON_PATH])
         self.structs = {}    # class -> [(c_type, field, class or None), ...]
         self.functions = []  # (name, C result, [(c_type, "")], classes, includes)
         self.variables = []  # (name, c_type, includes)
@@ -310,6 +312,27 @@ class ModuleHeader:
             raise UnsupportedType(f"class '{name}': {e}") from None
         includes.extend(needs)
 
+    def defined_as(self, fn):
+        """The hints of ``fn`` as a named type that one of their modules defines and
+        the program has a typedef for: [(c_type, header), ...], and the first of the
+        modules whose source is not there."""
+        hints = [a.annotation for a in fn.args.posonlyargs + fn.args.args] + [fn.returns]
+        same = pyhints.Comparison(self.sources, self.program.header)
+        found, missing, seen = [], None, set()
+        for node in (n for hint in hints for n in pyhints.names_in(hint)):
+            for module in (o.rpartition(".")[0] for o in self.module.origins(node)):
+                path = self.program.header(module)
+                if not path or module in seen:
+                    continue
+                seen.add(module)
+                source = self.sources(module)
+                if source is None:
+                    missing = missing or module
+                    continue
+                found += [(name, path) for name in same.callables(self.module, fn, source)
+                          if self.program.kind(path, name) == "function"]
+        return found, missing
+
     def function(self, name, fn):
         a = fn.args
         if a.vararg or a.kwarg or a.kwonlyargs:
@@ -319,6 +342,23 @@ class ModuleHeader:
                 raise UnsupportedType(f"parameter '{arg.arg}' has no hint")
         if fn.returns is None:
             raise UnsupportedType("no hint for its result")
+        try:
+            self.functions.append((name, *self.signature(fn)))
+        except UnsupportedType as why:
+            found, missing = self.defined_as(fn)
+            if len(found) > 1:
+                raise UnsupportedType("has the hints of both " + " and ".join(
+                    f"'{c_type}'" for c_type, _ in found[:2])) from None
+            if missing:
+                raise UnsupportedType(f"{why}, and there is no source of '{missing}' "
+                                      f"on Python's path") from None
+            if not found:
+                raise
+            self.variables.append((name, found[0][0], [found[0][1]]))
+
+    def signature(self, fn):
+        """The C result and parameters of ``fn``, and the classes and headers in them."""
+        a = fn.args
         classes, includes, params = set(), [], []
         for arg in a.posonlyargs + a.args:
             try:
@@ -337,7 +377,7 @@ class ModuleHeader:
                 result = self.c_type(returns, classes, includes)
             except UnsupportedType as e:
                 raise UnsupportedType(f"the result {e}") from None
-        self.functions.append((name, result, params, classes, includes))
+        return result, params, classes, includes
 
     def read(self):
         for name, fn in self.module.functions.items():
@@ -363,28 +403,36 @@ class ModuleHeader:
         for f in functions:
             classes |= f[3]
         for one in [*functions, *variables]:
-            includes += [i for i in one[-1] if i not in includes]
+            includes += one[-1]
         fields = {name: s[0] for name, s in self.structs.items()}
         structs = [(name, [(t, f) for t, f, _ in fields[name]])
                    for name in linktypes.order_structs(classes, fields)]
         return linktypes.render_header(
             "linkpytypes", os.path.basename(self.module.path),
-            [f[:3] for f in functions], structs, includes,
+            [f[:3] for f in functions], structs, dict.fromkeys(includes),
             [v[:2] for v in variables])
+
+    def refused(self, functions, variables):
+        """Whether C refuses these, or linkpytypes cannot read a name in them."""
+        names = [one[0] for one in [*functions, *variables]]
+        names += [f for fn in functions for c in fn[3] for _, f, _ in self.structs[c][0]]
+        names += [c for fn in functions for c in fn[3]]
+        return not "".join(names).isascii() or \
+            self.program.compiles(self.render(functions, variables))
 
     def text(self):
         """The header, without what C refuses, such as names that it has words for."""
         self.read()
         functions, variables = self.functions, self.variables
-        if self.program.compiles(self.render(functions, variables)):
+        if self.refused(functions, variables):
             functions, variables = [], []
             for one in self.functions:
-                if self.program.compiles(self.render([*functions, one], variables)):
+                if self.refused([*functions, one], variables):
                     self.skipped.append((one[0], "cannot be declared in C"))
                 else:
                     functions.append(one)
             for one in self.variables:
-                if self.program.compiles(self.render(functions, [*variables, one])):
+                if self.refused(functions, [*variables, one]):
                     self.skipped.append((one[0], "cannot be declared in C"))
                 else:
                     variables.append(one)
@@ -399,7 +447,8 @@ def module_header(path, dirs, out):
     try:
         module = pyhints.Module(path, file[:-len(".py")])
     except SyntaxError as e:
-        print(f"linkpytypes: {path}:{e.lineno}: {e.msg}", file=sys.stderr)
+        line = f":{e.lineno}" if e.lineno else ""
+        print(f"linkpytypes: {path}{line}: {e.msg}", file=sys.stderr)
         return 1
     except (OSError, ValueError) as e:
         print(f"linkpytypes: cannot read {path}: {e}", file=sys.stderr)

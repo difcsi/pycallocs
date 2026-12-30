@@ -1,5 +1,5 @@
 #!/bin/sh
-# $1 = linkpytypes, $2 = the C compiler, $3 = linkpy.h's directory.
+# $1 = linkpytypes, $2 = the C compiler, $3 = linkpy.h's directory, $4 = its Python.
 # What linkpytypes makes of the type hints in a Python module, and what it leaves out.
 set -e
 tool=$1
@@ -23,6 +23,10 @@ typedef struct in In;
 typedef struct methods Obj;
 typedef int Number;
 END
+
+mkdir -p "$tmp/path/lib"
+echo 'raise SystemExit(3)' > "$tmp/path/lib/types.py"
+export PYTHONPATH="$tmp/path"
 
 fail() { echo "$*"; exit 1; }
 status=0
@@ -89,6 +93,8 @@ thing: Obj = make()' 'extern struct methods thing;'
 same 'plain types' 'from lib.types import In
 def f(i: In, n: int, x: float, b: bool, s: str) -> None: ...' \
     'extern void f(struct in i, int n, double x, _Bool b, const char *s);'
+same 'two types of a header' 'from lib.types import In, Number
+def f(i: In, n: Number, j: In) -> Number: ...' 'extern int f(struct in i, int n, struct in j);'
 same 'no parameters' 'def f() -> "int": ...' 'extern int f(void);'
 same 'only by position' 'def f(a: int, /, b: int = 3) -> int: ...' 'extern int f(int a, int b);'
 same 'a function that is returned' 'from lib.types import App
@@ -147,6 +153,10 @@ def f(s: X) -> int: ...' "f: parameter 's': no other\.types\.py\.h for 'X'"
 skipped 'neither' 'from lib.types import Number
 n: Number = 1' 'n: is neither a function nor a struct of functions'
 skipped 'a word of C' 'def double(a: int) -> int: ...' 'double: cannot be declared in C'
+skipped 'a name that C cannot spell' 'def größe(a: int) -> int: ...' 'größe: cannot be declared in C'
+skipped 'a member that it cannot' 'class P:
+    größe: int
+def f(p: P) -> int: ...' 'f: cannot be declared in C'
 skipped 'a name that a header has' 'from lib.types import In
 def f(i: In) -> str: ...' "f: the result 'str' has no C type"
 hinted 'from lib.types import In
@@ -161,6 +171,92 @@ def kept(p: P) -> int: ...' --print
 [ "$status" -eq 0 ] && grep -q '^linkpytypes: app\.py: f: ' "$tmp/err" && grep -q '^kept	' "$tmp/out" \
     || { cat "$tmp/out" "$tmp/err"; fail 'a struct that cannot be a result'; }
 
+# A function whose hints are those that a named type is defined with. The module that
+# defines it is read, not run.
+mkdir -p "$tmp/path/defs"
+cat > "$tmp/path/defs/types.py" <<'END'
+raise SystemExit(3)
+from collections.abc import Awaitable, Callable, Iterable
+from typing import Any, Protocol, TypeAlias
+class Start(Protocol):
+    def __call__(self, status: str, /) -> None: ...
+class Extra: ...
+Env: TypeAlias = dict[str, Any]
+App: TypeAlias = Callable[[Env, Start], Iterable[bytes]]
+AsyncApp = Callable[[Env], Awaitable[None]]
+Maybe = Callable[[Env, "Extra | None"], Iterable[bytes]]
+Undeclared = Callable[[Env, Env], Iterable[bytes]]
+Loop = Callable[["Loop"], Iterable[bytes]]
+Twice = Callable[[Extra], Iterable[bytes]]
+Again = Callable[[Extra], Iterable[bytes]]
+END
+cat > "$lib/defs.types.py.h" <<'END'
+#include "lib.types.py.h"
+typedef struct out app1(struct in e, int s);
+typedef struct out app2(struct in e);
+typedef app1 App;
+typedef app2 AsyncApp;
+typedef app1 Maybe;
+typedef app2 Loop;
+typedef app2 Twice;
+typedef app2 Again;
+END
+sed -i '/typedef struct out App/d' "$lib/lib.types.py.h"
+from='from defs.types import App, AsyncApp, Env, Extra, Loop, Start
+from collections.abc import Iterable, Awaitable
+from typing import Any, Optional, Union, Annotated
+import typing, typing as t'
+defined() { # case, a def of f, the typedef
+    want=$(printf '#include "defs.types.py.h"\nextern %s f;\n' "$3" > "$tmp/app.py.h"; run "$tmp/app.py.h" --print; cat "$tmp/out")
+    hinted "$from
+$2" --print
+    [ -n "$want" ] && [ "$(grep '	' "$tmp/out")" = "$want" ] && [ ! -s "$tmp/err" ] || { cat "$tmp/out" "$tmp/err"; fail "$1"; }
+}
+other() { # case, a def of f, message
+    skipped "$1" "$from
+$2" "f: $3"
+}
+defined 'the hints of a type' 'def f(environ: Env, start: Start) -> Iterable[bytes]: ...' app1
+defined 'in quotes' 'def f(environ: "Env", start: "Start") -> "Iterable[bytes]": ...' app1
+defined 'an alias written out' 'def f(environ: dict[str, Any], start: Start) -> Iterable[bytes]: ...' app1
+defined 'names of typing' 'def f(environ: typing.Dict[str, t.Any], start: Start) -> t.Iterable[bytes]: ...' app1
+defined 'an alias of the module' 'E = Env
+def f(environ: E, start: Start) -> Iterable[bytes]: ...' app1
+defined 'an annotated hint' 'def f(environ: Annotated[Env, 1], start: Start) -> Iterable[bytes]: ...' app1
+defined 'an optional' 'def f(environ: Env, extra: Optional[Extra]) -> Iterable[bytes]: ...' app1
+defined 'a union' 'def f(environ: Env, extra: Union[None, Extra] = None) -> Iterable[bytes]: ...' app1
+defined 'a coroutine of a type' 'async def f(environ: Env) -> None: ...' app2
+defined 'an awaitable' 'def f(environ: Env) -> Awaitable[None]: ...' app2
+defined 'a type with itself in it' 'def f(loop: Loop) -> Iterable[bytes]: ...' app2
+
+no="the result 'Iterable\[bytes\]' has no C type"
+other 'no coroutine' 'def f(environ: Env) -> None: ...' "parameter 'environ': .*/defs\.types\.py\.h has no typedef 'Env'"
+other 'a parameter fewer' 'def f(environ: Env) -> Iterable[bytes]: ...' "parameter 'environ': .* has no typedef 'Env'"
+printf 'typedef struct in Env; typedef int Start; typedef struct in Extra;\n' >> "$lib/defs.types.py.h"
+defined 'named parameters too' 'def f(environ: Env, start: Start) -> Iterable[bytes]: ...' app1
+other 'one parameter fewer' 'def f(environ: Env) -> Iterable[bytes]: ...' "$no"
+other 'one more' 'def f(environ: Env, start: Start, n: int) -> Iterable[bytes]: ...' "$no"
+other 'another item' 'def f(environ: Env, start: Start) -> Iterable[str]: ...' "the result 'Iterable\[str\]' has no C type"
+other 'another container' 'def f(environ: Env, start: Start) -> list[bytes]: ...' "the result 'list\[bytes\]' has no C type"
+other 'an asynchronous one' 'async def f(environ: Env, start: Start) -> Iterable[bytes]: ...' "the result of an 'async def' has no C type"
+other 'a class of the same name' 'class Start:
+    n: int
+def f(environ: Env, start: Start) -> Iterable[bytes]: ...' "$no"
+other 'a type without a typedef' 'def f(environ: Env, start: Env) -> Iterable[bytes]: ...' "$no"
+other 'two types' 'def f(extra: Extra) -> Iterable[bytes]: ...' "has the hints of both 'Twice' and 'Again'"
+rm -r "$tmp/path/defs"
+other 'a module that is not there' 'def f(environ: Env, start: Start) -> Iterable[bytes]: ...' "$no, and there is no source of 'defs.types' on Python's path"
+if "${LINKPY_PYTHON:-$4}" -c 'import wsgiref.types' 2> /dev/null; then
+    printf '#include "defs.types.py.h"\ntypedef app1 WSGIApplication;\n' > "$lib/wsgiref.types.py.h"
+    hinted 'from wsgiref.types import StartResponse, WSGIEnvironment
+from collections.abc import Iterable
+def f(environ: WSGIEnvironment, start_response: StartResponse) -> Iterable[bytes]:
+    return []' --print
+    grep -q '^f	' "$tmp/out" || { cat "$tmp/err"; fail 'a WSGI application'; }
+else
+    echo 'no wsgiref.types in this Python: not checked'
+fi
+
 refused() { # case, message
     [ "$status" -eq 1 ] || fail "$1: exit $status"
     grep -q "$2" "$tmp/err" || { cat "$tmp/err"; fail "$1: another message"; }
@@ -174,6 +270,9 @@ grep -q "f: parameter 'x'" "$tmp/err" && grep -q "g: the result" "$tmp/err" && g
 hinted 'x = 1
 def f('
 refused 'not Python' 'app\.py:2: '
+printf 'x = 1\0\n' > "$m"
+run "$m"
+refused 'a null byte' 'app\.py: .*null bytes'
 LINKPY_PYTHON=/nonexistent hinted 'def f() -> int: ...'
 refused 'no Python' '/nonexistent'
 rm "$m"
