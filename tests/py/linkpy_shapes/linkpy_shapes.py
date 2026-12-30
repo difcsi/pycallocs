@@ -141,6 +141,29 @@ check(*map(written, [lambda v: v.__setitem__(0, 65), lambda v: v.__setitem__(-1,
 with memoryview(b) as v: check(type(v) is not memoryview, isinstance(v, memoryview), isinstance(v, allocs.Proxy), v.obj is b, bytes(v) == bytes(b), hash(v.toreadonly()) == hash(b"0123456789"))
 check(type(memoryview(b"x")) is memoryview, type(memoryview(bytearray(2))) is memoryview, outcome(memoryview, 3) == "TypeError", outcome(memoryview, p) == "TypeError")
 
+print("== utf-8")
+UTF8 = 6
+def same(f, p, s):
+    try: want = f(s)
+    except Exception as e: want = type(e)
+    try: got = f(p)
+    except Exception as e: got = type(e)
+    return got == want or (f, got, want)
+for text in ("/h\xe9llo \u20ac \U0001f600x", "/plain", "", "\xe9"):
+    data = text.encode() or b"x"
+    m.set_block(3, data, len(data))
+    p, q = (m.lend_block(3, 0, len(text.encode()), UTF8, call) for _ in range(2))
+    check(*[same(f, p, text) for f in (str, repr, len, hash, list, bool, lambda t: t[1], lambda t: t[-1], lambda t: t[1:3], lambda t: t == text, lambda t: text == t,
+          lambda t: t != text, lambda t: t == "\xc3\xa9", lambda t: t < "/i", lambda t: {text: 1}[t], lambda t: "\u20ac" in t, lambda t: t.upper(), lambda t: t.encode(),
+          lambda t: t.split(" "), lambda t: t + "!", lambda t: f"{t:>12}", lambda t: t.isascii(), lambda t: isinstance(t, str))], p == q, type(p) is not str)
+m.set_block(3, b"\xffa\xe2\x82", 4)
+p = m.lend_block(3, 0, 4, UTF8, call)
+check(p == "\ufffda\ufffd", len(p) == 3, m.lend_block(3, 0, 4, TEXT, call) == "\xffa\xe2\x82", p != m.lend_block(3, 0, 4, TEXT, call))
+inner = api.begin()
+m.set_block(3, "\u20ac".encode(), 3); p, q = m.lend_block(3, 0, 3, UTF8, inner), m.lend_block(3, 0, 3, TEXT, inner)
+api.end(inner)
+check(p == "\u20ac", q == "\xe2\x82\xac")
+
 print("== held")
 m.hold_block.restype, m.hold_static.restype, m.held_byte.argtypes = obj, obj, [size]
 m.set_block(3, b"state" * 100, 500)
